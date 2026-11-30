@@ -3523,7 +3523,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // injection, the common case, never writes the clipboard at all.
         val priorClipboard = currentClipboardText()
 
-        val candidates = findInjectionCandidates()
+        val candidates = findInjectionCandidates(deliveryTargetPackage, focusSoleField = true)
 
         // A tap that just stole focus from the target field can leave the very next scan seeing no
         // focused/editable node; one short rescan (#5) rescues that transient case without adding a
@@ -3548,7 +3548,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
                     )
                     return@Runnable
                 }
-                finishInjection(findInjectionCandidates(), text, rawText, priorClipboard, feedback, feedbackDurationMs, streamingHandoff, historyTimestamp, cleanupError)
+                finishInjection(findInjectionCandidates(deliveryTargetPackage, focusSoleField = true), text, rawText, priorClipboard, feedback, feedbackDurationMs, streamingHandoff, historyTimestamp, cleanupError)
             }
             pendingInjectionRetry = retry
             handler.postDelayed(retry, INJECTION_RETRY_DELAY_MS)
@@ -3909,7 +3909,16 @@ open class WhisperAccessibilityService : AccessibilityService() {
         return timestamp
     }
 
-    private fun findInjectionCandidates(): List<AccessibilityNodeInfo> {
+    /**
+     * [expectedPackage]/[focusSoleField]: the final-injection path only. When no real text field has
+     * input focus (typically focus is parked on a container, see [soleUnfocusedFieldIndex]) and the
+     * foreground window has exactly one usable field, that field is focused and returned alone.
+     */
+    private fun findInjectionCandidates(
+        expectedPackage: String? = null,
+        focusSoleField: Boolean = false,
+    ): List<AccessibilityNodeInfo> {
+        if (focusSoleField) findSoleUnfocusedField(expectedPackage)?.let { return listOf(it) }
         // #116: the common case is that focus is already sitting on a valid injection target, so
         // check that single node with the same validity check ([isPotentialInjectionTarget]) the
         // full tree walk below uses before paying for a full traversal of (possibly deep) view
@@ -3947,6 +3956,57 @@ open class WhisperAccessibilityService : AccessibilityService() {
             }
 
         return candidates.sortedByDescending(::candidateScore)
+    }
+
+    /**
+     * The one visible, enabled, non-password text field of the foreground window, focused via
+     * ACTION_FOCUS, when no real field has input focus; otherwise null and nothing is touched.
+     * Focusing can bring up the soft keyboard in apps that react to focus by showing the IME.
+     */
+    private fun findSoleUnfocusedField(expectedPackage: String?): AccessibilityNodeInfo? {
+        val root = try { rootInActiveWindow } catch (e: RuntimeException) { null } ?: return null
+        val found = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (focused != null) {
+                val realField = !isNonFieldWebViewNode(focused) && isFieldLike(focused)
+                focused.recycle()
+                if (realField) return null
+            }
+            collectTextFields(root, found)
+            val facts = found.map {
+                FieldFacts(
+                    packageName = it.packageName?.toString(),
+                    textField = true,
+                    enabled = it.isEnabled,
+                    visibleToUser = it.isVisibleToUser,
+                    password = it.isPasswordField(),
+                    focused = it.isFocused,
+                )
+            }
+            val index = soleUnfocusedFieldIndex(root.packageName?.toString(), expectedPackage, packageName, facts)
+                ?: return null
+            val chosen = found.removeAt(index)
+            val focusedOk = chosen.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            Log.i(TAG, "No focused field; targeting the only text field in ${chosen.packageName} (ACTION_FOCUS=$focusedOk)")
+            return chosen
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Couldn't evaluate unfocused field target", e)
+            return null
+        } finally {
+            found.forEach { it.recycle() }
+            root.recycle()
+        }
+    }
+
+    private fun collectTextFields(node: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>) {
+        if (node.isEditable || node.className?.toString()?.contains("EditText") == true) {
+            out += AccessibilityNodeInfo.obtain(node)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            try { collectTextFields(child, out) } finally { child.recycle() }
+        }
     }
 
     /** Fast path for [findInjectionCandidates]: returns the active window's input-focused node
@@ -4004,9 +4064,13 @@ open class WhisperAccessibilityService : AccessibilityService() {
 
     private fun isPotentialInjectionTarget(node: AccessibilityNodeInfo): Boolean {
         if (!PasswordFieldGuard.allowsInjectionCandidate(node.isPasswordField())) return false
+        return node.isFocused || isFieldLike(node)
+    }
+
+    /** A node that looks like somewhere text can go, regardless of whether it has focus. */
+    private fun isFieldLike(node: AccessibilityNodeInfo): Boolean {
         val className = node.className?.toString().orEmpty()
-        return node.isFocused ||
-            node.isEditable ||
+        return node.isEditable ||
             className.contains("EditText") ||
             className.contains("TerminalView") ||
             findCustomPasteAction(node) != null
