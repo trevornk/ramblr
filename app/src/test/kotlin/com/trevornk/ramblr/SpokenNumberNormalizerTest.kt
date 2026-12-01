@@ -145,12 +145,15 @@ class SpokenNumberNormalizerTest {
 
     @Test fun `three word spoken years need no context word but not after a price word`() {
         assertEquals("2026 was a good year.", SpokenNumberNormalizer.normalize("Twenty twenty six was a good year.").text)
-        assertEquals("built 1905", SpokenNumberNormalizer.normalize("built nineteen oh five").text)
         assertEquals("in 2026", SpokenNumberNormalizer.normalize("in twenty twenty six").text)
-        // Two-word forms are still ambiguous without context, and a unit marks a quantity.
+        assertEquals("in 1905", SpokenNumberNormalizer.normalize("in nineteen oh five").text)
+        assertEquals("since 1984", SpokenNumberNormalizer.normalize("since nineteen eighty four").text)
+        // Two-word forms are still ambiguous without context, a unit marks a quantity, and a
+        // context-free nineteen-run is commonly a price ($19.99, $19.05).
         listOf(
             "twenty twenty vision", "twenty twenty five dollar bills",
             "it costs nineteen ninety nine", "only twenty twenty five",
+            "built nineteen oh five", "it is nineteen ninety nine",
         ).forEach { assertSame(it, SpokenNumberNormalizer.normalize(it).text) }
     }
 

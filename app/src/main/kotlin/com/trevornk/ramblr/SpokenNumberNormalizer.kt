@@ -231,10 +231,13 @@ object SpokenNumberNormalizer {
      * Requires date context ("in 2026", "August eighteenth 2026") because `twenty twenty dollar
      * bills` is two quantities, not a year. A two-word cardinal such as `twenty one` stays 21.
      *
-     * Without context, a three-word form (`twenty twenty six`, `nineteen oh five`) is still read
-     * as a year: it is not a valid cardinal, so the alternative is leaving it as words. A
-     * following unit (`twenty twenty five dollar bills`) or a preceding price word
-     * ([PRICE_CONTEXT]: `it costs nineteen ninety nine`) blocks it.
+     * Without context, only a three-word form in the twenty-hundreds (`twenty twenty six`) is
+     * still read as a year: it is not a valid cardinal, so the alternative is leaving it as
+     * words. A `nineteen ...` run without context stays words, because `nineteen ninety nine` /
+     * `nineteen oh five` are commonly prices ($19.99, $19.05) and the no-model fallback would
+     * deliver a wrong value; with context (`in`, `since`, an ordinal or month) it converts.
+     * A following unit (`twenty twenty five dollar bills`) or a preceding price word
+     * ([PRICE_CONTEXT]: `it costs twenty twenty five`) blocks it.
      */
     private fun renderSpokenYear(words: List<String>, previous: String?, next: String?): String? {
         val century = when (words.firstOrNull()) {
@@ -246,7 +249,7 @@ object SpokenNumberNormalizer {
         if (remainderWords.isEmpty()) return null
         if (previous in PRICE_CONTEXT) return null
         val hasContext = previous != null && (previous in YEAR_CONTEXT || previous in ORDINALS || previous in MONTHS)
-        if (!hasContext && (remainderWords.size < 2 || next in UNITS)) return null
+        if (!hasContext && (century != 2000L || remainderWords.size < 2 || next in UNITS)) return null
         val looksLikeYear = remainderWords.size >= 2 || (VALUES[remainderWords.first()] ?: 0L) >= 10L
         if (!looksLikeYear) return null
         val remainder = if (remainderWords.all { it in DIGITS }) {
