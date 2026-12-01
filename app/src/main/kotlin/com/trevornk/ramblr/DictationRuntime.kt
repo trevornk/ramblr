@@ -77,9 +77,11 @@ interface RuntimeListener {
      * thread with the runtime's guard already checked; `resetToIdle` runs immediately after this
      * returns, preserving the original inject-then-reset ordering.
      *
-     * [rawText] is non-null exactly when cleanup ran and succeeded (then [text] is the cleaned
-     * candidate); [cleanupError] is non-null exactly when cleanup ran and failed (then [text] is
-     * the raw transcript being injected as the fallback).
+     * [cleanupError] is non-null exactly when cleanup ran and failed (then [text] is the fallback:
+     * the raw transcript, with spoken numbers as digits when the chain has an on-device step).
+     * [rawText] is the spoken transcript the user can switch back to: non-null when cleanup
+     * succeeded (then [text] is the cleaned candidate), and on a failure whose fallback converted
+     * numbers. A host that only wants the success case checks `cleanupError == null` too.
      */
     fun deliverText(
         text: String,
@@ -2094,8 +2096,11 @@ class DictationRuntime internal constructor(
                             // known, so it can state the truth about the clipboard and keep executor
                             // diagnostics (nested prefixes, provider error bodies) out of a floating
                             // overlay.
+                            // With a local step, the fallback has spoken numbers as digits. When that
+                            // changed anything, pass the spoken transcript as rawText so the user can
+                            // undo the conversion the same way they undo a cleanup.
                             val fallback = CleanupWaterfallExecutor.failureFallbackText(cleanupWaterfall, text)
-                            listener.deliverText(finalizeForDelivery(fallback), rawText = null, paidFallbackGroup = null, cleanupError = reason, feedbackDurationMs = 4000)
+                            listener.deliverText(finalizeForDelivery(fallback), rawText = text.takeIf { fallback != text }, paidFallbackGroup = null, cleanupError = reason, feedbackDurationMs = 4000)
                         }
                         resetToIdle(lease)
                     }

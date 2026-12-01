@@ -93,18 +93,26 @@ object SpokenNumberNormalizer {
     }
 
     /**
-     * True when [index] is a number separated from the run only by a comma, as in a spoken list
-     * (`one, two, three`). That is the one place a bare `one` is plainly a numeral.
+     * True when the run at [start]..[end] is an item of a spoken list (`one, two, three`), the one
+     * place a bare `one` is plainly a numeral: a neighboring number is separated from it by only
+     * a comma. ASR often ends the first item with a period instead (`One. Two, three`), so a period
+     * also counts when the number after it continues as a comma list. A lone `one. Two ideas`
+     * stays a word, because a period usually ends a sentence.
      */
-    private fun listNeighbor(tokens: List<Token>, index: Int, run: IntRange, text: String): Boolean {
-        val neighbor = tokens.getOrNull(index) ?: return false
-        if (neighbor.word !in NUMBER_OR_ORDINAL_WORDS && !neighbor.word.all { it.isDigit() }) return false
-        val gap = if (index < run.first) {
-            text.substring(neighbor.end, tokens[run.first].start)
-        } else {
-            text.substring(tokens[run.last].end, neighbor.start)
+    private fun inSpokenList(tokens: List<Token>, start: Int, end: Int, text: String): Boolean {
+        fun isNumber(token: Token?) = token != null &&
+            (token.word in NUMBER_OR_ORDINAL_WORDS || token.word.all { it.isDigit() })
+        fun gap(left: Token, right: Token) = text.substring(left.end, right.start).trim()
+
+        val before = tokens.getOrNull(start - 1)
+        if (isNumber(before) && gap(before!!, tokens[start]) == ",") return true
+        val after = tokens.getOrNull(end + 1)
+        if (!isNumber(after)) return false
+        return when (gap(tokens[end], after!!)) {
+            "," -> true
+            "." -> tokens.getOrNull(end + 2).let { isNumber(it) && gap(after, it!!) == "," }
+            else -> false
         }
-        return gap.trim() == ","
     }
 
     private fun runEndToken(tokens: List<Token>, index: Int, text: String): Int =
@@ -114,8 +122,7 @@ object SpokenNumberNormalizer {
         val run = collectRun(tokens, index, text) ?: return null
         val previous = tokens.getOrNull(index - 1)?.word
         val next = tokens.getOrNull(run.endToken + 1)?.word
-        val span = index..run.endToken
-        val inList = listNeighbor(tokens, index - 1, span, text) || listNeighbor(tokens, run.endToken + 1, span, text)
+        val inList = inSpokenList(tokens, index, run.endToken, text)
         val rendered = renderTime(run.words, previous, next)
             ?: renderDecimal(run.words)
             ?: renderOrdinal(run.words)

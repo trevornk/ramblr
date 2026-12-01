@@ -176,4 +176,22 @@ class CleanupFailureNoticeTest {
         assertFalse("leaked a filesystem path: \"$message\"", message.contains("/data/"))
         assertFalse("leaked the model filename: \"$message\"", message.contains(".gguf"))
     }
+
+    @Test fun `a fallback with converted numbers offers the raw text instead of claiming it`() {
+        val error = "All cleanup steps failed: Local cleanup output rejected (NUMERIC_DIVERGENCE)"
+        assertEquals(
+            "Cleanup failed (model changed a number) · tap to use raw text",
+            CleanupFailureNotice.messageFor(InjectMethod.DIRECT, error, numbersConverted = true, offersRaw = true),
+        )
+        // Undo turned off: the notice says what was actually inserted.
+        assertEquals(
+            "Cleanup failed (model changed a number) — inserted text with numbers as digits",
+            CleanupFailureNotice.messageFor(InjectMethod.DIRECT, error, numbersConverted = true),
+        )
+        // Clipboard delivery keeps its short form; the injection seam adds "tap to copy again".
+        assertEquals(
+            "Cleanup failed (model changed a number)",
+            CleanupFailureNotice.messageFor(InjectMethod.NONE, error, numbersConverted = true),
+        )
+    }
 }

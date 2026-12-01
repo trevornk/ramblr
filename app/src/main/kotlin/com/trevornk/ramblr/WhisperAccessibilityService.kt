@@ -507,9 +507,10 @@ open class WhisperAccessibilityService : AccessibilityService() {
                 deliverToBackground(text, rawText, paidFallbackGroup, cleanupError)
                 return
             }
-            // rawText is non-null exactly when cleanup ran and succeeded -- the one branch that
-            // routed through preview-before-inject (#40) before the extraction.
-            if (rawText != null && PreviewBeforeInjectToggle.isEnabled(this@WhisperAccessibilityService)) {
+            // Preview-before-inject (#40) is for a cleanup that succeeded. A failed cleanup can also
+            // carry rawText (its fallback converted numbers), but it goes straight in with its
+            // failure notice and the undo tap.
+            if (rawText != null && cleanupError == null && PreviewBeforeInjectToggle.isEnabled(this@WhisperAccessibilityService)) {
                 beginPreview(rawText = rawText, candidateText = text, paidFallbackGroup = paidFallbackGroup)
             } else {
                 injectText(
@@ -3698,9 +3699,17 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // A translating dictation whose cloud call failed says so ("Translation failed"), not the
         // generic cleanup wording; one that never ran (no key/consent) carries its own notice.
         val translationFailed = translationRequested && !translationUnavailable
-        val baseFeedback = cleanupError?.let { CleanupFailureNotice.messageFor(method, it, translating = translationFailed) }
-            ?: resolvedFeedback
+        // A failed cleanup whose fallback converted numbers did not insert the raw text, so the
+        // notice says what was inserted, and offers the undo tap when it is available.
+        val fallbackConverted = cleanupError != null && rawText != null && rawText != text
+        val baseFeedback = cleanupError?.let {
+            CleanupFailureNotice.messageFor(
+                method, it, translating = translationFailed,
+                numbersConverted = fallbackConverted, offersRaw = retryRawOffered,
+            )
+        } ?: resolvedFeedback
         val displayFeedback = when {
+            retryRawOffered && cleanupError != null -> baseFeedback
             retryRawOffered -> "Tap to use raw text"
             isFallback -> (translationNotice ?: baseFeedback)?.let { "$it · tap to copy again" }
             else -> translationNotice ?: baseFeedback

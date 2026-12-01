@@ -146,6 +146,7 @@ class LocalNumericCleanupDeviceTest {
         assumeTrue("no installed local cleanup model", modelFile != null && modelFile.exists())
         val systemPrompt = LocalCleanupProvider.selectedSystemPrompt(ctx)
         val results = JSONArray()
+        val lostValues = mutableListOf<String>()
         for (case in cases) {
             val normalization = SpokenNumberNormalizer.normalize(case.raw)
             val output = runCatching {
@@ -161,6 +162,9 @@ class LocalNumericCleanupDeviceTest {
             } else {
                 normalization.text
             }
+            // Whichever path served it, the user must get the input's numbers, as digits, in order.
+            val deliveredValues = NumericValueExtractor.extract(delivered)
+            if (deliveredValues != normalization.semanticValues) lostValues += case.name
             results.put(
                 JSONObject()
                     .put("case", case.name)
@@ -173,6 +177,10 @@ class LocalNumericCleanupDeviceTest {
             )
         }
         File(ctx.filesDir, RAW_RESULTS_FILE).writeText(results.toString(2))
+        assertTrue(
+            "delivered text lost or reordered digits in: $lostValues -- see $RAW_RESULTS_FILE",
+            lostValues.isEmpty(),
+        )
     }
 
     /** Belt-and-braces re-check independent of the verifier: every digit-run the normalizer

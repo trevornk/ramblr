@@ -146,6 +146,10 @@ class SpokenNumberNormalizerTest {
     @Test fun `a spoken list converts its leading one`() {
         assertEquals("1, 2, 3, 4, 5, 6", SpokenNumberNormalizer.normalize("one, two, three, four, five, six").text)
         assertEquals("1, 2, 3", SpokenNumberNormalizer.normalize("One, two, three").text)
+        // Parakeet's actual output on the S23+ for "one, two, three, four, five, six".
+        assertEquals("1. 2, 3, 4, 5, 6.", SpokenNumberNormalizer.normalize("One. Two, three, four, five, six.").text)
+        // A period alone still ends a sentence: no list follows, so the bare "one" stays a word.
+        assertEquals("one. 2 ideas", SpokenNumberNormalizer.normalize("one. two ideas").text)
         val article = "one of them, maybe"
         assertSame(article, SpokenNumberNormalizer.normalize(article).text)
     }

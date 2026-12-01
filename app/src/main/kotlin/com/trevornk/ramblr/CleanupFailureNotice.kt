@@ -99,14 +99,27 @@ object CleanupFailureNotice {
      *    "· tap to copy again" affordance for this case, so this stays terse to avoid saying it
      *    twice.
      */
-    fun messageFor(method: InjectMethod, error: String?, translating: Boolean = false): String {
+    fun messageFor(
+        method: InjectMethod,
+        error: String?,
+        translating: Boolean = false,
+        // The fallback had spoken numbers converted to digits, so it is not the raw text.
+        numbersConverted: Boolean = false,
+        // The bubble is tappable to swap in the raw transcript (#343).
+        offersRaw: Boolean = false,
+    ): String {
         val reason = summarize(error)
         // A translating dictation that failed names the translation, not "cleanup": the user asked
         // for another language and got the spoken one.
         val what = if (translating) "Translation" else "Cleanup"
-        val inserted = if (translating) "inserted untranslated text" else "inserted raw text"
-        return when (method) {
-            InjectMethod.NONE -> "$what failed ($reason)"
+        val inserted = when {
+            translating -> "inserted untranslated text"
+            numbersConverted -> "inserted text with numbers as digits"
+            else -> "inserted raw text"
+        }
+        return when {
+            method == InjectMethod.NONE -> "$what failed ($reason)"
+            offersRaw -> "$what failed ($reason) · tap to use raw text"
             else -> "$what failed ($reason) — $inserted"
         }
     }
