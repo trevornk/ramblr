@@ -63,8 +63,15 @@ internal fun deliveredNoticeFor(
     delivery: BackgroundDelivery,
     historySaved: Boolean,
     cleanupFailed: Boolean,
+    // The failed-cleanup fallback had spoken numbers converted to digits, so it is not the raw
+    // transcript.
+    numbersConverted: Boolean = false,
 ): BackgroundNotice? {
-    val cleanup = if (cleanupFailed) " Cleanup failed, so this is the raw transcript." else ""
+    val cleanup = when {
+        !cleanupFailed -> ""
+        numbersConverted -> " Cleanup failed, so this is the transcript with numbers as digits."
+        else -> " Cleanup failed, so this is the raw transcript."
+    }
     return when (delivery) {
         BackgroundDelivery.INSERT -> null
         BackgroundDelivery.CLIPBOARD_AND_NOTIFY -> BackgroundNotice(
@@ -126,12 +133,13 @@ internal class BackgroundResultSink(
         cleanupFailed: Boolean,
         excluded: Boolean,
         retentionAllowed: Boolean = true,
+        numbersConverted: Boolean = false,
     ): BackgroundDelivery {
         val delivery = backgroundDeliveryFor(targetCurrent = false, excluded = excluded, retentionAllowed = retentionAllowed)
         if (delivery == BackgroundDelivery.CLIPBOARD_AND_NOTIFY) {
             runCatching { copyToClipboard(text) }
         }
-        deliveredNoticeFor(delivery, historySaved, cleanupFailed)?.let { runCatching { postNotice(it) } }
+        deliveredNoticeFor(delivery, historySaved, cleanupFailed, numbersConverted)?.let { runCatching { postNotice(it) } }
         return delivery
     }
 

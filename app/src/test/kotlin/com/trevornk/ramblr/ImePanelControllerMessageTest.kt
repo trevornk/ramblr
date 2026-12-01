@@ -76,6 +76,17 @@ class ImePanelControllerMessageTest {
         assertEquals("Cleanup failed — inserted raw transcript", ui.messages.last())
     }
 
+    @Test fun `a cleanup failure whose fallback converted numbers does not claim a raw transcript`() {
+        val ui = Ui()
+        val listener = controller(ui).listener
+        listener.onRecordingStartRequested()
+
+        listener.deliverText("room 502", rawText = "room five oh two", paidFallbackGroup = null, cleanupError = "timeout", feedbackDurationMs = 0)
+        listener.onIdleUi()
+
+        assertEquals("Cleanup failed — inserted text with numbers as digits", ui.messages.last())
+    }
+
     @Test fun `a message does not follow the user into another field or a hidden keyboard`() {
         val ui = Ui()
         val c = controller(ui)

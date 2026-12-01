@@ -76,20 +76,18 @@ class LocalCleanupOutputValidatorTest {
         )
     }
 
-    @Test fun `KNOWN GAP a spoken year in model output does not match its digits`() {
-        // Pins a disagreement between two number readers. SpokenNumberNormalizer reads "twenty
-        // twenty six" as 2026, but this validator reads it as 20, 20 and 6, so a model that spells
-        // a year back out is rejected and the dictation loses its cleanup. Not seen on device
-        // (mumble-cleanup-2stage keeps 2026 as digits). If this test starts failing, the readers
-        // were unified: delete it.
-        assertEquals(
-            listOf("2026"),
-            SpokenNumberNormalizer.normalize("Twenty twenty six was a good year.").semanticValues,
-        )
+    @Test fun `a spoken year in model output still carries the value of its digits`() {
+        // The numeric check also counts the values SpokenNumberNormalizer reads from the output,
+        // so a model that spells a year back out is not rejected.
+        assertAccepted("2026 was a good year.", "Twenty twenty six was a good year.")
+        assertAccepted("Built in 1905.", "Built in nineteen oh five.")
+    }
+
+    @Test fun `a spoken year with a changed value is still rejected`() {
         assertRejected(
             LocalCleanupValidation.Reason.NUMERIC_DIVERGENCE,
             "2026 was a good year.",
-            "Twenty twenty six was a good year.",
+            "Twenty twenty five was a good year.",
         )
     }
 

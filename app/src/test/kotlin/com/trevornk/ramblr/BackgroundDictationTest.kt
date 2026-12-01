@@ -84,6 +84,20 @@ class BackgroundDictationTest {
         assertTrue(n.text.contains("raw transcript"))
     }
 
+    @Test fun `cleanup failure with converted numbers says digits not raw transcript`() {
+        val n = deliveredNoticeFor(
+            BackgroundDelivery.CLIPBOARD_AND_NOTIFY, historySaved = true, cleanupFailed = true,
+            numbersConverted = true,
+        )!!
+        assertTrue(n.text.contains("transcript with numbers as digits"))
+        assertFalse(n.text.contains("raw transcript"))
+        val ok = deliveredNoticeFor(
+            BackgroundDelivery.CLIPBOARD_AND_NOTIFY, historySaved = true, cleanupFailed = false,
+            numbersConverted = true,
+        )!!
+        assertFalse(ok.text.contains("Cleanup failed"))
+    }
+
     @Test fun `every failure has a notice that opens the main screen and carries no diagnostics`() {
         for (f in BackgroundFailure.values()) {
             val n = failureNoticeFor(f)

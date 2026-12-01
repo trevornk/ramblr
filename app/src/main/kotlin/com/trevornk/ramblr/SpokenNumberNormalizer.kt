@@ -93,26 +93,37 @@ object SpokenNumberNormalizer {
     }
 
     /**
-     * True when the run at [start]..[end] is an item of a spoken list (`one, two, three`), the one
-     * place a bare `one` is plainly a numeral: a neighboring number is separated from it by only
-     * a comma. ASR often ends the first item with a period instead (`One. Two, three`), so a period
-     * also counts when the number after it continues as a comma list. A lone `one. Two ideas`
-     * stays a word, because a period usually ends a sentence.
+     * True when the run at [start]..[end] is one item of a spoken list of at least three numbers
+     * linked by commas (`one, two, three`, `three, two, one`), the one place a bare `one` is
+     * plainly a numeral. Two numbers are not enough: `No one, three times` and `this one, two days
+     * ago` are prose. ASR often ends the first item with a period (`One. Two, three`), so a single
+     * period is allowed, but only between a bare `one` and the second item. A lone
+     * `one. Two ideas` stays a word, because a period usually ends a sentence.
      */
     private fun inSpokenList(tokens: List<Token>, start: Int, end: Int, text: String): Boolean {
         fun isNumber(token: Token?) = token != null &&
             (token.word in NUMBER_OR_ORDINAL_WORDS || token.word.all { it.isDigit() })
         fun gap(left: Token, right: Token) = text.substring(left.end, right.start).trim()
 
-        val before = tokens.getOrNull(start - 1)
-        if (isNumber(before) && gap(before!!, tokens[start]) == ",") return true
-        val after = tokens.getOrNull(end + 1)
-        if (!isNumber(after)) return false
-        return when (gap(tokens[end], after!!)) {
-            "," -> true
-            "." -> tokens.getOrNull(end + 2).let { isNumber(it) && gap(after, it!!) == "," }
-            else -> false
+        var count = 1
+        var cursor = start
+        while (isNumber(tokens.getOrNull(cursor - 1)) && gap(tokens[cursor - 1], tokens[cursor]) == ",") {
+            count++
+            cursor--
         }
+        cursor = end
+        var first = true
+        while (true) {
+            val after = tokens.getOrNull(cursor + 1)
+            if (!isNumber(after)) break
+            val separator = gap(tokens[cursor], after!!)
+            val periodOk = first && separator == "." && start == end && tokens[start].word == "one"
+            if (separator != "," && !periodOk) break
+            count++
+            cursor++
+            first = false
+        }
+        return count >= 3
     }
 
     private fun runEndToken(tokens: List<Token>, index: Int, text: String): Int =
@@ -156,24 +167,15 @@ object SpokenNumberNormalizer {
 
     /**
      * Clock times in the shapes ASR actually produces: `four thirty`, `four thirty five`,
-     * `twelve oh five`. Only fires with explicit time context ("at"/"around"/"by") or an
-     * am/pm/o'clock suffix, so a bare "four thirty five" stays a cardinal.
-     *
-     * Without that context a reading is still taken for quarter hours and `oh X` minutes
-     * (`eight thirty`, `nine forty five`, `seven oh five`): those runs are not valid cardinals, so
-     * the only alternative is leaving them as words. Other minutes need context because the same
-     * words are prices (`two fifty`) or names (`seven eleven`). A following unit blocks it.
+     * `twelve oh five`. Only fires with explicit time context: a preceding word in [TIME_CONTEXT]
+     * ("at", "by", "after"...), or a following am/pm/o'clock or day-part word ("tomorrow",
+     * "evening"). Without context the same words are prices (`two fifty`), names, rooms or
+     * pages, so the run is left to the cardinal rule (`four oh four` -> 404) or stays words.
      */
     private fun renderTime(words: List<String>, previous: String?, next: String?): String? {
         if (words.size !in 2..3) return null
-        val hasContext = previous in TIME_CONTEXT || next in TIME_SUFFIXES
-        if (!hasContext) {
-            if (next in UNITS) return null
-            val minuteWords = words.drop(1)
-            val quarterHour = minuteWords == listOf("fifteen") || minuteWords == listOf("thirty") ||
-                minuteWords == listOf("forty", "five")
-            if (!quarterHour && minuteWords.first() !in ZERO_WORDS) return null
-        }
+        val hasContext = previous in TIME_CONTEXT || next in TIME_SUFFIXES || next in DAY_PARTS
+        if (!hasContext) return null
         val hour = VALUES[words[0]] ?: return null
         if (hour !in 1..12) return null
         val minute = when (words.size) {
@@ -231,7 +233,8 @@ object SpokenNumberNormalizer {
      *
      * Without context, a three-word form (`twenty twenty six`, `nineteen oh five`) is still read
      * as a year: it is not a valid cardinal, so the alternative is leaving it as words. A
-     * following unit (`twenty twenty five dollar bills`) blocks it.
+     * following unit (`twenty twenty five dollar bills`) or a preceding price word
+     * ([PRICE_CONTEXT]: `it costs nineteen ninety nine`) blocks it.
      */
     private fun renderSpokenYear(words: List<String>, previous: String?, next: String?): String? {
         val century = when (words.firstOrNull()) {
@@ -241,6 +244,7 @@ object SpokenNumberNormalizer {
         }
         val remainderWords = words.drop(1).filterNot { it == "and" }
         if (remainderWords.isEmpty()) return null
+        if (previous in PRICE_CONTEXT) return null
         val hasContext = previous != null && (previous in YEAR_CONTEXT || previous in ORDINALS || previous in MONTHS)
         if (!hasContext && (remainderWords.size < 2 || next in UNITS)) return null
         val looksLikeYear = remainderWords.size >= 2 || (VALUES[remainderWords.first()] ?: 0L) >= 10L
@@ -304,16 +308,29 @@ object SpokenNumberNormalizer {
         val trailing = value.indexOfLast { it.isLetterOrDigit() }
         val start = match.range.first + leading
         val word = value.substring(leading, trailing + 1).lowercase()
-        // ASR writes compounds as `twenty-six` and `eight-thirty`. Split them when every part is a
-        // number word so each part is its own token; [joined] keeps the parts in one run.
+        // ASR writes compounds as `twenty-six` and `eight-thirty`. Only a real compound is split
+        // into number tokens ([isNumberCompound]); `two-three`, `one-oh-one` or `ten-fifteen`
+        // stay one non-number token, so ranges and scores are never read as a number.
+        // [joined] keeps the parts of a split compound in one run.
         val parts = word.split('-')
-        if (parts.size > 1 && parts.all { it in NUMBER_OR_ORDINAL_WORDS }) {
+        if (parts.size > 1 && isNumberCompound(parts)) {
             var offset = start
             parts.asSequence().map { part -> Token(offset, offset + part.length, part).also { offset += part.length + 1 } }
         } else {
             sequenceOf(Token(start, match.range.first + trailing + 1, word))
         }
     }.toList()
+
+    private fun isNumberCompound(parts: List<String>): Boolean {
+        if (parts.size == 2 && parts[0] in TENS_WORDS && parts[1] in UNIT_WORDS) return true
+        if (parts[0] !in HOUR_WORDS) return false
+        val minute = parts.drop(1)
+        return when (minute.size) {
+            1 -> minute[0] in MINUTE_TENS
+            2 -> minute[0] in MINUTE_TENS && minute[1] in UNIT_WORDS
+            else -> false
+        }
+    }
 
     private data class Token(val start: Int, val end: Int, val word: String)
     private data class Run(val words: List<String>, val endToken: Int)
@@ -352,7 +369,16 @@ object SpokenNumberNormalizer {
         "october", "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug",
         "sep", "sept", "oct", "nov", "dec",
     )
-    private val TIME_CONTEXT = setOf("at", "around", "by")
+    private val TIME_CONTEXT = setOf("at", "around", "by", "until", "till", "before", "after")
+    private val DAY_PARTS = setOf("tomorrow", "tonight", "today", "morning", "afternoon", "evening")
+    private val PRICE_CONTEXT = setOf(
+        "cost", "costs", "costing", "price", "priced", "pay", "paid", "paying", "for", "just",
+        "only", "charge", "charged", "sells", "sold", "sale", "under", "over", "about",
+    )
+    private val UNIT_WORDS = setOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+    private val TENS_WORDS = setOf("twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+    private val MINUTE_TENS = setOf("fifteen", "twenty", "thirty", "forty", "fifty")
+    private val HOUR_WORDS = UNIT_WORDS + setOf("ten", "eleven", "twelve")
     private val YEAR_CONTEXT = setOf("in", "since", "of", "year", "from", "until", "till", "by")
     private val TIME_SUFFIXES = setOf("am", "pm", "oclock")
     private val UNAMBIGUOUS_ONE_UNITS = setOf(

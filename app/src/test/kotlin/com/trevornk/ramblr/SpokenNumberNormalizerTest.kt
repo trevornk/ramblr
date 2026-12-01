@@ -112,35 +112,54 @@ class SpokenNumberNormalizerTest {
         assertEquals("shipped in 2026.", SpokenNumberNormalizer.normalize("shipped in twenty twenty-six.").text)
         assertEquals("meet at 8:30", SpokenNumberNormalizer.normalize("meet at eight-thirty").text)
         assertEquals("26 people", SpokenNumberNormalizer.normalize("twenty-six people").text)
+        assertEquals("8:30 tomorrow", SpokenNumberNormalizer.normalize("eight-thirty tomorrow").text)
         // A hyphen joining a non-number word is left alone.
         assertEquals("five-star review", SpokenNumberNormalizer.normalize("five-star review").text)
     }
 
-    @Test fun `quarter hour times need no context word`() {
+    @Test fun `hyphenated tokens that are not real compounds stay words`() {
+        listOf(
+            "a two-three split", "three-four times", "won four-two", "one-two punch",
+            "ten-fifteen minutes", "from twenty-thirty", "one-oh-one", "five-one",
+            "The meeting is eight-thirty.",
+        ).forEach { assertSame(it, SpokenNumberNormalizer.normalize(it).text) }
+    }
+
+    @Test fun `times need a context word`() {
         assertEquals("The meeting is 8:30 tomorrow.", SpokenNumberNormalizer.normalize("The meeting is eight thirty tomorrow.").text)
-        assertEquals("Lunch is 11:15.", SpokenNumberNormalizer.normalize("Lunch is eleven fifteen.").text)
-        assertEquals("doors 9:45", SpokenNumberNormalizer.normalize("doors nine forty five").text)
-        assertEquals("leave 7:05", SpokenNumberNormalizer.normalize("leave seven oh five").text)
+        assertEquals("at 7:05", SpokenNumberNormalizer.normalize("at seven oh five").text)
+        assertEquals("until 9:45", SpokenNumberNormalizer.normalize("until nine forty five").text)
+        assertEquals("error 404", SpokenNumberNormalizer.normalize("error four oh four").text)
+        assertEquals("room 502", SpokenNumberNormalizer.normalize("room five oh two").text)
+        // Main's digit-string cardinal, not a clock reading.
+        assertEquals("leave 705", SpokenNumberNormalizer.normalize("leave seven oh five").text)
     }
 
-    @Test fun `context free times leave prices names and units alone`() {
-        val price = "it costs two fifty"
-        assertSame(price, SpokenNumberNormalizer.normalize(price).text)
-        val store = "the seven eleven on main"
-        assertSame(store, SpokenNumberNormalizer.normalize(store).text)
-        val money = "one thirty dollars"
-        assertSame(money, SpokenNumberNormalizer.normalize(money).text)
+    @Test fun `context free times leave prices names rooms and units alone`() {
+        listOf(
+            "it costs two fifty", "the seven eleven on main", "one thirty dollars",
+            "it costs two thirty", "room nine forty five", "page one thirty",
+            "ten fifteen minutes", "I weigh one forty five", "Lunch is eleven fifteen.",
+        ).forEach { assertSame(it, SpokenNumberNormalizer.normalize(it).text) }
     }
 
-    @Test fun `three word spoken years need no context word`() {
+    @Test fun `three word spoken years need no context word but not after a price word`() {
         assertEquals("2026 was a good year.", SpokenNumberNormalizer.normalize("Twenty twenty six was a good year.").text)
-        assertEquals("The plan for 2026 is ready.", SpokenNumberNormalizer.normalize("The plan for twenty twenty six is ready.").text)
         assertEquals("built 1905", SpokenNumberNormalizer.normalize("built nineteen oh five").text)
+        assertEquals("in 2026", SpokenNumberNormalizer.normalize("in twenty twenty six").text)
         // Two-word forms are still ambiguous without context, and a unit marks a quantity.
-        val ambiguous = "twenty twenty vision"
-        assertSame(ambiguous, SpokenNumberNormalizer.normalize(ambiguous).text)
-        val bills = "twenty twenty five dollar bills"
-        assertSame(bills, SpokenNumberNormalizer.normalize(bills).text)
+        listOf(
+            "twenty twenty vision", "twenty twenty five dollar bills",
+            "it costs nineteen ninety nine", "only twenty twenty five",
+        ).forEach { assertSame(it, SpokenNumberNormalizer.normalize(it).text) }
+    }
+
+    @Test fun `a bare one converts only in a list of three or more`() {
+        assertEquals("No one, 3 times", SpokenNumberNormalizer.normalize("No one, three times").text)
+        assertEquals("20, one of them", SpokenNumberNormalizer.normalize("twenty, one of them").text)
+        assertEquals("3, 2, 1", SpokenNumberNormalizer.normalize("three, two, one").text)
+        assertEquals("Which one, 2 or 3?", SpokenNumberNormalizer.normalize("Which one, two or three?").text)
+        assertEquals("this one, 2 days ago", SpokenNumberNormalizer.normalize("this one, two days ago").text)
     }
 
     @Test fun `a spoken list converts its leading one`() {

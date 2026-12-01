@@ -243,6 +243,8 @@ internal class ImePanelController(
             deliveryTerminal = true
             val ticket = deliveryTicket
             val retention = sessionAllowsRetention
+            // A failed cleanup whose fallback converted numbers did not insert the raw transcript.
+            val numbersConverted = cleanupError != null && rawText != null && rawText != text
             val entry = DictationHistoryEntry(
                 timestamp = nowMs(),
                 rawText = rawText ?: text,
@@ -267,7 +269,7 @@ internal class ImePanelController(
                     if (!destination.isCurrent(ticket)) {
                         backgroundSink?.deliverTargetGone(
                             text, historySaved = historySaved, cleanupFailed = cleanupError != null,
-                            excluded = true,
+                            excluded = true, numbersConverted = numbersConverted,
                         )
                     }
                 }
@@ -292,12 +294,16 @@ internal class ImePanelController(
                 val accepted = runCatching {
                     runHistoryWrite {
                         val historySaved = runCatching { recordHistory(entry) }.getOrDefault(false)
-                        postToMain { completeDelivery(ticket, text, cleanupError, historySaved, retention) }
+                        postToMain {
+                            completeDelivery(ticket, text, cleanupError, historySaved, retention, numbersConverted)
+                        }
                     }
                 }.isSuccess
-                if (!accepted) completeDelivery(ticket, text, cleanupError, historySaved = false, retention)
+                if (!accepted) {
+                    completeDelivery(ticket, text, cleanupError, historySaved = false, retention, numbersConverted)
+                }
             } else {
-                completeDelivery(ticket, text, cleanupError, historySaved = false, retention)
+                completeDelivery(ticket, text, cleanupError, historySaved = false, retention, numbersConverted)
             }
         }
 
@@ -323,9 +329,10 @@ internal class ImePanelController(
         cleanupError: String?,
         historySaved: Boolean,
         retentionAllowed: Boolean,
+        numbersConverted: Boolean,
     ) {
         try {
-            completeDeliveryGuarded(ticket, text, cleanupError, historySaved, retentionAllowed)
+            completeDeliveryGuarded(ticket, text, cleanupError, historySaved, retentionAllowed, numbersConverted)
         } finally {
             commitPending = false
             onCommitSettled()
@@ -338,6 +345,7 @@ internal class ImePanelController(
         cleanupError: String?,
         historySaved: Boolean,
         retentionAllowed: Boolean,
+        numbersConverted: Boolean,
     ) {
         if (!active) return
         val result = if (commitText != null) {
@@ -353,6 +361,7 @@ internal class ImePanelController(
             sink.deliverTargetGone(
                 text, historySaved = historySaved, cleanupFailed = cleanupError != null,
                 excluded = isPackageExcluded(cachedPackageName), retentionAllowed = retentionAllowed,
+                numbersConverted = numbersConverted,
             )
             // The notification is the message; an ERROR state painted on whatever editor the panel
             // is bound to now would just be noise about a field the user already left.
@@ -375,7 +384,10 @@ internal class ImePanelController(
             // A translating dictation that already got a more specific message this round (e.g.
             // "Not translated: needs a cloud provider") keeps it; the generic failure would hide it.
             notice(
-                if (dictationTranslation == null) "Cleanup failed — inserted raw transcript"
+                if (dictationTranslation == null) {
+                    if (numbersConverted) "Cleanup failed — inserted text with numbers as digits"
+                    else "Cleanup failed — inserted raw transcript"
+                }
                 else lastMessage ?: translationFailedMessage,
             )
         }

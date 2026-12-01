@@ -397,8 +397,12 @@ object LocalCleanupOutputValidator {
         val inputRuns = numericRuns(rawInput)
         if (inputRuns.isEmpty()) return null
 
+        // The normalizer's reading widens what counts as present: a model that spells a digit
+        // string back out ("2026" -> "twenty twenty six") still carries the value. Order is
+        // enforced downstream by NumericPreservationVerifier.
         val outputValues = (
-            numericRuns(modelOutput).flatten() + NumericValueExtractor.extract(modelOutput)
+            numericRuns(modelOutput).flatten() + NumericValueExtractor.extract(modelOutput) +
+                SpokenNumberNormalizer.normalize(modelOutput).semanticValues.map { canonicalize(it) }
         ).toSet()
         val missing = inputRuns.firstOrNull { candidates -> candidates.none { it in outputValues } }
             ?: return null

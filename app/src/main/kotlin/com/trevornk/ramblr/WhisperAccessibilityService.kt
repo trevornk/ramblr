@@ -733,6 +733,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
             historySaved = historySaved,
             cleanupFailed = cleanupError != null,
             excluded = excluded,
+            numbersConverted = cleanupError != null && rawText != null && rawText != text,
         )
         Log.i(TAG, "Dictation target gone; delivery=$delivery (no insertion attempted)")
         if (delivery == BackgroundDelivery.CLIPBOARD_AND_NOTIFY) {
