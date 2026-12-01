@@ -81,7 +81,7 @@ class SpokenNumberNormalizerTest {
     }
 
     @Test fun `separate numbers are never merged across punctuation or conjunctions`() {
-        assertEquals("one, 2, 3 options", SpokenNumberNormalizer.normalize("one, two, three options").text)
+        assertEquals("1, 2, 3 options", SpokenNumberNormalizer.normalize("one, two, three options").text)
         assertEquals("one. 2 ideas", SpokenNumberNormalizer.normalize("one. two ideas").text)
         assertEquals("one and 2", SpokenNumberNormalizer.normalize("one and two").text)
         assertEquals("3 and 4", SpokenNumberNormalizer.normalize("three and four").text)
@@ -106,5 +106,47 @@ class SpokenNumberNormalizerTest {
         assertEquals("the 100th customer", SpokenNumberNormalizer.normalize("the one hundredth customer").text)
         assertEquals("the 200th customer", SpokenNumberNormalizer.normalize("the two hundredth customer").text)
         assertEquals("the 1000th customer", SpokenNumberNormalizer.normalize("the one thousandth customer").text)
+    }
+
+    @Test fun `hyphenated asr compounds are read as one run`() {
+        assertEquals("shipped in 2026.", SpokenNumberNormalizer.normalize("shipped in twenty twenty-six.").text)
+        assertEquals("meet at 8:30", SpokenNumberNormalizer.normalize("meet at eight-thirty").text)
+        assertEquals("26 people", SpokenNumberNormalizer.normalize("twenty-six people").text)
+        // A hyphen joining a non-number word is left alone.
+        assertEquals("five-star review", SpokenNumberNormalizer.normalize("five-star review").text)
+    }
+
+    @Test fun `quarter hour times need no context word`() {
+        assertEquals("The meeting is 8:30 tomorrow.", SpokenNumberNormalizer.normalize("The meeting is eight thirty tomorrow.").text)
+        assertEquals("Lunch is 11:15.", SpokenNumberNormalizer.normalize("Lunch is eleven fifteen.").text)
+        assertEquals("doors 9:45", SpokenNumberNormalizer.normalize("doors nine forty five").text)
+        assertEquals("leave 7:05", SpokenNumberNormalizer.normalize("leave seven oh five").text)
+    }
+
+    @Test fun `context free times leave prices names and units alone`() {
+        val price = "it costs two fifty"
+        assertSame(price, SpokenNumberNormalizer.normalize(price).text)
+        val store = "the seven eleven on main"
+        assertSame(store, SpokenNumberNormalizer.normalize(store).text)
+        val money = "one thirty dollars"
+        assertSame(money, SpokenNumberNormalizer.normalize(money).text)
+    }
+
+    @Test fun `three word spoken years need no context word`() {
+        assertEquals("2026 was a good year.", SpokenNumberNormalizer.normalize("Twenty twenty six was a good year.").text)
+        assertEquals("The plan for 2026 is ready.", SpokenNumberNormalizer.normalize("The plan for twenty twenty six is ready.").text)
+        assertEquals("built 1905", SpokenNumberNormalizer.normalize("built nineteen oh five").text)
+        // Two-word forms are still ambiguous without context, and a unit marks a quantity.
+        val ambiguous = "twenty twenty vision"
+        assertSame(ambiguous, SpokenNumberNormalizer.normalize(ambiguous).text)
+        val bills = "twenty twenty five dollar bills"
+        assertSame(bills, SpokenNumberNormalizer.normalize(bills).text)
+    }
+
+    @Test fun `a spoken list converts its leading one`() {
+        assertEquals("1, 2, 3, 4, 5, 6", SpokenNumberNormalizer.normalize("one, two, three, four, five, six").text)
+        assertEquals("1, 2, 3", SpokenNumberNormalizer.normalize("One, two, three").text)
+        val article = "one of them, maybe"
+        assertSame(article, SpokenNumberNormalizer.normalize(article).text)
     }
 }

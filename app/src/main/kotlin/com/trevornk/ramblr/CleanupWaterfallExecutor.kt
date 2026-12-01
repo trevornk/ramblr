@@ -844,6 +844,26 @@ object CleanupWaterfallExecutor {
     }
 
     /**
+     * The model was handed digits but may spell them back out ("8:30" -> "eight thirty"), which
+     * [NumericPreservationVerifier] accepts as the same values. Normalize the accepted output once
+     * more so the user gets the digits the input already had. The normalized text is used only when
+     * its values equal the input's exactly; otherwise the model's text is kept unchanged.
+     */
+    internal fun redigitize(normalization: SpokenNumberNormalization, accepted: String): String {
+        val renormalized = SpokenNumberNormalizer.normalize(accepted)
+        return if (renormalized.semanticValues == normalization.semanticValues) renormalized.text else accepted
+    }
+
+    /**
+     * Text to deliver when every cleanup step failed. With an on-device step in the chain, the
+     * user gets the same deterministic number conversion that step applies before its model
+     * ("eight thirty" -> "8:30"), so a model failure does not also cost them the digits. Without
+     * one, the raw transcript is returned unchanged.
+     */
+    fun failureFallbackText(waterfall: CleanupWaterfall, raw: String): String =
+        if (waterfall.usesLocalLlm()) SpokenNumberNormalizer.normalize(raw).text else raw
+
+    /**
      * One on-device cleanup pass over [text]: normalize spoken numbers, run the model (the engine
      * validates its output, see [RealLocalInferenceEngine]), then re-check numbers and apply the
      * personal-vocabulary post-pass. This is the entire pre-#325 LOCAL_LLM step, unchanged -- a
@@ -882,7 +902,9 @@ object CleanupWaterfallExecutor {
                     // validator and the numeric check so corrections are applied to
                     // output that has already earned acceptance -- and never to text
                     // that is about to be discarded for a fallback step.
-                    else -> CleanupStepOutcome.Success(VocabularyPostCorrector.correct(trimmed, localVocabulary))
+                    else -> CleanupStepOutcome.Success(
+                        VocabularyPostCorrector.correct(redigitize(normalization, trimmed), localVocabulary),
+                    )
                 }
             }
             is LocalInferenceResult.Failure -> CleanupStepOutcome.StepFailed(result.message)
@@ -970,7 +992,7 @@ object CleanupWaterfallExecutor {
                 }
             }
             if (stoppedEarly != null) {
-                texts += chunk.text
+                texts += SpokenNumberNormalizer.normalize(chunk.text).text
                 continue
             }
             val chunkStartedAtMs = nowMs()
@@ -1002,7 +1024,7 @@ object CleanupWaterfallExecutor {
                     // A timeout is evidence about the device (it ran at least this long); a validator
                     // rejection is not about speed and is left out of the estimate.
                     if (timedOut) budget.recordTimedOut(chunk.text.length, allowedMs)
-                    texts += chunk.text
+                    texts += SpokenNumberNormalizer.normalize(chunk.text).text
                     logChunk(index, chunks.size, chunk.text.length, chunk.text.length, tookMs, "raw: ${message ?: "failed"}", allowedMs)
                 }
             }

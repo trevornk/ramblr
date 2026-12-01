@@ -45,6 +45,10 @@ class LocalNumericCleanupDeviceTest {
         Case("cardinal_compound", "there were three hundred forty two people at the event"),
         Case("date_year", "the contract expires in twenty twenty six"),
         Case("decimal", "the board is two point five inches thick"),
+        Case("time_no_context", "The meeting is eight thirty tomorrow."),
+        Case("year_no_context", "Twenty twenty six was a good year."),
+        Case("digit_list", "One, two, three, four, five, six."),
+        Case("hyphenated_time_year", "Let's meet at eight-thirty in twenty twenty-six."),
         Case("plain_prose_control", "let's grab coffee tomorrow and talk about the project"),
     )
 
@@ -129,6 +133,48 @@ class LocalNumericCleanupDeviceTest {
         assertTrue("no case produced accepted local cleanup output; pipeline never exercised", accepted > 0)
     }
 
+    /**
+     * Records the model's raw output for each synthetic case, before any check, with the verdict
+     * of each check and the text the user would receive. Diagnostic only: shows which check
+     * rejects a case and what the model actually wrote.
+     */
+    @Test
+    fun rawModelOutputPerCase() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = LocalCleanupProvider.selectedModel(ctx)
+        val modelFile = ModelDownloader.localCleanupModelFile(ctx, model)
+        assumeTrue("no installed local cleanup model", modelFile != null && modelFile.exists())
+        val systemPrompt = LocalCleanupProvider.selectedSystemPrompt(ctx)
+        val results = JSONArray()
+        for (case in cases) {
+            val normalization = SpokenNumberNormalizer.normalize(case.raw)
+            val output = runCatching {
+                LocalCleanupModelHolder.withInference(modelFile!!.absolutePath) { inference ->
+                    inference.complete(systemPrompt, normalization.text, System.currentTimeMillis() + PER_CASE_BUDGET_MS)
+                }.trim()
+            }.getOrElse { "<error: ${it.message}>" }
+            val validator = LocalCleanupOutputValidator.validate(normalization.text, systemPrompt, output)
+            val verifier = NumericPreservationVerifier.verify(normalization, output)
+            val accepted = validator is LocalCleanupValidation.Valid && verifier is NumericPreservation.Valid
+            val delivered = if (accepted) {
+                CleanupWaterfallExecutor.redigitize(normalization, output)
+            } else {
+                normalization.text
+            }
+            results.put(
+                JSONObject()
+                    .put("case", case.name)
+                    .put("raw", case.raw)
+                    .put("normalized", normalization.text)
+                    .put("modelOutput", output)
+                    .put("validator", (validator as? LocalCleanupValidation.Rejected)?.let { "${it.reason}: ${it.detail}" } ?: "Valid")
+                    .put("verifier", (verifier as? NumericPreservation.Rejected)?.detail ?: "Valid")
+                    .put("delivered", delivered),
+            )
+        }
+        File(ctx.filesDir, RAW_RESULTS_FILE).writeText(results.toString(2))
+    }
+
     /** Belt-and-braces re-check independent of the verifier: every digit-run the normalizer
      *  produced must appear in accepted output (ignoring commas/spacing), in order. */
     private fun numbersSurvived(normalized: String, output: String): Boolean {
@@ -145,6 +191,7 @@ class LocalNumericCleanupDeviceTest {
     private companion object {
         const val TAG = "LocalNumericCleanupDeviceTest"
         const val RESULTS_FILE = "numeric_cleanup_results.json"
+        const val RAW_RESULTS_FILE = "numeric_cleanup_raw_outputs.json"
         /** Generous per-case budget: first case pays the full GGUF load. */
         const val PER_CASE_BUDGET_MS = 60_000L
         val DIGIT_RUN = Regex("[0-9][0-9,]*(?:\\.[0-9]+)?")

@@ -2094,7 +2094,8 @@ class DictationRuntime internal constructor(
                             // known, so it can state the truth about the clipboard and keep executor
                             // diagnostics (nested prefixes, provider error bodies) out of a floating
                             // overlay.
-                            listener.deliverText(finalizeForDelivery(text), rawText = null, paidFallbackGroup = null, cleanupError = reason, feedbackDurationMs = 4000)
+                            val fallback = CleanupWaterfallExecutor.failureFallbackText(cleanupWaterfall, text)
+                            listener.deliverText(finalizeForDelivery(fallback), rawText = null, paidFallbackGroup = null, cleanupError = reason, feedbackDurationMs = 4000)
                         }
                         resetToIdle(lease)
                     }
