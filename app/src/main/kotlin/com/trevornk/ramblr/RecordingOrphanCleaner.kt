@@ -3,7 +3,14 @@ package com.trevornk.ramblr
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Conservative process-start cleanup shared by accessibility and IME hosts. */
+/**
+ * Conservative process-start cleanup shared by accessibility and IME hosts.
+ *
+ * #408 limitation: a recording whose process died *mid-transcription* is still deleted here. An
+ * orphan `rec_*.pcm` can't be told apart from canceled/partial audio without a stop-time marker
+ * (and a marker lifecycle across cancel/success/watchdog), so recovery is deliberately not
+ * attempted; only errors reported while the process is alive are saved to Audio files.
+ */
 internal class RecordingOrphanCleaner(
     private val leaseRegistry: DictationSessionLeaseRegistry,
     private val listFiles: (File, (File) -> Boolean) -> Array<File>? = { directory, filter ->

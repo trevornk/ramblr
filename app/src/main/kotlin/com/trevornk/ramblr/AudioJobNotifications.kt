@@ -14,7 +14,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
 /** What the user is told when a job reaches a terminal state. No transcript text, ever. */
-internal enum class AudioNoticeKind { DONE, DONE_COPIED, DONE_CLEANUP_FAILED, DONE_CLEANUP_PARTIAL, FAILED }
+internal enum class AudioNoticeKind { DONE, DONE_COPIED, DONE_CLEANUP_FAILED, DONE_CLEANUP_PARTIAL, FAILED,
+    /** #408: a live dictation failed and its recording was kept in Audio files. */
+    RECORDING_SAVED }
 
 /** Pure: the one notice (if any) a job's new state calls for. */
 internal fun audioNoticeFor(job: AudioJob): AudioNoticeKind? = when (job.status) {
@@ -50,6 +52,7 @@ internal object AudioJobNotifications {
 
     const val ACTION_COPY = "com.trevornk.ramblr.action.AUDIO_COPY_RESULT"
     const val ACTION_CANCEL = "com.trevornk.ramblr.action.AUDIO_CANCEL_JOB"
+    const val ACTION_RETRY = "com.trevornk.ramblr.action.AUDIO_RETRY_JOB"
     const val EXTRA_JOB_ID = "job_id"
     const val EXTRA_HISTORY_TS = "history_ts"
 
@@ -126,17 +129,18 @@ internal object AudioJobNotifications {
             .build()
 
     fun result(ctx: Context, job: AudioJob, kind: AudioNoticeKind): Notification {
-        val failed = kind == AudioNoticeKind.FAILED
+        val failed = kind == AudioNoticeKind.FAILED || kind == AudioNoticeKind.RECORDING_SAVED
         val text = when (kind) {
             AudioNoticeKind.DONE -> ctx.getString(R.string.audio_notif_done_text)
             AudioNoticeKind.DONE_COPIED -> ctx.getString(R.string.audio_notif_done_text_copied)
             AudioNoticeKind.DONE_CLEANUP_FAILED -> ctx.getString(R.string.audio_notif_done_text_cleanup_failed)
             AudioNoticeKind.DONE_CLEANUP_PARTIAL -> ctx.getString(R.string.audio_notif_done_text_cleanup_partial, job.cleanupSectionsCleaned, job.cleanupSectionsTotal)
+            AudioNoticeKind.RECORDING_SAVED -> ctx.getString(R.string.audio_notif_saved_text, failureLabel(ctx, job.failure).replaceFirstChar { it.uppercase() })
             AudioNoticeKind.FAILED -> ctx.getString(R.string.audio_notif_failed_text, failureLabel(ctx, job.failure).replaceFirstChar { it.uppercase() })
         }
         val b = NotificationCompat.Builder(ctx, RESULT_CHANNEL)
             .setSmallIcon(R.drawable.ic_mic)
-            .setContentTitle(ctx.getString(if (failed) R.string.audio_notif_failed_title else R.string.audio_notif_done_title))
+            .setContentTitle(ctx.getString(if (kind == AudioNoticeKind.RECORDING_SAVED) R.string.audio_notif_saved_title else if (failed) R.string.audio_notif_failed_title else R.string.audio_notif_done_title))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
@@ -149,6 +153,10 @@ internal object AudioJobNotifications {
             b.addAction(0, ctx.getString(R.string.audio_action_open_history), openHistory(ctx))
         } else {
             b.setContentIntent(openList(ctx))
+            // Explicit retry only: the user taps it, nothing retries on its own.
+            if (failed && AudioJobMachine.canRetry(job)) {
+                b.addAction(0, ctx.getString(R.string.audio_action_retry), broadcast(ctx, ACTION_RETRY, audioResultNotificationId(job.id)) { putExtra(EXTRA_JOB_ID, job.id) })
+            }
         }
         return b.build()
     }
@@ -165,7 +173,11 @@ internal object AudioJobNotifications {
             ensureChannels(ctx)
             val nm = NotificationManagerCompat.from(ctx)
             if (!canShowResult(nm)) {
-                val msg = if (kind == AudioNoticeKind.FAILED) R.string.audio_notif_failed_title else R.string.audio_notif_done_title
+                val msg = when (kind) {
+                    AudioNoticeKind.RECORDING_SAVED -> R.string.audio_notif_saved_title
+                    AudioNoticeKind.FAILED -> R.string.audio_notif_failed_title
+                    else -> R.string.audio_notif_done_title
+                }
                 Handler(Looper.getMainLooper()).post { Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show() }
                 return
             }

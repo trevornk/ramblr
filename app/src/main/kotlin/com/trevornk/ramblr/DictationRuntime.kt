@@ -987,12 +987,50 @@ class DictationRuntime internal constructor(
     fun cancelTranscription() {
         if (stateMachine.current() != RecordingStateMachine.State.TRANSCRIBING) return
         val lease = sessionLease ?: return
+        // #408: an explicit cancel is the one stale-callback cause whose audio may be discarded.
+        userCancelledToken = activeToken
         inFlightCall.cancel()
         // H2 (#192): this dictation will never reach finishInjection, so drop its timeline now --
         // otherwise the next unrelated injection would consume it as its own.
         pipelineTiming.abandon()
         resetToIdle(lease)
         toast("Transcription cancelled")
+    }
+
+    /** #408: token of the dictation the user explicitly cancelled; its audio is discarded, not saved. */
+    @Volatile private var userCancelledToken = 0
+
+    /** #408: wraps a finished recording so its terminal error hands the audio to Audio files once. */
+    private fun finishedDictation(pcm: File) = FinishedDictation(
+        pcm,
+        save = { f, failure ->
+            FailedDictationHandoff.save(
+                context.filesDir, AudioJobs.store(context), f,
+                context.getString(
+                    R.string.audio_files_dictation_name,
+                    android.text.format.DateFormat.format("MMM d, h:mm a", System.currentTimeMillis()),
+                ),
+                failure,
+            )
+        },
+        onSaved = { job -> AudioJobNotifications.postResult(context, job, AudioNoticeKind.RECORDING_SAVED) },
+    )
+
+    /**
+     * #408: the terminal-error exit for a finished recording. A guard that is no longer current
+     * means a cancel or the watchdog already reset the UI: an explicit cancel (or shutdown)
+     * discards, but a watchdog timeout is an error on a finished recording, so it is saved.
+     * Returns whether the audio is now safely in Audio files. Does file I/O: not for the main thread.
+     */
+    private fun retainFailedDictation(
+        rec: FinishedDictation, token: Int, failure: JobFailure, vararg alsoDelete: File?,
+    ): Boolean {
+        val stale = !guard.isCurrent(token)
+        if (stale && (shuttingDown || token == userCancelledToken)) {
+            rec.discard(*alsoDelete)
+            return false
+        }
+        return rec.retainOrDiscard(if (stale) JobFailure.TIMED_OUT else failure, *alsoDelete)
     }
 
     /** Backstop for a callback that never arrives (stalled socket, hung local model, etc). See #20. */
@@ -1389,8 +1427,11 @@ class DictationRuntime internal constructor(
             useLocal && allowCloudFallback -> transcribeApi(file, token, compressedFile, lease)
             useLocal -> {
                 compressedFile?.delete()
-                file.delete()
-                reset(localUnavailableMessage(), token, lease)
+                // #408: the model isn't ready and fallback is off -- keep the recording so the
+                // user can transcribe it once the model is installed.
+                val saved = retainFailedDictation(finishedDictation(file), token, JobFailure.LOCAL_UNAVAILABLE)
+                val reason = localUnavailableMessage()
+                reset(if (saved) FinishedDictation.savedWithReason(reason) else reason, token, lease)
             }
             else -> transcribeApi(file, token, compressedFile, lease)
         }
@@ -1579,10 +1620,12 @@ class DictationRuntime internal constructor(
                     // Cloud fallback for this path is only wired at the "model not loaded yet"
                     // branch in continueTranscription -- a post-load failure this late is rare
                     // and re-recording is cheap.
-                    file.delete()
+                    // #408: keep the audio for an explicit retry instead (hand-off happens here,
+                    // off the main thread, before anything deletes it).
+                    val saved = retainFailedDictation(finishedDictation(file), token, JobFailure.TRANSCRIPTION_FAILED)
                     handler.post {
                         if (!guard.isCurrent(token)) return@post // cancelled or watchdog already reset the UI
-                        toast("Local error: ${e.message}")
+                        toast(if (saved) FinishedDictation.SAVED_STATUS else "Local error: ${e.message}")
                         reportFailure(BackgroundFailure.FAILED)
                         resetToIdle(lease)
                     }
@@ -1637,10 +1680,11 @@ class DictationRuntime internal constructor(
         val chain = ProviderChainStore.load(context)
         val allowLocalFallback = DictationModeToggle.allowLocalFallback(context)
         val candidates = ProviderChainRuntime.transcriptionCandidates(chain, allowLocalFallback)
+        // #408: at most one saved job per dictation, however many terminal callbacks fire.
+        val rec = finishedDictation(file)
         if (candidates.isEmpty()) {
-            file.delete()
-            compressedFile?.delete()
-            reset("No transcription provider configured", token, lease)
+            val saved = retainFailedDictation(rec, token, JobFailure.NO_PROVIDER, compressedFile)
+            reset(if (saved) FinishedDictation.SAVED_STATUS else "No transcription provider configured", token, lease)
             return
         }
 
@@ -1654,9 +1698,8 @@ class DictationRuntime internal constructor(
 
         fun attempt(index: Int) {
             if (index >= candidates.size) {
-                file.delete()
-                remainingCompressedFile?.delete()
-                reset("Set API key in Ramblr app", token, lease)
+                val saved = retainFailedDictation(rec, token, JobFailure.NO_PROVIDER, remainingCompressedFile)
+                reset(if (saved) FinishedDictation.SAVED_STATUS else "Set API key in Ramblr app", token, lease)
                 return
             }
             val entry = candidates[index]
@@ -1671,10 +1714,11 @@ class DictationRuntime internal constructor(
             fun advanceOrGiveUp(error: String?) {
                 handler.post {
                     if (!guard.isCurrent(token)) {
-                        // Cancelled or watchdog already reset the UI: nothing more to try, but the
-                        // PCM is still ours to clean up.
-                        file.delete()
-                        remainingCompressedFile?.delete()
+                        // Cancelled or watchdog already reset the UI: nothing more to try. #408: an
+                        // explicit cancel discards the PCM; a watchdog timeout saves it. The handoff
+                        // copies a file, so it runs off the main thread.
+                        val leftover = remainingCompressedFile
+                        thread { retainFailedDictation(rec, token, JobFailure.TIMED_OUT, leftover) }
                         return@post
                     }
                     if (TranscriptionChain.hasNextCandidate(index, candidates.size)) {
@@ -1691,9 +1735,14 @@ class DictationRuntime internal constructor(
                         // (remainingCompressedFile, guard, candidates).
                         thread { attempt(index + 1) }
                     } else {
-                        file.delete()
-                        remainingCompressedFile?.delete()
-                        reset("Error: ${error ?: "transcription failed"}", token, lease)
+                        // #408: chain exhausted on an error (offline, timeout, rate limit, bad key,
+                        // failed on-device fallback): hand the audio to Audio files BEFORE deleting
+                        // anything, then say so only if that worked.
+                        val leftover = remainingCompressedFile
+                        thread {
+                            val saved = retainFailedDictation(rec, token, JobFailure.TRANSCRIPTION_FAILED, leftover)
+                            reset(FinishedDictation.statusFor(saved, error), token, lease)
+                        }
                     }
                 }
             }

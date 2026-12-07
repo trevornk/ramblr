@@ -45,6 +45,8 @@ object TranscriptionChain {
      *  - success: the transcript exists, nothing downstream needs audio -- delete.
      *  - failure with a candidate remaining: the next candidate needs the audio -- keep.
      *  - failure on the last candidate: the chain is exhausted, the dictation is over -- delete.
+     *    (#408: for an *error* the runtime first hands the audio to Audio files via
+     *    [FailedDictationHandoff]; "delete" then only removes the temp copies.)
      *
      * Before M5, `transcribeLocal` deleted the PCM in its `finally` unconditionally, so a LOCAL
      * candidate that failed post-load took the audio down with it and a configured cloud

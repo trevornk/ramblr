@@ -517,7 +517,10 @@ class DictationRuntimeTest {
         awaitIdle()
 
         assertEquals(RecordingStateMachine.State.IDLE, runtime.currentState())
-        assertEquals(LocalModelUnavailability.NOT_INSTALLED, ShadowToast.getTextOfLatestToast())
+        // #408: the audio is kept as a retryable job, and the toast says so without losing the reason.
+        assertEquals(FinishedDictation.savedWithReason(LocalModelUnavailability.NOT_INSTALLED), ShadowToast.getTextOfLatestToast())
+        assertEquals(JobStatus.FAILED, AudioJobs.store(app).all().single().status)
+        assertFalse(pcm.exists())
     }
 
     @Test
@@ -536,7 +539,8 @@ class DictationRuntimeTest {
 
             assertEquals(RecordingStateMachine.State.IDLE, runtime.currentState())
             assertFalse(pcm.exists())
-            assertEquals(LocalModelUnavailability.FAILED_TO_LOAD, ShadowToast.getTextOfLatestToast())
+            assertEquals(FinishedDictation.savedWithReason(LocalModelUnavailability.FAILED_TO_LOAD), ShadowToast.getTextOfLatestToast())
+            assertTrue(AudioJobMachine.canRetry(AudioJobs.store(app).all().single()))
         } finally {
             dir.deleteRecursively()
         }
