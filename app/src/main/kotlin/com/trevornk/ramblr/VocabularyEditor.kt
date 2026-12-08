@@ -2,9 +2,16 @@ package com.trevornk.ramblr
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Rect
 import android.text.InputType
 import android.view.Gravity
+import android.view.View
+import android.util.TypedValue
+import android.view.MotionEvent
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 
 /**
  * The Personal Vocabulary editor dialog and its row summary, shared by both Settings entry
@@ -67,12 +74,16 @@ object VocabularyEditor {
      *  row subtitle -- each entry point words that subtitle differently (term count on the main
      *  screen, term list on Behavior), which is why the dialog doesn't refresh anything itself. */
     fun prompt(activity: Activity, onSaved: () -> Unit) {
-        val input = EditText(activity).apply {
+        val input = BoundedEditText(activity).apply {
             hint = "One term per line, e.g. FastHTML"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 3
             gravity = Gravity.TOP or Gravity.START
             setText(VocabularyTerms.serialize(terms(activity)))
+            // Height is capped in BoundedEditText, so a long list scrolls inside the field.
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            setPadding(dp(activity, 24), dp(activity, 8), dp(activity, 24), dp(activity, 8))
         }
         // #185/#182: the terms reach cloud transcription, cloud cleanup (prompt interpolation),
         // and -- since #182's option-2 post-pass -- local cleanup, where they are applied as a
@@ -86,10 +97,29 @@ object VocabularyEditor {
             )
             localOnlyNote(activity)?.let { append("\n\n").append(it) }
         }
+        // The message lives in the custom view rather than setMessage(): the framework gives its
+        // message panel a greedy ScrollView that, in landscape / large fonts, starved the custom
+        // panel and the button panel (#409). One bounded scrollable view keeps title + buttons.
+        val messageView = TextView(activity).apply {
+            val tv = TypedValue()
+            if (activity.theme.resolveAttribute(android.R.attr.textAppearanceMedium, tv, true)) {
+                setTextAppearance(tv.resourceId)
+            }
+            text = message
+            setPadding(dp(activity, 24), dp(activity, 8), dp(activity, 24), dp(activity, 8))
+        }
+        val content = BoundedScrollView(activity).apply {
+            addView(
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(messageView)
+                    addView(input)
+                }
+            )
+        }
         android.app.AlertDialog.Builder(activity)
             .setTitle("Personal vocabulary")
-            .setMessage(message)
-            .setView(input.apply { setPadding(dp(activity, 24), dp(activity, 8), dp(activity, 24), dp(activity, 8)) })
+            .setView(content)
             .setPositiveButton("Save") { _, _ ->
                 val terms = VocabularyTerms.parse(input.text.toString())
                 prefs(activity).edit()
@@ -107,6 +137,48 @@ object VocabularyEditor {
     private const val PREF_KEY = "custom_vocabulary_terms"
 
     private fun prefs(context: Context) = context.getSharedPreferences("ramblr", Context.MODE_PRIVATE)
+
+    /** Height currently visible to [view]'s window (re-read per measure, so landscape, font scale
+     *  and the IME are all accounted for). */
+    private fun visibleHeight(view: View): Int {
+        val visible = Rect().also { view.getWindowVisibleDisplayFrame(it) }.height()
+        return if (visible > 0) visible else view.resources.displayMetrics.heightPixels
+    }
+
+    /** Applies [fraction] of the visible height as an AT_MOST bound on [heightMeasureSpec]. */
+    private fun capped(view: View, heightMeasureSpec: Int, fraction: Float): Int {
+        val cap = (visibleHeight(view) * fraction).toInt()
+        val limit = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) cap
+        else minOf(cap, View.MeasureSpec.getSize(heightMeasureSpec))
+        return View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST)
+    }
+
+    /** The dialog's whole custom view (message + field): scrolls, and never takes more than
+     *  [CONTENT_FRACTION] of the window so the title and Save/Cancel always keep their space. */
+    private class BoundedScrollView(context: Context) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, capped(this, heightMeasureSpec, CONTENT_FRACTION))
+        }
+    }
+
+    /** Caps the field at [FIELD_FRACTION] of the window; a longer list scrolls inside it. Inside
+     *  the outer ScrollView the field is measured UNSPECIFIED, hence the explicit cap. */
+    private class BoundedEditText(context: Context) : EditText(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, capped(this, heightMeasureSpec, FIELD_FRACTION))
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            // Keep the outer ScrollView from stealing a drag the field can scroll itself.
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                parent?.requestDisallowInterceptTouchEvent(canScrollVertically(-1) || canScrollVertically(1))
+            }
+            return super.dispatchTouchEvent(event)
+        }
+    }
+
+    private const val CONTENT_FRACTION = 0.6f
+    private const val FIELD_FRACTION = 0.45f
 
     private fun dp(context: Context, n: Int) = (n * context.resources.displayMetrics.density).toInt()
 }
