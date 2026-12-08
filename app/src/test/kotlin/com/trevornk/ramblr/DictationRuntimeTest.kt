@@ -139,6 +139,7 @@ class DictationRuntimeTest {
     fun setUp() {
         app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        RobolectricNativeSqliteWarmup.ensureLoaded()
         listener = RecordingListener()
         engines = mutableListOf()
         leaseRegistry = InMemoryDictationSessionLeaseRegistry()
