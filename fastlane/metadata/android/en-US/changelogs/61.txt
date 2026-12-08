@@ -1,0 +1,6 @@
+Failed transcriptions now keep your recording.
+
+- If a dictation can't be transcribed, the recording is saved under Audio files with a "Try again" notification. Cancelled recordings are still discarded.
+- Vocabulary: Save and Cancel stay visible with a long word list.
+- Local cleanup keeps times, years and numbers as digits, with undo. Ambiguous numbers stay words.
+- Text lands in the only text field on screen.
