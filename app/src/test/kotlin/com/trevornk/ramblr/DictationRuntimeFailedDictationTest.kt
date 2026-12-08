@@ -71,6 +71,7 @@ class DictationRuntimeFailedDictationTest {
     @Before fun setUp() {
         app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        RobolectricNativeSqliteWarmup.ensureLoaded()
         delivered = mutableListOf()
         engines = mutableListOf()
         server = MockWebServer().apply { start() }

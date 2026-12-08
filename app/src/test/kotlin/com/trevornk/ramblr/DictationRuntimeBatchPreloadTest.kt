@@ -116,6 +116,7 @@ class DictationRuntimeBatchPreloadTest {
     fun setUp() {
         app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        RobolectricNativeSqliteWarmup.ensureLoaded()
         server = MockWebServer().apply { start() }
         // transcribeLocal enqueues the optional VAD model download (#139); WorkManager must exist.
         if (!androidx.work.WorkManager.isInitialized()) {
