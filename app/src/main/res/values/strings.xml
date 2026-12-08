@@ -145,6 +145,7 @@
     <string name="audio_files_not_found">That text is no longer in History</string>
     <string name="audio_files_history_off_notice">History is off, so the text was copied to your clipboard</string>
     <string name="audio_files_recorded_name">Recorded note %1$s</string>
+    <string name="audio_files_dictation_name">Failed dictation %1$s</string>
     <string name="audio_files_shared_name">Shared audio</string>
     <string name="audio_files_share_none">Ramblr couldn\'t find any audio in what was shared</string>
     <string name="audio_files_share_too_many">Only the first %1$d files were added</string>
@@ -197,6 +198,8 @@
     <string name="audio_notif_done_text_cleanup_partial">Your audio was transcribed. Cleanup worked on %1$d of %2$d sections; the rest is raw text.</string>
     <string name="audio_notif_failed_title">Audio transcription failed</string>
     <string name="audio_notif_failed_text">%1$s. Tap to see it in Ramblr.</string>
+    <string name="audio_notif_saved_title">Transcription failed, recording saved</string>
+    <string name="audio_notif_saved_text">%1$s. Your recording is in Audio files; tap Try again when you\'re ready.</string>
     <string name="audio_notif_recording_title">Recording a note</string>
     <string name="audio_notif_recording_text">Ramblr is recording. Tap Stop to save it for later.</string>
 

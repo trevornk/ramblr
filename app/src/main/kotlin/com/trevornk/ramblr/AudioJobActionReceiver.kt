@@ -23,6 +23,12 @@ class AudioJobActionReceiver : BroadcastReceiver() {
                     Toast.makeText(context, R.string.audio_files_copied, Toast.LENGTH_SHORT).show()
                 }
             }
+            AudioJobNotifications.ACTION_RETRY -> {
+                intent.getStringExtra(AudioJobNotifications.EXTRA_JOB_ID)?.let { id ->
+                    AudioJobs.retry(context, id)
+                    runCatching { androidx.core.app.NotificationManagerCompat.from(context).cancel(audioResultNotificationId(id)) }
+                }
+            }
             AudioJobNotifications.ACTION_CANCEL -> {
                 intent.getStringExtra(AudioJobNotifications.EXTRA_JOB_ID)?.let { AudioJobs.cancel(context, it) }
             }
