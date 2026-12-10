@@ -1953,7 +1953,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
     private fun attemptAutoPeek() {
         if (isPeeked) return
         if (!AutoPeekToggle.isEnabled(this)) { armIdlePeekTimer(); return }
-        if (!RingPeek.shouldAutoPeek(runtime.currentState())) { armIdlePeekTimer(); return }
+        // #414: never tuck the ring away while its failure state is still showing.
+        if (failureUi != null || !RingPeek.shouldAutoPeek(runtime.currentState())) { armIdlePeekTimer(); return }
         val overlay = overlayView ?: return
         // Mirrors applyOverlayVisibility's alpha-not-GONE fix (Pixel Fold display-transition
         // stall): hidden state is now expressed as alpha=0f, not View.GONE.
@@ -2290,6 +2291,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
     private fun showFailureUi(failure: DictationFailure) {
         if (runtime.currentState() != RecordingStateMachine.State.IDLE) return
         failureUi = failure
+        // A parked (peeked) ring would show only a sliver, so bring it out for the error.
+        if (isPeeked) restoreFromPeek()
         handler.removeCallbacks(clearFailureRunnable)
         handler.postDelayed(clearFailureRunnable, FAILURE_UI_MS)
         applyButtonAppearance(COLOR_IDLE)
