@@ -82,4 +82,23 @@ class OverlayLongPressActionTest {
             overlayLongPressActionFor(RecordingStateMachine.State.TRANSCRIBING, hasPendingInjection = false)
         )
     }
+
+    // #415: opt-in discard-while-recording; default off keeps RECORDING -> NONE.
+    @Test fun `discard recording matrix across state, cancelAndUndo and discard setting`() {
+        for (state in RecordingStateMachine.State.values()) for (pending in listOf(false, true))
+            for (cu in listOf(false, true)) for (discard in listOf(false, true)) {
+                val expected = when (state) {
+                    RecordingStateMachine.State.RECORDING ->
+                        if (discard) OverlayLongPressAction.DISCARD_RECORDING else OverlayLongPressAction.NONE
+                    RecordingStateMachine.State.TRANSCRIBING ->
+                        if (cu) OverlayLongPressAction.CANCEL_TRANSCRIPTION else OverlayLongPressAction.NONE
+                    RecordingStateMachine.State.IDLE ->
+                        if (pending && cu) OverlayLongPressAction.UNDO_INJECTION else OverlayLongPressAction.SHOW_STYLE_MENU
+                }
+                assertEquals(
+                    "$state pending=$pending cu=$cu discard=$discard", expected,
+                    overlayLongPressActionFor(state, pending, cu, discard),
+                )
+            }
+    }
 }

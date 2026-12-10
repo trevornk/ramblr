@@ -221,4 +221,28 @@ class RingGestureTrackerTest {
         assertFalse("menu must not be dismissed by 18 px of roll", r.menuDismissed)
         assertEquals(RingGestureOutcome.HOLD_CONSUMED, outcome)
     }
+
+    // ---- #415: discard-while-recording gesture routing ---------------------------------------
+
+    @Test fun `recording hold with discard on fires long-press and the lift is consumed not a tap`() {
+        val armed = overlayLongPressActionFor(
+            RecordingStateMachine.State.RECORDING, false, discardRecordingEnabled = true,
+        ) != OverlayLongPressAction.NONE
+        val t = tracker(); t.down(armed = armed)
+        assertTrue(t.onLongPressTimer()); t.markLongPressFired()
+        assertEquals(RingGestureOutcome.HOLD_CONSUMED, t.upAt(900))
+    }
+
+    @Test fun `recording hold with discard off is not armed and ends as a tap`() {
+        val armed = overlayLongPressActionFor(RecordingStateMachine.State.RECORDING, false) != OverlayLongPressAction.NONE
+        val t = tracker(); t.down(armed = armed)
+        assertEquals(RingGestureOutcome.TAP, t.upAt(900))
+    }
+
+    @Test fun `a drag during the recording hold wins and never fires the long-press`() {
+        val t = tracker(); t.down(armed = true)
+        assertEquals(RingMoveResult.DRAG_STARTED, t.moveBy(80f, 0f))
+        assertFalse(t.onLongPressTimer())
+        assertEquals(RingGestureOutcome.DRAG, t.upAt(900, 80f, 0f))
+    }
 }

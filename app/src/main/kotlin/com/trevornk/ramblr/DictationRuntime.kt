@@ -997,6 +997,26 @@ class DictationRuntime internal constructor(
         toast("Transcription cancelled")
     }
 
+    /**
+     * #415: explicit discard of a recording in progress (opt-in ring long-press). Nothing is kept:
+     * no transcription request, no injection, no retryable Audio-files job. Only acts in RECORDING.
+     * A reader that already self-claimed TRANSCRIBING (max-duration/mic error) is left to
+     * [cancelTranscription], which is what a hold maps to in that state.
+     *
+     * Mirrors cancel-while-recording: [resetToIdle] flips the state to IDLE, stops the watchdog,
+     * live preview and cloud-live attempt (no further sends/delivery -- audio already sent is not
+     * retracted), and keeps the lease until the draining reader hands off. That handoff then sees
+     * state != TRANSCRIBING, so it is `discarded` and deletes its PCM; late stop/silence posts fail
+     * the RECORDING -> TRANSCRIBING CAS. No stop haptic: #385 gives cancels no tick.
+     */
+    fun discardRecording() {
+        if (stateMachine.current() != RecordingStateMachine.State.RECORDING) return
+        val lease = sessionLease ?: return
+        pipelineTiming.abandon()
+        resetToIdle(lease)
+        toast("Recording discarded")
+    }
+
     /** #408: token of the dictation the user explicitly cancelled; its audio is discarded, not saved. */
     @Volatile private var userCancelledToken = 0
 
@@ -1129,6 +1149,7 @@ class DictationRuntime internal constructor(
             // endActivity, and stopAndTranscribe never ran), so without this the authenticated
             // microphone socket stays open with no reference held anywhere.
             cancelCloudLiveAttemptForLeaseOnMain(lease)
+            result.compressedFile?.delete() // #415: the AAC encoder's file would otherwise leak
             // During shutdown the host deliberately keeps ownership until reader teardown AND
             // cancellation finish below. Every other discarded handoff can release immediately.
             if (!shuttingDown) {

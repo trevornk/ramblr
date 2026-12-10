@@ -1393,7 +1393,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // Long-press behavior is entirely state-driven -- see overlayLongPressActionFor's doc for
         // the full state -> action map (cancel while TRANSCRIBING, undo while IDLE with a pending
         // injection (#27), or the #53 style/cleanup menu in the one remaining reachable state:
-        // IDLE with nothing pending). RECORDING never arms the timer at all, exactly as before.
+        // IDLE with nothing pending). RECORDING arms the timer only with the opt-in #415 discard setting.
         // The "Long-press cancels and undoes" setting (#361) is read fresh at touch-down and again
         // when the timer fires, so a Settings change applies to the very next touch.
         //
@@ -1410,6 +1410,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
                 runtime.currentState(),
                 hasPendingInjection = pendingInjection != null,
                 cancelAndUndoEnabled = LongPressCancelUndoToggle.isEnabled(this),
+                discardRecordingEnabled = LongPressDiscardsRecordingToggle.isEnabled(this),
             )
             // Drag wins (#57): a hold that already became a drag never fires a long-press. Either
             // way the touch can no longer end as a tap (#322).
@@ -1420,6 +1421,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
             when (action) {
                 OverlayLongPressAction.CANCEL_TRANSCRIPTION -> cancelTranscription()
                 OverlayLongPressAction.UNDO_INJECTION -> undoLastInjection()
+                OverlayLongPressAction.DISCARD_RECORDING -> runtime.discardRecording()
                 OverlayLongPressAction.SHOW_STYLE_MENU -> { showStyleMenu(); styleMenuOpenedByLongPress = true }
                 OverlayLongPressAction.NONE -> Unit
             }
@@ -1488,6 +1490,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
                         runtime.currentState(),
                         hasPendingInjection = pendingInjection != null,
                         cancelAndUndoEnabled = LongPressCancelUndoToggle.isEnabled(this),
+                        discardRecordingEnabled = LongPressDiscardsRecordingToggle.isEnabled(this),
                     )
                     val armed = pendingAction != OverlayLongPressAction.NONE
                     // Honour a longer system long-press delay (accessibility) but never shorten
