@@ -10,7 +10,7 @@ import java.io.File
 import java.io.IOException
 
 object TranscriberClient {
-    data class Result(val text: String?, val error: String?)
+    data class Result(val text: String?, val error: String?, val reason: FailureReason? = null)
 
     private val client = NetworkClients.shared
 
@@ -183,7 +183,7 @@ object TranscriberClient {
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 cancelHolder.clear(call)
-                callback(Result(null, e.message))
+                callback(Result(null, e.message, FailureReasons.fromException(e)))
             }
             override fun onResponse(call: Call, response: Response) {
                 cancelHolder.clear(call)
@@ -191,8 +191,11 @@ object TranscriberClient {
                 // swallowed by OkHttp, so the callback (and the temp PCM file's deletion in it)
                 // would otherwise never run and the dictation would hang until the watchdog.
                 HttpBodyReader.read(response).fold(
-                    onSuccess = { body -> callback(resultFor(body, vocabularyTerms)) },
-                    onFailure = { e -> callback(Result(null, e.message)) },
+                    onSuccess = { body ->
+                        val r = resultFor(body, vocabularyTerms)
+                        callback(if (r.text == null && !response.isSuccessful) r.copy(reason = FailureReasons.fromHttp(response.code, body)) else r)
+                    },
+                    onFailure = { e -> callback(Result(null, e.message, FailureReasons.fromException(e))) },
                 )
             }
         })

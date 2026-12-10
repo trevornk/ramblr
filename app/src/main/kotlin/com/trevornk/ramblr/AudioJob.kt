@@ -66,6 +66,8 @@ data class AudioJob(
     /** 0..100 while decoding. */
     val decodePercent: Int = 0,
     val failure: JobFailure? = null,
+    /** #414: safe typed cause of a [JobFailure.TRANSCRIPTION_FAILED] dictation; null on older jobs. */
+    val failureReason: FailureReason? = null,
     /** Cleanup ran and produced nothing: the saved text is the raw transcript. A job where only
      *  some sections were cleaned is NOT this -- see [cleanupSectionsTotal]. */
     val cleanupFailed: Boolean = false,
@@ -98,7 +100,7 @@ sealed class JobEvent {
         val sectionsCleaned: Int = 0,
         val sectionsTotal: Int = 0,
     ) : JobEvent()
-    data class Failed(val failure: JobFailure) : JobEvent()
+    data class Failed(val failure: JobFailure, val reason: FailureReason? = null) : JobEvent()
 
     /** User cancelled. */
     object Cancel : JobEvent()
@@ -117,7 +119,7 @@ object AudioJobMachine {
         val s = job.status
         return when (event) {
             JobEvent.Enqueue ->
-                if (s == JobStatus.SAVED) job.copy(status = JobStatus.QUEUED, failure = null) else job
+                if (s == JobStatus.SAVED) job.copy(status = JobStatus.QUEUED, failure = null, failureReason = null) else job
             JobEvent.ImportStarted ->
                 if (s == JobStatus.QUEUED) job.copy(status = JobStatus.IMPORTING) else job
             JobEvent.DecodeStarted ->
@@ -145,9 +147,10 @@ object AudioJobMachine {
                     copiedInsteadOfSaved = event.copied,
                     hasLocalAudio = false,
                     failure = null,
+                    failureReason = null,
                 ) else job
             is JobEvent.Failed ->
-                if (s.isActive) job.copy(status = JobStatus.FAILED, failure = event.failure) else job
+                if (s.isActive) job.copy(status = JobStatus.FAILED, failure = event.failure, failureReason = event.reason) else job
             JobEvent.Cancel ->
                 when {
                     !s.isActive -> job
@@ -159,12 +162,12 @@ object AudioJobMachine {
             JobEvent.Interrupted ->
                 // A QUEUED job that already has its audio on disk just waits for the next run; one
                 // whose only copy is a (now dead) share grant can never run.
-                if (s.isActive && (s != JobStatus.QUEUED || !job.hasLocalAudio)) job.copy(status = JobStatus.FAILED, failure = JobFailure.INTERRUPTED) else job
+                if (s.isActive && (s != JobStatus.QUEUED || !job.hasLocalAudio)) job.copy(status = JobStatus.FAILED, failure = JobFailure.INTERRUPTED, failureReason = null) else job
             JobEvent.Retry ->
                 // Only possible while the audio still exists: an import that never got copied has
                 // lost its (short-lived) source grant, and a finished job has deleted its audio.
                 if (s == JobStatus.FAILED && job.hasLocalAudio) job.copy(
-                    status = JobStatus.QUEUED, failure = null, chunkIndex = 0, chunkTotal = 0, decodePercent = 0,
+                    status = JobStatus.QUEUED, failure = null, failureReason = null, chunkIndex = 0, chunkTotal = 0, decodePercent = 0,
                 ) else job
         }
     }
@@ -298,6 +301,7 @@ class AudioJobStore(private val file: File) {
         put("chunkTotal", j.chunkTotal)
         put("decodePercent", j.decodePercent)
         put("failure", j.failure?.name ?: JSONObject.NULL)
+        put("failureReason", j.failureReason?.name ?: JSONObject.NULL)
         put("cleanupFailed", j.cleanupFailed)
         put("cleanupSectionsCleaned", j.cleanupSectionsCleaned)
         put("cleanupSectionsTotal", j.cleanupSectionsTotal)
@@ -320,6 +324,7 @@ class AudioJobStore(private val file: File) {
             chunkTotal = o.optInt("chunkTotal", 0),
             decodePercent = o.optInt("decodePercent", 0),
             failure = if (o.isNull("failure")) null else runCatching { JobFailure.valueOf(o.getString("failure")) }.getOrNull(),
+            failureReason = if (o.isNull("failureReason")) null else runCatching { FailureReason.valueOf(o.getString("failureReason")) }.getOrNull(),
             cleanupFailed = o.optBoolean("cleanupFailed", false),
             cleanupSectionsCleaned = o.optInt("cleanupSectionsCleaned", 0),
             cleanupSectionsTotal = o.optInt("cleanupSectionsTotal", 0),

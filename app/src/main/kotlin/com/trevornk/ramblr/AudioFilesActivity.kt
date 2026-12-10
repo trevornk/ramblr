@@ -238,7 +238,7 @@ class AudioFilesActivity : BaseSettingsActivity() {
                 j.cleanupPartial -> ctx.getString(R.string.audio_status_done_cleanup_partial, j.cleanupSectionsCleaned, j.cleanupSectionsTotal)
                 else -> ctx.getString(R.string.audio_status_done)
             }
-            JobStatus.FAILED -> ctx.getString(R.string.audio_status_failed, AudioJobNotifications.failureLabel(ctx, j.failure))
+            JobStatus.FAILED -> ctx.getString(R.string.audio_status_failed, AudioJobNotifications.failureLabel(ctx, j.failure, j.failureReason))
             JobStatus.CANCELLED -> ctx.getString(R.string.audio_status_cancelled)
         }
 

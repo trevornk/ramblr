@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.animation.ObjectAnimator
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.PixelFormat
@@ -336,6 +337,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
         private const val COLOR_IDLE = 0xDD1C1C1E.toInt()
         private const val COLOR_RECORDING = 0xDDEF4444.toInt()
         private const val COLOR_BUSY = 0xDD6B6B6B.toInt()
+        private const val COLOR_FAILED = 0xFFB3261E.toInt()
+        /** #414: how long the floating icon shows a terminal-failure state before returning to idle. */
+        internal const val FAILURE_UI_MS = 4500L
         private const val COLOR_FEEDBACK_BG = 0xEE1C1C1E.toInt()
         /** Warmer/brighter than [COLOR_FEEDBACK_BG] so a clipboard-fallback (#5) visually stands out
          *  from a routine success bubble instead of looking identical. */
@@ -384,6 +388,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
      */
     internal val runtimeListener = object : RuntimeListener {
         override fun onRecordingStartRequested() {
+            clearFailureUi()
             // A still-pending preview (#40) from the previous dictation shouldn't linger silently
             // while a new one starts -- resolve it the same safe way a timeout would.
             pendingPreview?.let { resolvePreview { p -> p.timeout() } }
@@ -407,6 +412,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         }
 
         override fun onRecordingStarted() {
+            clearFailureUi()
             setBusy(false)
             // Deferred (Trevor-reported bug fix, see animateRingX's kdoc): with SingleTapRestoreToggle
             // on, this exact call site can run while restoreFromPeek()'s animator is still mid-flight
@@ -424,6 +430,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         }
 
         override fun onEnterTranscribingUi() {
+            clearFailureUi()
             // #284: remember where this dictation was started, now, while the user is still there.
             captureDictationTarget()
             handler.post { stopPulse() }
@@ -447,6 +454,11 @@ open class WhisperAccessibilityService : AccessibilityService() {
             // bubble, and the gate must see that bubble as showing rather than hide it.
             reapplyVisibilityModeGate()
         }
+
+        // #414: a finished dictation failed terminally. The runtime calls this right after the
+        // onIdleUi of the same (validated, current-session) reset, so the error state overlays
+        // idle; any newer recording clears it again via clearFailureUi().
+        override fun onDictationFailed(failure: DictationFailure) = showFailureUi(failure)
 
         override fun onStreamingTeardown() {
             // The host half of the pre-extraction teardownStreamingPreview(): the node reference
@@ -1941,7 +1953,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
     private fun attemptAutoPeek() {
         if (isPeeked) return
         if (!AutoPeekToggle.isEnabled(this)) { armIdlePeekTimer(); return }
-        if (!RingPeek.shouldAutoPeek(runtime.currentState())) { armIdlePeekTimer(); return }
+        // #414: never tuck the ring away while its failure state is still showing.
+        if (failureUi != null || !RingPeek.shouldAutoPeek(runtime.currentState())) { armIdlePeekTimer(); return }
         val overlay = overlayView ?: return
         // Mirrors applyOverlayVisibility's alpha-not-GONE fix (Pixel Fold display-transition
         // stall): hidden state is now expressed as alpha=0f, not View.GONE.
@@ -2154,6 +2167,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // onAnimationCancel listener has nothing left to run -- teardown has no business kicking
         // off a deferred setAppearance()/startPulse() against a button view that's about to be
         // removed below.
+        clearFailureUi()
         pendingPostPeekAction = null
         peekAnimator?.cancel()
         peekAnimator = null
@@ -2215,6 +2229,21 @@ open class WhisperAccessibilityService : AccessibilityService() {
      *  accessibility label at all, so TalkBack announced it as an unlabeled image. */
     private fun applyButtonAppearance(stateColor: Int) {
         val btn = button ?: return
+        failureUi?.let { f ->
+            // #414: non-color cue ("!" glyph + shake) on top of the red fill; replaces even a
+            // custom icon for the few seconds it shows.
+            btn.contentDescription = getString(
+                if (f.saved) R.string.overlay_button_failed_saved_description else R.string.overlay_button_failed_unsaved_description,
+                f.reason.label,
+            )
+            btn.clipToOutline = false
+            btn.outlineProvider = null
+            btn.scaleType = ImageView.ScaleType.FIT_XY
+            btn.imageTintList = null
+            btn.setImageDrawable(ExclamationDrawable())
+            btn.background = circleWithBorder(COLOR_FAILED, Color.WHITE)
+            return
+        }
         val appearance = OverlayAppearancePrefs.load(this)
         btn.contentDescription = when (runtime.currentState()) {
             RecordingStateMachine.State.IDLE -> getString(R.string.overlay_button_idle_description)
@@ -2247,6 +2276,65 @@ open class WhisperAccessibilityService : AccessibilityService() {
         btn.imageTintList = ColorStateList.valueOf(appearance.glyphColor ?: COLOR_GLYPH_DEFAULT)
         val fill = if (stateColor == COLOR_IDLE) (appearance.fillColor ?: COLOR_IDLE) else stateColor
         btn.background = circleWithBorder(fill, appearance.borderColor ?: COLOR_BORDER_DEFAULT)
+    }
+
+    /** #414: the terminal failure currently shown on the ring, or null. Main thread only. */
+    internal var failureUi: DictationFailure? = null
+        private set
+    private val clearFailureRunnable = Runnable { clearFailureUi(restoreIdle = true) }
+
+    /**
+     * Shows the failure on the floating icon for [FAILURE_UI_MS], then returns to idle. Not gated
+     * on [reapplyVisibilityModeGate]: a ring the user's visibility mode has hidden stays hidden
+     * (the toast and notification still report it) -- the ring never forces itself on screen.
+     */
+    private fun showFailureUi(failure: DictationFailure) {
+        if (runtime.currentState() != RecordingStateMachine.State.IDLE) return
+        failureUi = failure
+        // A parked (peeked) ring would show only a sliver, so bring it out for the error.
+        if (isPeeked) restoreFromPeek()
+        handler.removeCallbacks(clearFailureRunnable)
+        handler.postDelayed(clearFailureRunnable, FAILURE_UI_MS)
+        applyButtonAppearance(COLOR_IDLE)
+        button?.let { b ->
+            b.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            b.animate().cancel()
+            b.translationX = 0f
+            val d = 6 * dp
+            ObjectAnimator.ofFloat(b, View.TRANSLATION_X, 0f, -d, d, -d, d, 0f).setDuration(400L).start()
+        }
+    }
+
+    /** Ends the failure state at once (new recording) or back to idle (timeout). Main thread. */
+    private fun clearFailureUi(restoreIdle: Boolean = false) {
+        handler.removeCallbacks(clearFailureRunnable)
+        if (failureUi == null) return
+        failureUi = null
+        button?.let { b ->
+            b.animate().cancel()
+            b.translationX = 0f
+            b.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
+        }
+        if (restoreIdle) applyButtonAppearance(COLOR_IDLE)
+    }
+
+    /** White bold "!" drawn to the bounds it is given. */
+    private class ExclamationDrawable : Drawable() {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+        override fun draw(canvas: android.graphics.Canvas) {
+            val b = bounds
+            paint.textSize = b.height() * 0.8f
+            val y = b.exactCenterY() - (paint.descent() + paint.ascent()) / 2f
+            canvas.drawText("!", b.exactCenterX(), y, paint)
+        }
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+        override fun setColorFilter(cf: android.graphics.ColorFilter?) { paint.colorFilter = cf }
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
     }
 
     private fun setAppearance(color: Int) {
