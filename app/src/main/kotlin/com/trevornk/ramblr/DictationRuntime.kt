@@ -719,6 +719,7 @@ class DictationRuntime internal constructor(
         // previous streaming session, flush the pending handoff, and reset the live-preview
         // bubble throttle -- verbatim the pre-extraction startRecording prologue, now behind the
         // listener seam because every one of those pieces is host delivery state.
+            recordingSerial++
             listener.onRecordingStartRequested()
             liveAttempt = beginCloudLiveAttempt(lease)
             val streamingActive = streamingTranscriberSlot.get() != null
@@ -1006,6 +1007,18 @@ class DictationRuntime internal constructor(
     /** #408: token of the dictation the user explicitly cancelled; its audio is discarded, not saved. */
     @Volatile private var userCancelledToken = 0
 
+    /** #414: the finished recording of the transcription in flight (token to rec), so the watchdog
+     *  can retain it and report saved/not-saved truthfully. Cleared by [resetToIdle]. */
+    @Volatile private var inFlightRec: Pair<Int, FinishedDictation>? = null
+
+    /** #414: bumped at every recording start; a late terminal signal for an older session is dropped. */
+    @Volatile private var recordingSerial = 0
+
+    private fun registerInFlight(token: Int, rec: FinishedDictation): FinishedDictation {
+        inFlightRec = token to rec
+        return rec
+    }
+
     /** #408: wraps a finished recording so its terminal error hands the audio to Audio files once. */
     private fun finishedDictation(pcm: File) = FinishedDictation(
         pcm,
@@ -1059,8 +1072,20 @@ class DictationRuntime internal constructor(
                 // timeline so a later unrelated injection can't consume it.
                 pipelineTiming.abandon()
                 reportFailure(BackgroundFailure.TIMED_OUT)
+                val rec = inFlightRec?.takeIf { it.first == token }?.second
+                val serial = recordingSerial
                 resetToIdle(lease)
                 toast("Transcription timed out")
+                // #414: a timed-out finished recording is retained as TIMED_OUT (idempotent with the
+                // cancelled call's own late callback); report it only if no newer recording began.
+                thread {
+                    val saved = rec != null && retainFailedDictation(rec, token, JobFailure.TIMED_OUT, FailureReason.TIMEOUT)
+                    handler.post {
+                        if (!shuttingDown && recordingSerial == serial) {
+                            listener.onDictationFailed(DictationFailure(FailureReason.TIMEOUT, saved))
+                        }
+                    }
+                }
             }
         }
         watchdogRunnable = runnable
@@ -1095,6 +1120,7 @@ class DictationRuntime internal constructor(
             // pipeline timing for every previewed dictation. Instead each non-happy-path exit
             // (cancel, watchdog, no-speech, reset(msg)) calls pipelineTiming.abandon() itself (H2,
             // #192), and the happy path consumes exactly once in the host's finishInjection().
+            inFlightRec = null
             stateMachine.reset()
             listener.onIdleUi()
             teardownStreamingPreview()
@@ -1530,6 +1556,9 @@ class DictationRuntime internal constructor(
         lease: DictationSessionLease,
         onChainFailure: ((String) -> Unit)? = null,
     ) {
+        // #414: the direct path's recording is registered up front so a watchdog timeout and this
+        // path's own late failure share one FinishedDictation (one job, truthful saved status).
+        val directRec = if (onChainFailure == null) registerInFlight(token, finishedDictation(file)) else null
         thread {
             // Benchmark-log timing starts before the read/decode too, so a failure there (rare,
             // but possible on a corrupt/truncated PCM file) still gets an honest latency instead
@@ -1633,7 +1662,7 @@ class DictationRuntime internal constructor(
                     // and re-recording is cheap.
                     // #408: keep the audio for an explicit retry instead (hand-off happens here,
                     // off the main thread, before anything deletes it).
-                    val saved = retainFailedDictation(finishedDictation(file), token, JobFailure.TRANSCRIPTION_FAILED)
+                    val saved = retainFailedDictation(directRec ?: finishedDictation(file), token, JobFailure.TRANSCRIPTION_FAILED)
                     handler.post {
                         if (!guard.isCurrent(token)) return@post // cancelled or watchdog already reset the UI
                         toast(if (saved) FinishedDictation.SAVED_STATUS else "Local error: ${e.message}")
@@ -1692,10 +1721,13 @@ class DictationRuntime internal constructor(
         val allowLocalFallback = DictationModeToggle.allowLocalFallback(context)
         val candidates = ProviderChainRuntime.transcriptionCandidates(chain, allowLocalFallback)
         // #408: at most one saved job per dictation, however many terminal callbacks fire.
-        val rec = finishedDictation(file)
+        val rec = registerInFlight(token, finishedDictation(file))
         if (candidates.isEmpty()) {
-            val saved = retainFailedDictation(rec, token, JobFailure.NO_PROVIDER, compressedFile)
-            reset(if (saved) FinishedDictation.SAVED_STATUS else "No transcription provider configured", token, lease)
+            val saved = retainFailedDictation(rec, token, JobFailure.NO_PROVIDER, FailureReason.NO_PROVIDER, compressedFile)
+            reset(
+                FinishedDictation.statusFor(saved, FailureReason.NO_PROVIDER), token, lease,
+                failure = DictationFailure(FailureReason.NO_PROVIDER, saved),
+            )
             return
         }
 
@@ -1711,8 +1743,11 @@ class DictationRuntime internal constructor(
 
         fun attempt(index: Int) {
             if (index >= candidates.size) {
-                val saved = retainFailedDictation(rec, token, JobFailure.NO_PROVIDER, remainingCompressedFile)
-                reset(if (saved) FinishedDictation.SAVED_STATUS else "Set API key in Ramblr app", token, lease)
+                val saved = retainFailedDictation(rec, token, JobFailure.NO_PROVIDER, FailureReason.NO_PROVIDER, remainingCompressedFile)
+                reset(
+                    FinishedDictation.statusFor(saved, FailureReason.NO_PROVIDER), token, lease,
+                    failure = DictationFailure(FailureReason.NO_PROVIDER, saved),
+                )
                 return
             }
             val entry = candidates[index]

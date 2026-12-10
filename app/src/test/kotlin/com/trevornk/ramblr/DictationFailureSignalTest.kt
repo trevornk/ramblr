@@ -240,20 +240,61 @@ class DictationFailureSignalTest {
         assertTrue(jobs().isEmpty())
     }
 
-    @Test fun `watchdog-reset dictation's late failure cannot signal over a newer recording`() {
+    @Test fun `watchdog timeout emits exactly one TIMEOUT for the current session, late callback adds none`() {
         configureCloud(respond { MockResponse.Builder().body("""{"text":"late"}""").headersDelay(30, TimeUnit.SECONDS).build() })
         val pcm = pcm(); dictate(pcm)
         assertTrue(until { server.requestCount == 1 })
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400_001))
-        assertTrue(until { runtime.currentState() == RecordingStateMachine.State.IDLE })
+        assertTrue(until { failures().isNotEmpty() })
+        Thread.sleep(500); shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("failed:TIMEOUT:true"), failures())
+        val job = jobs().single()
+        assertEquals(JobFailure.TIMED_OUT, job.failure)
+        assertEquals(FailureReason.TIMEOUT, job.failureReason)
+        assertTrue("idle precedes the overlay", events.indexOf("idle") < events.indexOfFirst { it.startsWith("failed:") })
+    }
 
-        // The user immediately starts the next recording; the old call's failure arrives late.
+    @Test fun `watchdog timeout is not signalled if a new recording already started`() {
+        configureCloud(respond { MockResponse.Builder().body("""{"text":"late"}""").headersDelay(30, TimeUnit.SECONDS).build() })
+        val pcm = pcm(); dictate(pcm)
+        assertTrue(until { server.requestCount == 1 })
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400_001))
+        // The watchdog already reset to idle; the user starts the next recording before the
+        // retention thread's result is delivered on the main looper.
         runtime.onTap()
         assertEquals(RecordingStateMachine.State.RECORDING, runtime.currentState())
         Thread.sleep(500); shadowOf(Looper.getMainLooper()).idle()
-        assertTrue("stale token emitted nothing", failures().isEmpty())
+        assertTrue("stale session emitted nothing", failures().isEmpty())
         assertEquals(RecordingStateMachine.State.RECORDING, runtime.currentState())
         assertEquals("recording", events.last())
+    }
+
+    @Test fun `no provider configured emits one NO_PROVIDER signal and a saved status`() {
+        ProviderChainStore.save(app, ProviderChain(emptyList()))
+        app.getSharedPreferences("ramblr", Context.MODE_PRIVATE).edit().putBoolean("use_local", false).apply()
+        DictationModeToggle.setAllowLocalFallback(app, false)
+        PostProcessingToggle.setEnabled(app, false)
+        val pcm = pcm(); dictate(pcm)
+        assertTrue(until { failures().isNotEmpty() })
+        Thread.sleep(200); shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("failed:NO_PROVIDER:true"), failures())
+        assertEquals(FailureReason.NO_PROVIDER, jobs().single().failureReason)
+        assertEquals(JobFailure.NO_PROVIDER, jobs().single().failure)
+        assertTrue(until { ShadowToast.getTextOfLatestToast() == FinishedDictation.statusFor(true, FailureReason.NO_PROVIDER) })
+    }
+
+    @Test fun `credential-less chain entry also ends as one NO_PROVIDER signal`() {
+        val base = server.url("/v1").toString().trimEnd('/')
+        ProviderChainStore.save(app, ProviderChain(listOf(ProviderChainEntry(ProviderKind.OPENAI, "m", baseUrlOverride = base, transcriptionModel = "gpt-transcribe"))))
+        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "")
+        app.getSharedPreferences("ramblr", Context.MODE_PRIVATE).edit().putBoolean("use_local", false).apply()
+        DictationModeToggle.setAllowLocalFallback(app, false)
+        PostProcessingToggle.setEnabled(app, false)
+        val pcm = pcm(); dictate(pcm)
+        assertTrue(until { failures().isNotEmpty() })
+        Thread.sleep(200); shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("failed:NO_PROVIDER:true"), failures())
+        assertEquals(0, server.requestCount)
     }
 
     @Test fun `retry from Audio files is unchanged by the reason`() {

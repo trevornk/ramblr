@@ -20,6 +20,7 @@ enum class FailureReason(val label: String) {
     RATE_LIMITED("Rate limited — try again shortly"),
     AUTH("API key rejected — check Settings"),
     TIMEOUT("Timed out"),
+    NO_PROVIDER("No API key set — add one in Settings"),
     SERVER_ERROR("Provider error — try again"),
     UNKNOWN("Transcription failed");
 

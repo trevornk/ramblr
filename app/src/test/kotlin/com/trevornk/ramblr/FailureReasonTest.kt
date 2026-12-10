@@ -58,6 +58,12 @@ class FailureReasonTest {
         assertEquals(FailureReason.UNKNOWN, FailureReasons.fromException(null))
     }
 
+    @Test fun `no-provider status names the fix`() {
+        assertEquals("No API key set — add one in Settings — recording saved to Audio files",
+            FinishedDictation.statusFor(true, FailureReason.NO_PROVIDER))
+        assertEquals("Error: No API key set — add one in Settings", FinishedDictation.statusFor(false, FailureReason.NO_PROVIDER))
+    }
+
     @Test fun `quota status wording is distinct, action-oriented and saved-truthful`() {
         val q = FailureReason.QUOTA_EXHAUSTED
         assertEquals("${q.label} — recording saved to Audio files", FinishedDictation.statusFor(true, q))

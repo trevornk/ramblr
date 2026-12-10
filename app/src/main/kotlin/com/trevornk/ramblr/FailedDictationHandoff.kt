@@ -93,13 +93,17 @@ internal class FinishedDictation(
 
     /** As above, also filing the safe [reason] on the saved job (#414). */
     fun retainOrDiscard(failure: JobFailure, reason: FailureReason?, vararg alsoDelete: File?): Boolean {
-        if (handled.compareAndSet(false, true)) {
-            val job = runCatching { save(pcm, failure, reason) }.getOrNull()
-            savedJob = job
-            if (job != null) runCatching { onSaved(job) }
+        // #414: the watchdog and the cancelled call's own late callback can both arrive at once.
+        // The loser must wait for the winner's copy to finish before it deletes the PCM under it.
+        synchronized(this) {
+            if (handled.compareAndSet(false, true)) {
+                val job = runCatching { save(pcm, failure, reason) }.getOrNull()
+                savedJob = job
+                if (job != null) runCatching { onSaved(job) }
+            }
+            deleteTemp(alsoDelete)
+            return savedJob != null
         }
-        deleteTemp(alsoDelete)
-        return savedJob != null
     }
 
     /** Explicit cancel / shutdown / not-an-error: no job, audio gone. */
