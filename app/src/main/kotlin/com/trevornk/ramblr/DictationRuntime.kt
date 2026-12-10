@@ -56,6 +56,12 @@ interface RuntimeListener {
      *  always-runs funnel, immediately before [onStreamingTeardown]. Main thread. */
     fun onIdleUi()
 
+    /** #414: a finished dictation ended without a transcript after every candidate failed. Called
+     *  once, on main, right AFTER the [onIdleUi] of that same reset, only for the current session
+     *  (never for a stale token, an explicit cancel, or a fallback that succeeded). Hosts that
+     *  don't render failures inherit the no-op. */
+    fun onDictationFailed(failure: DictationFailure) {}
+
     /** The host part of the pre-extraction `teardownStreamingPreview()`: flush the previous
      *  pending streaming handoff and move the live streaming session (if any) into the pending
      *  handoff slot. The runtime ends the streaming recognizer's session right after this
@@ -1003,7 +1009,7 @@ class DictationRuntime internal constructor(
     /** #408: wraps a finished recording so its terminal error hands the audio to Audio files once. */
     private fun finishedDictation(pcm: File) = FinishedDictation(
         pcm,
-        save = { f, failure ->
+        save = { f, failure, reason ->
             FailedDictationHandoff.save(
                 context.filesDir, AudioJobs.store(context), f,
                 context.getString(
@@ -1011,6 +1017,7 @@ class DictationRuntime internal constructor(
                     android.text.format.DateFormat.format("MMM d, h:mm a", System.currentTimeMillis()),
                 ),
                 failure,
+                reason,
             )
         },
         onSaved = { job -> AudioJobNotifications.postResult(context, job, AudioNoticeKind.RECORDING_SAVED) },
@@ -1024,13 +1031,17 @@ class DictationRuntime internal constructor(
      */
     private fun retainFailedDictation(
         rec: FinishedDictation, token: Int, failure: JobFailure, vararg alsoDelete: File?,
+    ): Boolean = retainFailedDictation(rec, token, failure, null as FailureReason?, *alsoDelete)
+
+    private fun retainFailedDictation(
+        rec: FinishedDictation, token: Int, failure: JobFailure, reason: FailureReason?, vararg alsoDelete: File?,
     ): Boolean {
         val stale = !guard.isCurrent(token)
         if (stale && (shuttingDown || token == userCancelledToken)) {
             rec.discard(*alsoDelete)
             return false
         }
-        return rec.retainOrDiscard(if (stale) JobFailure.TIMED_OUT else failure, *alsoDelete)
+        return rec.retainOrDiscard(if (stale) JobFailure.TIMED_OUT else failure, if (stale) FailureReason.TIMEOUT else reason, *alsoDelete)
     }
 
     /** Backstop for a callback that never arrives (stalled socket, hung local model, etc). See #20. */
@@ -1695,6 +1706,8 @@ class DictationRuntime internal constructor(
         // written before a candidate runs and read after its completion posts back, so the
         // walk's existing thread handoffs (thread{}/handler.post) order every access.
         var remainingCompressedFile: File? = compressedFile
+        // #414: most specific failure cause seen so far in this walk (main-thread access only).
+        var chainReason: FailureReason? = null
 
         fun attempt(index: Int) {
             if (index >= candidates.size) {
@@ -1711,8 +1724,11 @@ class DictationRuntime internal constructor(
             // across the whole walk precisely so a later candidate can still use it (#H1). Runs on
             // whatever thread the failing candidate's callback used; hop to the main thread and
             // re-check the guard first so a cancel/watchdog reset stops the walk.
-            fun advanceOrGiveUp(error: String?) {
+            fun advanceOrGiveUp(error: String?, reason: FailureReason? = null) {
                 handler.post {
+                    // #414: the most specific cause seen anywhere in the walk; a later generic
+                    // failure (e.g. the on-device floor not being loaded) must not hide it.
+                    if (reason != null && reason != FailureReason.UNKNOWN) chainReason = reason
                     if (!guard.isCurrent(token)) {
                         // Cancelled or watchdog already reset the UI: nothing more to try. #408: an
                         // explicit cancel discards the PCM; a watchdog timeout saves it. The handoff
@@ -1739,9 +1755,13 @@ class DictationRuntime internal constructor(
                         // failed on-device fallback): hand the audio to Audio files BEFORE deleting
                         // anything, then say so only if that worked.
                         val leftover = remainingCompressedFile
+                        val finalReason = chainReason ?: FailureReason.UNKNOWN
                         thread {
-                            val saved = retainFailedDictation(rec, token, JobFailure.TRANSCRIPTION_FAILED, leftover)
-                            reset(FinishedDictation.statusFor(saved, error), token, lease)
+                            val saved = retainFailedDictation(rec, token, JobFailure.TRANSCRIPTION_FAILED, finalReason, leftover)
+                            reset(
+                                FinishedDictation.statusFor(saved, finalReason), token, lease,
+                                failure = DictationFailure(finalReason, saved),
+                            )
                         }
                     }
                 }
@@ -1839,7 +1859,7 @@ class DictationRuntime internal constructor(
                             uploadCompressedFile?.delete()
                             handleTranscriptionResult(null, token, lease)
                         } else {
-                            advanceOrGiveUp(result.error ?: "empty transcript")
+                            advanceOrGiveUp(result.error ?: "empty transcript", result.reason)
                         }
                     }
                 }
@@ -1917,7 +1937,7 @@ class DictationRuntime internal constructor(
                                 uploadCompressedFile?.delete()
                                 handleTranscriptionResult(null, token, lease)
                             } else {
-                                advanceOrGiveUp(result.error ?: "empty transcript")
+                                advanceOrGiveUp(result.error ?: "empty transcript", result.reason)
                             }
                         }
                     }
@@ -2183,7 +2203,9 @@ class DictationRuntime internal constructor(
     }
 
     /** Safe to call from any thread; both token and lease bind the reset to its originating session. */
-    private fun reset(msg: String, token: Int, expectedLease: DictationSessionLease) {
+    private fun reset(
+        msg: String, token: Int, expectedLease: DictationSessionLease, failure: DictationFailure? = null,
+    ) {
         if (!guard.isCurrent(token) || sessionLease !== expectedLease) return
         toast(msg)
         // H2 (#192): every reset(msg) call site is a terminal error/give-up exit (no audio, chain
@@ -2194,6 +2216,9 @@ class DictationRuntime internal constructor(
             if (!guard.isCurrent(token) || sessionLease !== expectedLease) return@post
             reportFailure(if (msg == NO_SPEECH_MESSAGE) BackgroundFailure.NO_SPEECH else BackgroundFailure.FAILED)
             resetToIdle(expectedLease)
+            // #414: same main-thread block as the validated reset, so a newer recording cannot
+            // have started in between; the host's error state then overlays the idle it just got.
+            if (failure != null) listener.onDictationFailed(failure)
         }
     }
 

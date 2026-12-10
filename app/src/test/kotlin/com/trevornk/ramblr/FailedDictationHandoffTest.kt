@@ -28,7 +28,7 @@ class FailedDictationHandoffTest {
     private fun m4a() = File(cacheDir, "rec_x.m4a").apply { writeBytes(ByteArray(10)) }
 
     private fun dictation(file: File, calls: MutableList<JobFailure> = mutableListOf(), s: AudioJobStore = store()) =
-        FinishedDictation(file, save = { f, failure ->
+        FinishedDictation(file, save = { f, failure, _ ->
             calls += failure
             FailedDictationHandoff.save(filesDir, s, f, "Failed dictation", failure)
         })
@@ -122,7 +122,7 @@ class FailedDictationHandoffTest {
         // filesDir is a regular file, so the job directory can't be created.
         val blocked = File(cacheDir, "not_a_dir").apply { writeText("x") }
         val s = AudioJobStore(File(cacheDir, "jobs.jsonl"))
-        val d = FinishedDictation(pcm, save = { f, failure ->
+        val d = FinishedDictation(pcm, save = { f, failure, _ ->
             FailedDictationHandoff.save(blocked, s, f, "n", failure)
         })
         val saved = d.retainOrDiscard(JobFailure.TRANSCRIPTION_FAILED)
@@ -136,7 +136,7 @@ class FailedDictationHandoffTest {
 
     @Test fun `a save that throws is treated as not saved`() {
         val pcm = pcm()
-        val d = FinishedDictation(pcm, save = { _, _ -> throw IllegalStateException("boom") })
+        val d = FinishedDictation(pcm, save = { _, _, _ -> throw IllegalStateException("boom") })
         assertFalse(d.retainOrDiscard(JobFailure.TRANSCRIPTION_FAILED))
         assertFalse(pcm.exists())
     }

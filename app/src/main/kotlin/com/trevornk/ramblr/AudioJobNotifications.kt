@@ -135,8 +135,8 @@ internal object AudioJobNotifications {
             AudioNoticeKind.DONE_COPIED -> ctx.getString(R.string.audio_notif_done_text_copied)
             AudioNoticeKind.DONE_CLEANUP_FAILED -> ctx.getString(R.string.audio_notif_done_text_cleanup_failed)
             AudioNoticeKind.DONE_CLEANUP_PARTIAL -> ctx.getString(R.string.audio_notif_done_text_cleanup_partial, job.cleanupSectionsCleaned, job.cleanupSectionsTotal)
-            AudioNoticeKind.RECORDING_SAVED -> ctx.getString(R.string.audio_notif_saved_text, failureLabel(ctx, job.failure).replaceFirstChar { it.uppercase() })
-            AudioNoticeKind.FAILED -> ctx.getString(R.string.audio_notif_failed_text, failureLabel(ctx, job.failure).replaceFirstChar { it.uppercase() })
+            AudioNoticeKind.RECORDING_SAVED -> ctx.getString(R.string.audio_notif_saved_text, failureLabel(ctx, job.failure, job.failureReason).replaceFirstChar { it.uppercase() })
+            AudioNoticeKind.FAILED -> ctx.getString(R.string.audio_notif_failed_text, failureLabel(ctx, job.failure, job.failureReason).replaceFirstChar { it.uppercase() })
         }
         val b = NotificationCompat.Builder(ctx, RESULT_CHANNEL)
             .setSmallIcon(R.drawable.ic_mic)
@@ -187,6 +187,11 @@ internal object AudioJobNotifications {
             Log.w("AudioJob", "Couldn't post result notice", e)
         }
     }
+
+    /** #414: a specific, safe [reason] (fixed strings, never provider text) wins over the generic label. */
+    fun failureLabel(ctx: Context, f: JobFailure?, reason: FailureReason?): String =
+        if (reason != null && reason != FailureReason.UNKNOWN && (f == JobFailure.TRANSCRIPTION_FAILED || f == null)) reason.inlineLabel
+        else failureLabel(ctx, f)
 
     fun failureLabel(ctx: Context, f: JobFailure?): String = ctx.getString(
         when (f) {

@@ -32,6 +32,7 @@ internal object FailedDictationHandoff {
         pcm: File,
         displayName: String,
         failure: JobFailure,
+        reason: FailureReason? = null,
         now: Long = System.currentTimeMillis(),
         id: String = UUID.randomUUID().toString(),
     ): AudioJob? {
@@ -55,6 +56,7 @@ internal object FailedDictationHandoff {
                 hasLocalAudio = true,
                 durationMs = size / 2 * 1000 / SAMPLE_RATE,
                 failure = failure,
+                failureReason = reason,
             )
             store.upsert(job)
             if (store.get(id) == null) throw IOException("job not persisted")
@@ -79,16 +81,20 @@ internal object FailedDictationHandoff {
  */
 internal class FinishedDictation(
     private val pcm: File,
-    private val save: (File, JobFailure) -> AudioJob?,
+    private val save: (File, JobFailure, FailureReason?) -> AudioJob?,
     private val onSaved: (AudioJob) -> Unit = {},
 ) {
     private val handled = AtomicBoolean(false)
     @Volatile private var savedJob: AudioJob? = null
 
     /** True when the recording is now (or was already) safely in the job list. */
-    fun retainOrDiscard(failure: JobFailure, vararg alsoDelete: File?): Boolean {
+    fun retainOrDiscard(failure: JobFailure, vararg alsoDelete: File?): Boolean =
+        retainOrDiscard(failure, null as FailureReason?, *alsoDelete)
+
+    /** As above, also filing the safe [reason] on the saved job (#414). */
+    fun retainOrDiscard(failure: JobFailure, reason: FailureReason?, vararg alsoDelete: File?): Boolean {
         if (handled.compareAndSet(false, true)) {
-            val job = runCatching { save(pcm, failure) }.getOrNull()
+            val job = runCatching { save(pcm, failure, reason) }.getOrNull()
             savedJob = job
             if (job != null) runCatching { onSaved(job) }
         }
@@ -116,5 +122,15 @@ internal class FinishedDictation(
         /** Toast/status text for a terminal error; only claims "saved" when it really is. */
         fun statusFor(saved: Boolean, error: String?): String =
             if (saved) SAVED_STATUS else "Error: ${error ?: "transcription failed"}"
+
+        /**
+         * #414: same truthful saved/not-saved wording, but the cause comes from the closed
+         * [FailureReason] set -- never from provider text -- so it can name the action to take.
+         */
+        fun statusFor(saved: Boolean, reason: FailureReason): String = when {
+            saved && reason == FailureReason.UNKNOWN -> SAVED_STATUS
+            saved -> savedWithReason(reason.label)
+            else -> "Error: ${reason.label}"
+        }
     }
 }

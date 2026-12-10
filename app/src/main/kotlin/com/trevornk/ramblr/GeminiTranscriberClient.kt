@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
  * adequate for the short dictations this app records (see [NetworkClients] timeouts).
  */
 object GeminiTranscriberClient {
-    data class Result(val text: String?, val error: String?)
+    data class Result(val text: String?, val error: String?, val reason: FailureReason? = null)
 
     private val client = NetworkClients.shared
 
@@ -245,7 +245,7 @@ object GeminiTranscriberClient {
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     cancelHolder.clear(call)
-                    callback(Result(null, e.message))
+                    callback(Result(null, e.message, FailureReasons.fromException(e)))
                 }
 
                 override fun onResponse(call: Call, response: Response) {
@@ -255,7 +255,10 @@ object GeminiTranscriberClient {
                     // never be invoked and the dictation would hang until the watchdog.
                     HttpBodyReader.read(response).fold(
                         onSuccess = { responseBody ->
-                            val result = resultFor(responseBody, vocabularyTerms, prompt)
+                            val parsed = resultFor(responseBody, vocabularyTerms, prompt)
+                            val result = if (parsed.text == null && !response.isSuccessful) {
+                                parsed.copy(reason = FailureReasons.fromHttp(response.code, responseBody))
+                            } else parsed
                             val overloaded = result.text == null && isOverloaded(response.code, result.error)
                             when {
                                 !overloaded -> callback(result)
@@ -265,10 +268,10 @@ object GeminiTranscriberClient {
                                     if (cancelHolder.cancelCount != cancelsAtStart) callback(Result(null, "Canceled"))
                                     else send(attempt + 1)
                                 }, retryDelaysMs[attempt], TimeUnit.MILLISECONDS)
-                                else -> callback(Result(null, overloadedMessage(model, attempt + 1)))
+                                else -> callback(Result(null, overloadedMessage(model, attempt + 1), FailureReason.SERVER_ERROR))
                             }
                         },
-                        onFailure = { e -> callback(Result(null, e.message)) },
+                        onFailure = { e -> callback(Result(null, e.message, FailureReasons.fromException(e))) },
                     )
                 }
             })
