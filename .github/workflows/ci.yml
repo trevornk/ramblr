@@ -96,27 +96,48 @@ jobs:
       - name: Prefetch Robolectric runtime jar
         if: steps.robolectric-cache.outputs.cache-hit != 'true'
         # Robolectric 4.16 + @Config(sdk = [34]) resolves to android-all-instrumented
-        # 14-robolectric-10818077-i7 (Android 14); every test pins sdk 34, so that's the only jar
-        # needed. curl retries/backoff mean a transient 429 doesn't sink the run. Written to the
-        # Maven layout Robolectric reads under ~/.m2. Best-effort: if this still fails we carry on
-        # and Robolectric attempts its own download; if the SDK list changes, Robolectric simply
-        # downloads whatever is missing here.
+        # 14-robolectric-10818077-i7 (Android 14); every test pins sdk 34, so that's the only
+        # artifact needed. curl retries/backoff mean a transient 429 doesn't sink the run.
+        # We write the same four-file layout Robolectric itself writes under ~/.m2 (.jar,
+        # .jar.sha512, .pom, .pom.sha512), since its fetcher may check the pom and checksums too.
+        # The jar's SHA-512 is verified against the downloaded .sha512 before anything is moved
+        # into place, so a truncated or corrupt download is never cached. Best-effort: on any
+        # failure we remove partial files and carry on, and Robolectric attempts its own download;
+        # if the SDK list changes, Robolectric simply downloads whatever is missing here.
         run: |
           ART=android-all-instrumented
           VER=14-robolectric-10818077-i7
           DIR="$HOME/.m2/repository/org/robolectric/$ART/$VER"
-          JAR="$DIR/$ART-$VER.jar"
+          BASE="$ART-$VER"
+          URL="https://repo1.maven.org/maven2/org/robolectric/$ART/$VER/$BASE"
+          FILES="jar jar.sha512 pom pom.sha512"
           mkdir -p "$DIR"
-          if [ ! -s "$JAR" ]; then
-            if curl --fail --silent --show-error --location \
-                 --retry 6 --retry-all-errors --retry-delay 10 \
-                 --output "$JAR.tmp" \
-                 "https://repo1.maven.org/maven2/org/robolectric/$ART/$VER/$ART-$VER.jar"; then
-              mv "$JAR.tmp" "$JAR"
-            else
-              rm -f "$JAR.tmp"
-              echo "::warning::Robolectric jar prefetch failed; Robolectric will try its own download"
+
+          fetch_all() {
+            for ext in $FILES; do
+              curl --fail --silent --show-error --location \
+                --retry 6 --retry-all-errors --retry-delay 10 \
+                --output "$DIR/$BASE.$ext.tmp" "$URL.$ext" || return 1
+            done
+            expected=$(awk '{print $1; exit}' "$DIR/$BASE.jar.sha512.tmp")
+            actual=$(sha512sum "$DIR/$BASE.jar.tmp" | awk '{print $1}')
+            if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+              echo "SHA-512 mismatch for $BASE.jar (expected '$expected', got '$actual')" >&2
+              return 1
             fi
+            # Jar last, so its presence implies the checksum and pom are already in place.
+            for ext in pom pom.sha512 jar.sha512 jar; do
+              mv "$DIR/$BASE.$ext.tmp" "$DIR/$BASE.$ext" || return 1
+            done
+          }
+
+          if [ -s "$DIR/$BASE.jar" ] && [ -s "$DIR/$BASE.jar.sha512" ]; then
+            echo "Robolectric jar and checksum already present; skipping prefetch"
+          elif ! fetch_all; then
+            for ext in $FILES; do
+              rm -f "$DIR/$BASE.$ext" "$DIR/$BASE.$ext.tmp"
+            done
+            echo "::warning::Robolectric jar prefetch failed; Robolectric will try its own download"
           fi
 
       - name: Unit tests
