@@ -78,8 +78,80 @@ jobs:
         # No caching in this action, so the licensing note above doesn't apply here.
         uses: gradle/actions/wrapper-validation@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6
 
+      - name: Restore Robolectric runtime jars
+        id: robolectric-cache
+        # Robolectric downloads its android-all-instrumented runtime jar (~100+ MB) from Maven
+        # Central into ~/.m2 at test time, and the Gradle cache above doesn't cover ~/.m2, so
+        # every run re-downloaded it. Maven Central 429-rate-limited that download twice in one
+        # day (runs 49127401379, 49131381832), failing every Robolectric test class. Restore-only
+        # here; the save step after the tests runs `if: always()` so a failing test run still
+        # keeps the jars.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-jars-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: |
+            robolectric-jars-${{ runner.os }}-
+
+      - name: Prefetch Robolectric runtime jar
+        if: steps.robolectric-cache.outputs.cache-hit != 'true'
+        # Robolectric 4.16 + @Config(sdk = [34]) resolves to android-all-instrumented
+        # 14-robolectric-10818077-i7 (Android 14); every test pins sdk 34, so that's the only
+        # artifact needed. curl retries/backoff mean a transient 429 doesn't sink the run.
+        # We write the same four-file layout Robolectric itself writes under ~/.m2 (.jar,
+        # .jar.sha512, .pom, .pom.sha512), since its fetcher may check the pom and checksums too.
+        # The jar's SHA-512 is verified against the downloaded .sha512 before anything is moved
+        # into place, so a truncated or corrupt download is never cached. Best-effort: on any
+        # failure we remove partial files and carry on, and Robolectric attempts its own download;
+        # if the SDK list changes, Robolectric simply downloads whatever is missing here.
+        run: |
+          ART=android-all-instrumented
+          VER=14-robolectric-10818077-i7
+          DIR="$HOME/.m2/repository/org/robolectric/$ART/$VER"
+          BASE="$ART-$VER"
+          URL="https://repo1.maven.org/maven2/org/robolectric/$ART/$VER/$BASE"
+          FILES="jar jar.sha512 pom pom.sha512"
+          mkdir -p "$DIR"
+
+          fetch_all() {
+            for ext in $FILES; do
+              curl --fail --silent --show-error --location \
+                --retry 6 --retry-all-errors --retry-delay 10 \
+                --output "$DIR/$BASE.$ext.tmp" "$URL.$ext" || return 1
+            done
+            expected=$(awk '{print $1; exit}' "$DIR/$BASE.jar.sha512.tmp")
+            actual=$(sha512sum "$DIR/$BASE.jar.tmp" | awk '{print $1}')
+            if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+              echo "SHA-512 mismatch for $BASE.jar (expected '$expected', got '$actual')" >&2
+              return 1
+            fi
+            # Jar last, so its presence implies the checksum and pom are already in place.
+            for ext in pom pom.sha512 jar.sha512 jar; do
+              mv "$DIR/$BASE.$ext.tmp" "$DIR/$BASE.$ext" || return 1
+            done
+          }
+
+          if [ -s "$DIR/$BASE.jar" ] && [ -s "$DIR/$BASE.jar.sha512" ]; then
+            echo "Robolectric jar and checksum already present; skipping prefetch"
+          elif ! fetch_all; then
+            for ext in $FILES; do
+              rm -f "$DIR/$BASE.$ext" "$DIR/$BASE.$ext.tmp"
+            done
+            echo "::warning::Robolectric jar prefetch failed; Robolectric will try its own download"
+          fi
+
       - name: Unit tests
         run: ./gradlew testGithubDebugUnitTest testStorefrontDebugUnitTest
+
+      - name: Save Robolectric runtime jars
+        # always() so a failing test run still preserves the jars (and anything Robolectric
+        # downloaded itself if the prefetch fell through). Skipped on an exact-key hit since
+        # cache entries are immutable.
+        if: always() && steps.robolectric-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-jars-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts') }}
 
       - name: Assemble debug APKs
         run: ./gradlew assembleGithubDebug assembleStorefrontDebug
