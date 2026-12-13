@@ -19,6 +19,8 @@
     <string name="overlay_button_idle_description">Ramblr dictation button. Double-tap to start recording.</string>
     <string name="overlay_button_recording_description">Ramblr dictation button. Recording. Double-tap to stop and transcribe.</string>
     <string name="overlay_button_transcribing_description">Ramblr dictation button. Transcribing. Double-tap and hold to cancel.</string>
+    <string name="overlay_button_failed_saved_description">Ramblr dictation failed: %1$s. Recording saved to Audio files.</string>
+    <string name="overlay_button_failed_unsaved_description">Ramblr dictation failed: %1$s. Recording not saved.</string>
     <string name="overlay_button_cleaning_description">Ramblr dictation button. Cleaning up. Double-tap and hold to cancel.</string>
 
     <!-- Quick Settings tile (#127): an alternative dictation trigger for users who hide the

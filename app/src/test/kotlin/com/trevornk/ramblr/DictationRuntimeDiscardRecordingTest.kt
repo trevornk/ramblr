@@ -35,9 +35,12 @@ class DictationRuntimeDiscardRecordingTest {
     private lateinit var delivered: MutableList<String>
     private lateinit var engines: MutableList<Engine>
     private lateinit var runtime: DictationRuntime
+    private lateinit var listener: Listener
     private lateinit var server: MockWebServer
 
     private class Listener(val delivered: MutableList<String>) : RuntimeListener {
+        val failures = mutableListOf<DictationFailure>()
+        override fun onDictationFailed(failure: DictationFailure) { failures += failure }
         override fun onRecordingStartRequested() {}
         override fun onRecordingStartFailed() {}
         override fun onRecordingStarted() {}
@@ -93,7 +96,8 @@ class DictationRuntimeDiscardRecordingTest {
         delivered = mutableListOf()
         engines = mutableListOf()
         server = MockWebServer().apply { start() }
-        runtime = DictationRuntime(app, Listener(delivered), InMemoryDictationSessionLeaseRegistry()) { cacheDir, sm ->
+        listener = Listener(delivered)
+        runtime = DictationRuntime(app, listener,InMemoryDictationSessionLeaseRegistry()) { cacheDir, sm ->
             Engine(cacheDir, sm).also { engines += it }
         }
     }
@@ -171,6 +175,16 @@ class DictationRuntimeDiscardRecordingTest {
         engines.single().finishDiscarded(p) // real reader reports discarded=true with no PCM
         p.delete() // the real engine deletes its own temp file on a discarded handoff
         assertNothingKept()
+    }
+
+    @Test fun `discarding a recording is a cancel and never reports a dictation failure (#414)`() {
+        configureCloud(okCloud)
+        runtime.onTap()
+        runtime.discardRecording()
+        val p = pcm()
+        engines.single().finishDiscarded(p)
+        p.delete()
+        assertTrue(listener.failures.isEmpty())
     }
 
     @Test fun `reader finishing after discard with PCM but claiming not-discarded still does nothing`() {

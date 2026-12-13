@@ -74,6 +74,13 @@ class DebugDeliverReceiver : BroadcastReceiver() {
                 val shown = if (intent.getBooleanExtra("normalize", false)) cloudNormalizer.normalize(text) else text
                 service.maybeInjectPartial(shown, requireRecording = false, alreadyCased = true)
             }
+            // #414: show the floating icon's terminal-failure state without a real provider
+            // failure: `--es reason OFFLINE|QUOTA_EXHAUSTED|... --ez saved true|false`.
+            "com.trevornk.ramblr.DEBUG_FAIL" -> {
+                val reason = runCatching { FailureReason.valueOf(intent.getStringExtra("reason") ?: "OFFLINE") }
+                    .getOrDefault(FailureReason.UNKNOWN)
+                service.runtimeListener.onDictationFailed(DictationFailure(reason, intent.getBooleanExtra("saved", true)))
+            }
             "com.trevornk.ramblr.DEBUG_PARTIAL_CANCEL" -> service.runtimeListener.onStreamingTeardown()
             "com.trevornk.ramblr.DEBUG_DUMP" -> {
                 val root = service.rootInActiveWindow ?: return

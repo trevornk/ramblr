@@ -139,7 +139,7 @@ class DictationRuntimeFailedDictationTest {
         dictate(pcm)
 
         assertSavedOnce(pcm)
-        assertTrue(until { ShadowToast.getTextOfLatestToast() == FinishedDictation.SAVED_STATUS })
+        assertTrue(until { ShadowToast.getTextOfLatestToast() == FinishedDictation.statusFor(true, FailureReason.OFFLINE) })
 
         // 7: the job the runtime wrote survives a "restart" and Try again is legal.
         val restarted = AudioJobStore(File(app.filesDir, "audio_jobs.jsonl"))
@@ -155,7 +155,7 @@ class DictationRuntimeFailedDictationTest {
         configureCloud(respond { MockResponse.Builder().code(500).body("{}").build() })
         val pcm = pcm(); dictate(pcm)
         assertSavedOnce(pcm)
-        assertTrue(until { ShadowToast.getTextOfLatestToast() == FinishedDictation.SAVED_STATUS })
+        assertTrue(until { ShadowToast.getTextOfLatestToast() == FinishedDictation.statusFor(true, FailureReason.SERVER_ERROR) })
     }
 
     @Test fun `HTTP 429 saves one job`() {
