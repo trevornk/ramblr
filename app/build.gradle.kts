@@ -32,6 +32,26 @@ val onnxRuntimeAar: Configuration = configurations.create("onnxRuntimeAar") {
     isCanBeResolved = true
 }
 
+// Robolectric's Android runtime jar for SDK 34 (every Robolectric test pins @Config(sdk = [34])).
+// By default Robolectric downloads it at test time into ~/.m2, outside Gradle's dependency cache
+// and outside dependency verification, so cold CI runners hit Maven Central unauthenticated with
+// no retry (HTTP 429 failed main CI). Resolving it through Gradle makes it cached, retried and
+// checksum-verified; the tests then run Robolectric offline against the synced copy.
+// The version MUST track Robolectric's SDK-34 mapping for the robolectric version below; a
+// mismatch fails loudly (offline mode can't find the jar) rather than silently passing.
+val robolectricRuntime: Configuration = configurations.create("robolectricRuntime") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
+val robolectricRuntimeDir = layout.buildDirectory.dir("robolectric-runtime")
+val syncRobolectricRuntime = tasks.register<Sync>("syncRobolectricRuntime") {
+    description = "Copies Robolectric's pinned android-all runtime jar out of the Gradle cache."
+    from(robolectricRuntime)
+    into(robolectricRuntimeDir)
+}
+
 // Release signing (F-Droid reproducible-build requirement, MR !42401): keystore.properties is
 // gitignored and machine-local, holding paths/passwords for the real release key. A public
 // clone or CI run without it still builds fine -- the release variant just falls back to the
@@ -225,6 +245,17 @@ android {
                     "ramblr.writeModelCatalog",
                     providers.systemProperty("ramblr.writeModelCatalog").getOrElse("false"),
                 )
+                // Run Robolectric offline against the Gradle-resolved runtime jar (see
+                // robolectricRuntime above) instead of its own Maven Central fetch.
+                it.inputs.files(syncRobolectricRuntime)
+                    .withPropertyName("robolectricRuntime")
+                    .withPathSensitivity(PathSensitivity.NONE)
+                it.dependsOn(syncRobolectricRuntime)
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty(
+                    "robolectric.dependency.dir",
+                    robolectricRuntimeDir.get().asFile.absolutePath,
+                )
             }
         }
     }
@@ -304,6 +335,7 @@ dependencies {
     // Robolectric -- the first tests in this repo that need it. testOptions already sets
     // isIncludeAndroidResources = true.
     testImplementation("org.robolectric:robolectric:4.16")
+    robolectricRuntime("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
 
     // On-device ASR decode benchmark only (AsrDecodeBenchmark, #198) -- the androidTest source
     // set has exactly that one class. junit:junit is already the unit-test framework above;
