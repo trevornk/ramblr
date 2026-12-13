@@ -3,7 +3,9 @@ package com.trevornk.ramblr
 import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.io.File
 import java.time.Duration
 import mockwebserver3.Dispatcher
@@ -258,10 +260,22 @@ class DictationFailureSignalTest {
         configureCloud(respond { MockResponse.Builder().body("""{"text":"late"}""").headersDelay(30, TimeUnit.SECONDS).build() })
         val pcm = pcm(); dictate(pcm)
         assertTrue(until { server.requestCount == 1 })
+        // Deterministic ordering: the watchdog (armed at now+400_000) is already queued, so a task
+        // queued for the same virtual instant runs right after it on the main looper. The retention
+        // thread's delivery is posted only once the watchdog has run, i.e. strictly behind this
+        // task (same `when`, later insertion). The new recording therefore always starts before the
+        // stale session's emission can be delivered, however slow the runner is.
+        val tappedAfterWatchdog = java.util.concurrent.atomic.AtomicBoolean(false)
+        Handler(Looper.getMainLooper()).postAtTime(
+            {
+                assertEquals(RecordingStateMachine.State.IDLE, runtime.currentState())
+                runtime.onTap()
+                tappedAfterWatchdog.set(true)
+            },
+            SystemClock.uptimeMillis() + 400_000,
+        )
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400_001))
-        // The watchdog already reset to idle; the user starts the next recording before the
-        // retention thread's result is delivered on the main looper.
-        runtime.onTap()
+        assertTrue("new recording started right after the watchdog reset", tappedAfterWatchdog.get())
         assertEquals(RecordingStateMachine.State.RECORDING, runtime.currentState())
         Thread.sleep(500); shadowOf(Looper.getMainLooper()).idle()
         assertTrue("stale session emitted nothing", failures().isEmpty())
