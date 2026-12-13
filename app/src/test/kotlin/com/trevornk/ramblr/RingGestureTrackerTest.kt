@@ -221,4 +221,44 @@ class RingGestureTrackerTest {
         assertFalse("menu must not be dismissed by 18 px of roll", r.menuDismissed)
         assertEquals(RingGestureOutcome.HOLD_CONSUMED, outcome)
     }
+
+    // ---- #415: recording-menu gesture routing ------------------------------------------------
+
+    @Test fun `recording hold with menu on opens it and the trailing lift is consumed not a stop tap`() {
+        val action = overlayLongPressActionFor(RecordingStateMachine.State.RECORDING, false, recordingMenuEnabled = true)
+        assertEquals(OverlayLongPressAction.SHOW_RECORDING_MENU, action)
+        val t = tracker(); t.down(armed = action != OverlayLongPressAction.NONE)
+        assertTrue(t.onLongPressTimer()); t.markLongPressFired()
+        assertEquals(RingGestureOutcome.HOLD_CONSUMED, t.upAt(900))
+    }
+
+    @Test fun `a thumb roll after the recording menu opened still ends consumed, never a tap`() {
+        val t = tracker(); t.down(armed = true)
+        assertTrue(t.onLongPressTimer()); t.markLongPressFired()
+        assertEquals(RingMoveResult.HOLDING, t.moveBy(12f, 0f))
+        assertEquals(RingGestureOutcome.HOLD_CONSUMED, t.upAt(900, 2f, 0f))
+    }
+
+    @Test fun `dragging after the recording menu opened is a drag started after long-press, not a tap`() {
+        val t = tracker(); t.down(armed = true)
+        assertTrue(t.onLongPressTimer()); t.markLongPressFired()
+        assertEquals(RingMoveResult.DRAG_STARTED, t.moveBy(120f, 0f))
+        assertTrue(t.dragStartedAfterLongPress)
+        assertEquals(RingGestureOutcome.DRAG, t.upAt(900, 120f, 0f))
+    }
+
+    @Test fun `recording hold with menu off is not armed and ends as a tap`() {
+        val armed = overlayLongPressActionFor(
+            RecordingStateMachine.State.RECORDING, false, recordingMenuEnabled = false,
+        ) != OverlayLongPressAction.NONE
+        val t = tracker(); t.down(armed = armed)
+        assertEquals(RingGestureOutcome.TAP, t.upAt(900))
+    }
+
+    @Test fun `a drag during the recording hold wins and never fires the long-press`() {
+        val t = tracker(); t.down(armed = true)
+        assertEquals(RingMoveResult.DRAG_STARTED, t.moveBy(80f, 0f))
+        assertFalse(t.onLongPressTimer())
+        assertEquals(RingGestureOutcome.DRAG, t.upAt(900, 80f, 0f))
+    }
 }

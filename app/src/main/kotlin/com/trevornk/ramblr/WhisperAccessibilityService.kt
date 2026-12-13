@@ -424,6 +424,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
         }
 
         override fun onEnterTranscribingUi() {
+            // #415: the recording the menu was opened for just ended (tap, silence, max-duration...).
+            dismissRecordingMenuSoon()
             // #284: remember where this dictation was started, now, while the user is still there.
             captureDictationTarget()
             handler.post { stopPulse() }
@@ -440,6 +442,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         }
 
         override fun onIdleUi() {
+            dismissRecordingMenuSoon() // #415: discard / cancel / error left RECORDING
             clearDictationTarget()
             setBusy(false)
             setAppearance(COLOR_IDLE)
@@ -871,6 +874,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
     private var styleMenuView: View? = null
     // The menu window's params, kept so an in-place content change can re-anchor it (relayoutStyleMenu).
     private var styleMenuParams: WindowManager.LayoutParams? = null
+    // #415: non-null only while the recording menu (shown in the style menu's window) is open; the
+    // identity of the recording it was opened for. Cleared by dismissStyleMenu().
+    private var recordingMenuBoundId: Long? = null
 
     // Undo / retry-raw state (#27) — last injection only, cleared on use or expiry.
     private var pendingInjection: PendingInjection? = null
@@ -1393,7 +1399,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // Long-press behavior is entirely state-driven -- see overlayLongPressActionFor's doc for
         // the full state -> action map (cancel while TRANSCRIBING, undo while IDLE with a pending
         // injection (#27), or the #53 style/cleanup menu in the one remaining reachable state:
-        // IDLE with nothing pending). RECORDING never arms the timer at all, exactly as before.
+        // IDLE with nothing pending). RECORDING arms the timer only while the #415 recording-menu
+        // setting is on (default); it opens the Discard/Continue/Stop menu.
         // The "Long-press cancels and undoes" setting (#361) is read fresh at touch-down and again
         // when the timer fires, so a Settings change applies to the very next touch.
         //
@@ -1410,6 +1417,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
                 runtime.currentState(),
                 hasPendingInjection = pendingInjection != null,
                 cancelAndUndoEnabled = LongPressCancelUndoToggle.isEnabled(this),
+                recordingMenuEnabled = LongPressRecordingMenuToggle.isEnabled(this),
             )
             // Drag wins (#57): a hold that already became a drag never fires a long-press. Either
             // way the touch can no longer end as a tap (#322).
@@ -1420,6 +1428,13 @@ open class WhisperAccessibilityService : AccessibilityService() {
             when (action) {
                 OverlayLongPressAction.CANCEL_TRANSCRIPTION -> cancelTranscription()
                 OverlayLongPressAction.UNDO_INJECTION -> undoLastInjection()
+                // #415: opening the menu changes nothing. This gesture's trailing ACTION_UP is
+                // HOLD_CONSUMED (longPressFired), so it is neither a stop tap nor a menu selection;
+                // the menu's rows live in another window and only react to a fresh tap.
+                OverlayLongPressAction.SHOW_RECORDING_MENU -> {
+                    showRecordingMenu()
+                    styleMenuOpenedByLongPress = true
+                }
                 OverlayLongPressAction.SHOW_STYLE_MENU -> { showStyleMenu(); styleMenuOpenedByLongPress = true }
                 OverlayLongPressAction.NONE -> Unit
             }
@@ -1488,6 +1503,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
                         runtime.currentState(),
                         hasPendingInjection = pendingInjection != null,
                         cancelAndUndoEnabled = LongPressCancelUndoToggle.isEnabled(this),
+                        recordingMenuEnabled = LongPressRecordingMenuToggle.isEnabled(this),
                     )
                     val armed = pendingAction != OverlayLongPressAction.NONE
                     // Honour a longer system long-press delay (accessibility) but never shorten
@@ -2580,6 +2596,62 @@ open class WhisperAccessibilityService : AccessibilityService() {
         styleMenuView = null
         styleMenuScrim = null
         styleMenuParams = null
+        recordingMenuBoundId = null
+    }
+
+    /**
+     * #415: opens the recording menu in the style menu's window (same scrim, outside-tap and Back
+     * dismissal, anchoring and theme). Recording keeps going underneath; this changes nothing
+     * until a row is tapped. Bound to the recording in progress right now -- if none, no menu.
+     */
+    private fun showRecordingMenu() {
+        val boundId = runtime.currentRecordingId() ?: return
+        showStyleMenu { buildRecordingMenuContent(boundId) }
+        // showStyleMenu starts with dismissStyleMenu(), which clears the binding, so set it after.
+        if (styleMenuView != null) recordingMenuBoundId = boundId
+    }
+
+    /** Closes the recording menu if (and only if) it is the menu currently open. Posted because the
+     *  runtime listener can fire from a worker thread and window ops belong on main. */
+    private fun dismissRecordingMenuSoon() {
+        handler.post { if (recordingMenuBoundId != null) dismissStyleMenu() }
+    }
+
+    private fun onRecordingMenuAction(action: RecordingMenuAction, boundId: Long) {
+        val effect = recordingMenuEffectFor(action, runtime.currentState(), boundId, runtime.currentRecordingId())
+        dismissStyleMenu()
+        when (effect) {
+            RecordingMenuEffect.DISCARD -> runtime.discardRecording(boundId)
+            RecordingMenuEffect.STOP_AND_TRANSCRIBE -> runtime.stopRecording(boundId)
+            RecordingMenuEffect.NONE -> Unit
+        }
+    }
+
+    private fun buildRecordingMenuContent(boundId: Long): LinearLayout {
+        val container = styleMenuContainer()
+        container.addView(styleMenuRow(
+            icon = null,
+            title = getString(R.string.recording_menu_header),
+            subtitle = getString(R.string.recording_menu_header_subtitle),
+            clickable = false,
+        ) { })
+        container.addView(styleMenuDivider())
+        container.addView(styleMenuRow(
+            icon = null,
+            title = getString(R.string.recording_menu_continue),
+            subtitle = getString(R.string.recording_menu_continue_subtitle),
+        ) { onRecordingMenuAction(RecordingMenuAction.CONTINUE_RECORDING, boundId) })
+        container.addView(styleMenuRow(
+            icon = null,
+            title = getString(R.string.recording_menu_stop),
+            subtitle = getString(R.string.recording_menu_stop_subtitle),
+        ) { onRecordingMenuAction(RecordingMenuAction.STOP_AND_TRANSCRIBE, boundId) })
+        container.addView(styleMenuRow(
+            icon = null,
+            title = getString(R.string.recording_menu_discard),
+            subtitle = getString(R.string.recording_menu_discard_subtitle),
+        ) { onRecordingMenuAction(RecordingMenuAction.DISCARD, boundId) })
+        return container
     }
 
     /** Anchors the menu just above the ring, on whichever side has more horizontal room, then

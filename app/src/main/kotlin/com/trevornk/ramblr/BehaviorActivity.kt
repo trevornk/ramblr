@@ -34,6 +34,7 @@ class BehaviorActivity : BaseSettingsActivity() {
     private lateinit var peekSizeRow: LinearLayout
     private lateinit var singleTapRestoreSwitch: MaterialSwitch
     private lateinit var longPressCancelUndoSwitch: MaterialSwitch
+    private lateinit var longPressRecordingMenuSwitch: MaterialSwitch
     private lateinit var bubbleShortcutRow: LinearLayout
     private lateinit var silenceAutoStopSwitch: MaterialSwitch
     private lateinit var silenceAutoStopRow: LinearLayout
@@ -241,6 +242,21 @@ class BehaviorActivity : BaseSettingsActivity() {
             longPressCancelUndoSwitch.isChecked = newVal
         })
 
+        // #415: default on -- a hold while recording opens Discard / Continue / Stop and transcribe.
+        longPressRecordingMenuSwitch = MaterialSwitch(this).apply {
+            isChecked = LongPressRecordingMenuToggle.isEnabled(this@BehaviorActivity)
+            isClickable = false
+        }
+        place(Section.ICON, 32, settingsRow(
+            "Long-press opens recording menu",
+            "Hold the icon while recording to choose Discard, Continue, or Stop and transcribe. Recording keeps going while the menu is open. Off: a hold just stops, like a tap",
+            longPressRecordingMenuSwitch,
+        ) {
+            val newVal = !longPressRecordingMenuSwitch.isChecked
+            LongPressRecordingMenuToggle.setEnabled(this, newVal)
+            longPressRecordingMenuSwitch.isChecked = newVal
+        })
+
         // Optional long-press-menu shortcut that launches an app the user picks. Off ("Not set") by default.
         bubbleShortcutRow = settingsRow(
             getString(R.string.bubble_shortcut_title),
@@ -435,6 +451,7 @@ class BehaviorActivity : BaseSettingsActivity() {
         autoPeekSwitch.isChecked = AutoPeekToggle.isEnabled(this)
         singleTapRestoreSwitch.isChecked = SingleTapRestoreToggle.isEnabled(this)
         longPressCancelUndoSwitch.isChecked = LongPressCancelUndoToggle.isEnabled(this)
+        longPressRecordingMenuSwitch.isChecked = LongPressRecordingMenuToggle.isEnabled(this)
         bubbleShortcutRow.findViewWithTag<TextView>("subtitle").text = bubbleShortcutSummary()
         silenceAutoStopSwitch.isChecked = SilenceAutoStopToggle.isEnabled(this)
         hapticsSwitch.isChecked = HapticPrefs.load(this).enabled
