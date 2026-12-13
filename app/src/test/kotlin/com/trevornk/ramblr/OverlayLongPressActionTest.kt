@@ -30,14 +30,15 @@ class OverlayLongPressActionTest {
         )
     }
 
-    @Test fun `recording never gets a long-press action`() {
+    // With the #415 recording-menu setting off, recording gets no long-press action (pre-#415 main).
+    @Test fun `recording never gets a long-press action when the recording menu is off`() {
         assertEquals(
             OverlayLongPressAction.NONE,
-            overlayLongPressActionFor(RecordingStateMachine.State.RECORDING, hasPendingInjection = false)
+            overlayLongPressActionFor(RecordingStateMachine.State.RECORDING, hasPendingInjection = false, recordingMenuEnabled = false)
         )
         assertEquals(
             OverlayLongPressAction.NONE,
-            overlayLongPressActionFor(RecordingStateMachine.State.RECORDING, hasPendingInjection = true)
+            overlayLongPressActionFor(RecordingStateMachine.State.RECORDING, hasPendingInjection = true, recordingMenuEnabled = false)
         )
     }
 
@@ -71,7 +72,10 @@ class OverlayLongPressActionTest {
             assertEquals(
                 "state=${c.state} pending=${c.pending} enabled=${c.enabled}",
                 c.expected,
-                overlayLongPressActionFor(c.state, hasPendingInjection = c.pending, cancelAndUndoEnabled = c.enabled)
+                overlayLongPressActionFor(
+                    c.state, hasPendingInjection = c.pending, cancelAndUndoEnabled = c.enabled,
+                    recordingMenuEnabled = false, // #415: the recording rows below pin the menu-off map
+                )
             )
         }
     }
@@ -83,21 +87,28 @@ class OverlayLongPressActionTest {
         )
     }
 
-    // #415: opt-in discard-while-recording; default off keeps RECORDING -> NONE.
-    @Test fun `discard recording matrix across state, cancelAndUndo and discard setting`() {
+    // #415: recording menu on (default) -> RECORDING opens it; off -> NONE (pre-#415 main).
+    @Test fun `recording menu defaults on for RECORDING`() {
+        assertEquals(
+            OverlayLongPressAction.SHOW_RECORDING_MENU,
+            overlayLongPressActionFor(RecordingStateMachine.State.RECORDING, hasPendingInjection = false),
+        )
+    }
+
+    @Test fun `recording menu matrix across state, cancelAndUndo and menu setting`() {
         for (state in RecordingStateMachine.State.values()) for (pending in listOf(false, true))
-            for (cu in listOf(false, true)) for (discard in listOf(false, true)) {
+            for (cu in listOf(false, true)) for (menu in listOf(false, true)) {
                 val expected = when (state) {
                     RecordingStateMachine.State.RECORDING ->
-                        if (discard) OverlayLongPressAction.DISCARD_RECORDING else OverlayLongPressAction.NONE
+                        if (menu) OverlayLongPressAction.SHOW_RECORDING_MENU else OverlayLongPressAction.NONE
                     RecordingStateMachine.State.TRANSCRIBING ->
                         if (cu) OverlayLongPressAction.CANCEL_TRANSCRIPTION else OverlayLongPressAction.NONE
                     RecordingStateMachine.State.IDLE ->
                         if (pending && cu) OverlayLongPressAction.UNDO_INJECTION else OverlayLongPressAction.SHOW_STYLE_MENU
                 }
                 assertEquals(
-                    "$state pending=$pending cu=$cu discard=$discard", expected,
-                    overlayLongPressActionFor(state, pending, cu, discard),
+                    "$state pending=$pending cu=$cu menu=$menu", expected,
+                    overlayLongPressActionFor(state, pending, cu, menu),
                 )
             }
     }

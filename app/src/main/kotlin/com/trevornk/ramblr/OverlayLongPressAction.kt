@@ -5,11 +5,11 @@ package com.trevornk.ramblr
  * IDLE-with-a-pending-injection was already spoken for before this change (see
  * WhisperAccessibilityService's long-press timer / cancelTranscription / undoLastInjection);
  * [SHOW_STYLE_MENU] only claims the one remaining reachable state -- IDLE with nothing pending --
- * so none of the pre-existing behavior shifts. RECORDING gets no long-press action unless the
- * opt-in "hold discards recording" setting (#415) is on ([DISCARD_RECORDING]); otherwise the timer
- * is never armed for it, as before #53.
+ * so none of the pre-existing behavior shifts. RECORDING opens the Discard/Continue/Stop menu
+ * ([SHOW_RECORDING_MENU], #415) unless that setting is off, in which case the timer is never
+ * armed for it, as before #53.
  */
-enum class OverlayLongPressAction { CANCEL_TRANSCRIPTION, UNDO_INJECTION, SHOW_STYLE_MENU, DISCARD_RECORDING, NONE }
+enum class OverlayLongPressAction { CANCEL_TRANSCRIPTION, UNDO_INJECTION, SHOW_STYLE_MENU, SHOW_RECORDING_MENU, NONE }
 
 /**
  * Pure decision, no Android dependencies: given the current recording state and whether an
@@ -19,8 +19,9 @@ enum class OverlayLongPressAction { CANCEL_TRANSCRIPTION, UNDO_INJECTION, SHOW_S
  *   TRANSCRIBING                       -> CANCEL_TRANSCRIPTION (pre-existing, #20)
  *   IDLE, hasPendingInjection = true   -> UNDO_INJECTION (pre-existing, #27)
  *   IDLE, hasPendingInjection = false  -> SHOW_STYLE_MENU (new, #53)
- *   RECORDING, discardRecordingEnabled -> DISCARD_RECORDING (#415, default off)
- *   RECORDING                          -> NONE (unchanged: a long hold-then-release while
+ *   RECORDING, recordingMenuEnabled    -> SHOW_RECORDING_MENU (#415, default on; opening it
+ *                                         changes nothing, only a menu choice discards/stops)
+ *   RECORDING                          -> NONE (setting off: a long hold-then-release while
  *                                         recording is still just a tap that stops it)
  *
  * With the "Long-press cancels and undoes" setting off ([cancelAndUndoEnabled] = false, #361) the two
@@ -31,7 +32,7 @@ fun overlayLongPressActionFor(
     state: RecordingStateMachine.State,
     hasPendingInjection: Boolean,
     cancelAndUndoEnabled: Boolean = true,
-    discardRecordingEnabled: Boolean = false,
+    recordingMenuEnabled: Boolean = true,
 ): OverlayLongPressAction = when (state) {
     RecordingStateMachine.State.TRANSCRIBING ->
         if (cancelAndUndoEnabled) OverlayLongPressAction.CANCEL_TRANSCRIPTION else OverlayLongPressAction.NONE
@@ -39,7 +40,7 @@ fun overlayLongPressActionFor(
         if (hasPendingInjection && cancelAndUndoEnabled) OverlayLongPressAction.UNDO_INJECTION
         else OverlayLongPressAction.SHOW_STYLE_MENU
     RecordingStateMachine.State.RECORDING ->
-        if (discardRecordingEnabled) OverlayLongPressAction.DISCARD_RECORDING else OverlayLongPressAction.NONE
+        if (recordingMenuEnabled) OverlayLongPressAction.SHOW_RECORDING_MENU else OverlayLongPressAction.NONE
 }
 
 // Whether a fired long-press may actually take effect given finger movement (#57) is now decided by

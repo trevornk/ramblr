@@ -1,30 +1,38 @@
 package com.trevornk.ramblr
 
 import android.content.SharedPreferences
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class LongPressDiscardsRecordingToggleTest {
-    @Test fun `defaults to off so an upgrade changes nothing`() {
-        assertFalse(LongPressDiscardsRecordingToggle.isEnabled(FakeSharedPreferences()))
+class LongPressRecordingMenuToggleTest {
+    @Test fun `defaults to on because the menu is non-destructive`() {
+        assertTrue(LongPressRecordingMenuToggle.isEnabled(FakeSharedPreferences()))
     }
 
-    @Test fun `reflects a previously stored true value`() {
-        val prefs = FakeSharedPreferences(mutableMapOf(LongPressDiscardsRecordingToggle.KEY to true))
-        assertTrue(LongPressDiscardsRecordingToggle.isEnabled(prefs))
+    @Test fun `uses a new pref key distinct from the unshipped discard toggle`() {
+        assertEquals("long_press_recording_menu_enabled", LongPressRecordingMenuToggle.KEY)
+        // A value stored under the never-shipped discard key must not leak into the new toggle.
+        val prefs = FakeSharedPreferences(mutableMapOf("long_press_discards_recording_enabled" to false))
+        assertTrue(LongPressRecordingMenuToggle.isEnabled(prefs))
+    }
+
+    @Test fun `reflects a previously stored false value`() {
+        val prefs = FakeSharedPreferences(mutableMapOf(LongPressRecordingMenuToggle.KEY to false))
+        assertFalse(LongPressRecordingMenuToggle.isEnabled(prefs))
     }
 
     @Test fun `setEnabled persists false and is read back`() {
-        val prefs = FakeSharedPreferences(mutableMapOf(LongPressDiscardsRecordingToggle.KEY to true))
-        LongPressDiscardsRecordingToggle.setEnabled(prefs, false)
-        assertFalse(LongPressDiscardsRecordingToggle.isEnabled(prefs))
+        val prefs = FakeSharedPreferences()
+        LongPressRecordingMenuToggle.setEnabled(prefs, false)
+        assertFalse(LongPressRecordingMenuToggle.isEnabled(prefs))
     }
 
     @Test fun `setEnabled persists true and is read back`() {
-        val prefs = FakeSharedPreferences()
-        LongPressDiscardsRecordingToggle.setEnabled(prefs, true)
-        assertTrue(LongPressDiscardsRecordingToggle.isEnabled(prefs))
+        val prefs = FakeSharedPreferences(mutableMapOf(LongPressRecordingMenuToggle.KEY to false))
+        LongPressRecordingMenuToggle.setEnabled(prefs, true)
+        assertTrue(LongPressRecordingMenuToggle.isEnabled(prefs))
     }
 
     /** Minimal in-memory [SharedPreferences] fake — enough surface for a boolean-only store. */

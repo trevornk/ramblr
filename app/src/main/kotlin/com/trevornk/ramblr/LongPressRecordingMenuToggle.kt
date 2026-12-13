@@ -4,16 +4,17 @@ import android.content.Context
 import android.content.SharedPreferences
 
 /**
- * Opt-in (default OFF) toggle (#415): a long-press on the floating ring while RECORDING throws the
- * recording away instead of ending as a stop tap. Deliberately separate from
- * [LongPressCancelUndoToggle] (default on) so an upgrade never makes a hold destructive. Read fresh
+ * Default-ON toggle (#415): a long-press on the floating ring while RECORDING opens the
+ * Discard / Continue / Stop-and-transcribe menu ([RecordingMenuAction]). Non-destructive: the
+ * recording keeps going while the menu is open and only an explicit menu choice discards or stops.
+ * OFF restores the pre-#415 behavior (a hold while recording is just a tap that stops). Read fresh
  * at touch-down and when the long-press timer fires. Same "ramblr" prefs file and pattern as its
  * siblings. See [overlayLongPressActionFor].
  */
-object LongPressDiscardsRecordingToggle {
+object LongPressRecordingMenuToggle {
     private const val PREFS_NAME = "ramblr"
-    const val KEY = "long_press_discards_recording_enabled"
-    private const val DEFAULT = false
+    const val KEY = "long_press_recording_menu_enabled"
+    private const val DEFAULT = true
 
     fun isEnabled(prefs: SharedPreferences): Boolean = prefs.getBoolean(KEY, DEFAULT)
 

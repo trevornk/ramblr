@@ -998,23 +998,47 @@ class DictationRuntime internal constructor(
     }
 
     /**
-     * #415: explicit discard of a recording in progress (opt-in ring long-press). Nothing is kept:
-     * no transcription request, no injection, no retryable Audio-files job. Only acts in RECORDING.
-     * A reader that already self-claimed TRANSCRIBING (max-duration/mic error) is left to
-     * [cancelTranscription], which is what a hold maps to in that state.
+     * #415: identity of the recording in progress -- the session lease's generation, unique per
+     * recording and the same fence every stale callback here already uses -- or null unless the
+     * state is RECORDING. The recording menu captures it when it opens and passes it back to
+     * [discardRecording] / [stopRecording], so a menu can never act on a later recording.
+     */
+    fun currentRecordingId(): Long? =
+        if (stateMachine.current() == RecordingStateMachine.State.RECORDING) sessionLease?.generation else null
+
+    /**
+     * #415: explicit discard of a recording in progress (recording-menu "Discard"). Nothing is
+     * kept: no transcription request, no injection, no retryable Audio-files job. Only acts in
+     * RECORDING, and, when [expectedRecordingId] is given, only for that exact recording (returns
+     * false otherwise). A reader that already self-claimed TRANSCRIBING (max-duration/mic error)
+     * is left to [cancelTranscription].
      *
      * Mirrors cancel-while-recording: [resetToIdle] flips the state to IDLE, stops the watchdog,
-     * live preview and cloud-live attempt (no further sends/delivery -- audio already sent is not
-     * retracted), and keeps the lease until the draining reader hands off. That handoff then sees
-     * state != TRANSCRIBING, so it is `discarded` and deletes its PCM; late stop/silence posts fail
-     * the RECORDING -> TRANSCRIBING CAS. No stop haptic: #385 gives cancels no tick.
+     * live preview and cloud-live attempt (no further sends/delivery -- audio already streamed to
+     * a live provider is not retracted), and keeps the lease until the draining reader hands off.
+     * That handoff then sees state != TRANSCRIBING, so it is `discarded` and deletes its PCM; late
+     * stop/silence posts fail the RECORDING -> TRANSCRIBING CAS. No stop haptic: #385 gives
+     * cancels no tick.
      */
-    fun discardRecording() {
-        if (stateMachine.current() != RecordingStateMachine.State.RECORDING) return
-        val lease = sessionLease ?: return
+    fun discardRecording(expectedRecordingId: Long? = null): Boolean {
+        if (stateMachine.current() != RecordingStateMachine.State.RECORDING) return false
+        val lease = sessionLease ?: return false
+        if (expectedRecordingId != null && lease.generation != expectedRecordingId) return false
         pipelineTiming.abandon()
         resetToIdle(lease)
         toast("Recording discarded")
+        return true
+    }
+
+    /**
+     * #415: recording-menu "Stop and transcribe". Exactly the tap-while-recording path
+     * ([onTap] -> [stopAndTranscribe]: same haptic, same pipeline), fenced to the recording the
+     * menu was opened for; a recording that already stopped or was replaced is left untouched.
+     */
+    fun stopRecording(expectedRecordingId: Long): Boolean {
+        if (currentRecordingId() != expectedRecordingId) return false
+        onTap()
+        return true
     }
 
     /** #408: token of the dictation the user explicitly cancelled; its audio is discarded, not saved. */

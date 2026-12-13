@@ -74,6 +74,11 @@ class DictationRuntimeDiscardRecordingTest {
         fun finishMaxDuration(pcm: File) {
             onFinished!!(Result(pcmFile = pcm, bytesRecorded = pcm.length(), discarded = false, stopReason = RecordingEngine.StopReason.MAX_DURATION))
         }
+        /** The real reader self-claims RECORDING -> TRANSCRIBING at the duration cap, then reports. */
+        fun finishMaxDurationSelfClaimed(pcm: File) {
+            sm.tryStartTranscribing()
+            finishMaxDuration(pcm)
+        }
         fun finish(pcm: File) {
             sm.tryStartTranscribing()
             onFinished!!(Result(pcmFile = pcm, bytesRecorded = pcm.length(), discarded = false, stopReason = RecordingEngine.StopReason.USER))
@@ -219,6 +224,80 @@ class DictationRuntimeDiscardRecordingTest {
         engines[1].finish(p)
         assertTrue(until { delivered.isNotEmpty() })
         assertEquals(listOf("hello world"), delivered)
+        assertEquals(1, server.requestCount)
+        assertTrue(jobs().isEmpty())
+    }
+
+    // ---- recording menu identity fencing (#415 follow-up) ----
+
+    @Test fun `recording id exists only while RECORDING and differs per recording`() {
+        configureCloud(okCloud)
+        assertEquals(null, runtime.currentRecordingId())
+        runtime.onTap()
+        val first = runtime.currentRecordingId()!!
+        runtime.discardRecording(first)
+        assertEquals(null, runtime.currentRecordingId())
+        engines[0].finishDiscarded(null)
+        assertTrue(idle())
+        runtime.onTap()
+        assertTrue(runtime.currentRecordingId()!! != first)
+    }
+
+    @Test fun `discard bound to the recording acts, leaves nothing, and the next recording is clean`() {
+        configureCloud(okCloud)
+        runtime.onTap()
+        val id = runtime.currentRecordingId()!!
+        assertTrue(runtime.discardRecording(id))
+        engines[0].finishDiscarded(null)
+        assertNothingKept()
+        assertTrue(idle())
+        val p = pcm()
+        runtime.onTap(); runtime.onTap()
+        engines[1].finish(p)
+        assertTrue(until { delivered == listOf("hello world") })
+        assertEquals(1, server.requestCount)
+        assertTrue(jobs().isEmpty())
+    }
+
+    @Test fun `stale menu identity cannot discard or stop a later recording`() {
+        configureCloud(okCloud)
+        runtime.onTap()
+        val stale = runtime.currentRecordingId()!!
+        runtime.discardRecording(stale)
+        engines[0].finishDiscarded(null)
+        assertTrue(idle())
+        runtime.onTap() // a later recording
+        val later = runtime.currentRecordingId()!!
+        assertTrue(later != stale)
+        assertEquals(false, runtime.discardRecording(stale))
+        assertEquals(false, runtime.stopRecording(stale))
+        assertEquals(RecordingStateMachine.State.RECORDING, runtime.currentState())
+        assertEquals(later, runtime.currentRecordingId())
+        runtime.onTap() // still records and stops normally afterwards
+        engines[1].finish(pcm())
+        assertTrue(until { delivered == listOf("hello world") })
+    }
+
+    @Test fun `stop via the menu is the tap stop path`() {
+        configureCloud(okCloud)
+        runtime.onTap()
+        val id = runtime.currentRecordingId()!!
+        assertTrue(runtime.stopRecording(id))
+        assertEquals(RecordingStateMachine.State.TRANSCRIBING, runtime.currentState())
+        engines.single().finish(pcm())
+        assertTrue(until { delivered == listOf("hello world") })
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun `menu actions are no-ops once the recording auto-stopped and its transcription proceeds`() {
+        configureCloud(okCloud)
+        runtime.onTap()
+        val id = runtime.currentRecordingId()!!
+        engines.single().finishMaxDurationSelfClaimed(pcm()) // max-duration auto-stop while the menu is open
+        assertTrue(until { runtime.currentState() != RecordingStateMachine.State.RECORDING })
+        assertEquals(false, runtime.discardRecording(id))
+        assertEquals(false, runtime.stopRecording(id))
+        assertTrue(until { delivered == listOf("hello world") })
         assertEquals(1, server.requestCount)
         assertTrue(jobs().isEmpty())
     }
