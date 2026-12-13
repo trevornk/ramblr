@@ -92,6 +92,14 @@
     <string name="bubble_shortcut_none">None (off)</string>
     <string name="ring_translate_menu_title">Translate to</string>
     <string name="ring_translate_menu_subtitle">Applies to the next dictation, same as on the keyboard</string>
+    <string name="recording_menu_header">Recording… still listening</string>
+    <string name="recording_menu_header_subtitle">Nothing changes until you choose</string>
+    <string name="recording_menu_continue">Continue recording</string>
+    <string name="recording_menu_continue_subtitle">Close this menu and keep going</string>
+    <string name="recording_menu_stop">Stop and transcribe</string>
+    <string name="recording_menu_stop_subtitle">Same as tapping the icon</string>
+    <string name="recording_menu_discard">Discard recording</string>
+    <string name="recording_menu_discard_subtitle">Nothing is inserted or saved</string>
     <string name="ring_translate_menu_busy">Translate to — available when dictation finishes</string>
     <string name="ring_translate_menu_none">Choose the languages under Settings > AI cleanup > Translation languages</string>
     <string name="ring_translate_badge_desc">Translating to %1$s</string>
