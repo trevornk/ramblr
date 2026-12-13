@@ -1,0 +1,4 @@
+Failed dictations now tell you why.
+
+- When a dictation fails, the floating icon briefly shows a red "!" and the message says why: offline, out of credits, rate limited, key rejected, timed out, server error or no key set.
+- Hold the floating icon while recording to get a menu: Continue, Stop and transcribe, or Discard. It can be turned off in Behavior settings.
