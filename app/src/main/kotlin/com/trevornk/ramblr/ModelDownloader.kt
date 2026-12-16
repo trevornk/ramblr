@@ -206,12 +206,16 @@ val MODEL_CATALOG = listOf(
     // blank-pref fallback (first *installed* model -- see WhisperAccessibilityService.
     // initLocalModel and TranscriptionActivity) never consult this flag, so existing installs
     // keep whatever model they have; only fresh-install onboarding downloads this instead.
-    // sha256 re-pinned 2026-11-13: the asr-models release asset was re-uploaded on 2026-11-07
-    // with new bytes (now 487,211,443), so the original pin rejected every download.
-    // Verified against both a local `sha256sum` of the download and GitHub's asset digest.
+    // sha256 re-pinned 2026-12-14 (#421): upstream re-uploaded the asr-models asset again
+    // (sherpa-onnx PR #4510: 29 encoder convs kept FP32 to cut INT8 word deletions; only
+    // encoder.int8.onnx changed, plus a bpe.vocab sidecar) -> 488,251,891 bytes. Earlier
+    // in-place re-upload: 2026-11-13 (1495e91b...). Verified by a local `shasum -a 256` of the
+    // download via the app URL, GitHub's asset digest, and the archive layout (encoder/decoder/
+    // joiner .int8.onnx + tokens.txt). Matches HF csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
+    // rev 47ae16ff. Verification stays fail-closed: a future re-upload fails until re-pinned.
     Model("Parakeet 0.6B", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
-        487, "★★★★ Recommended · Multilingual", recommended = true,
-        sha256 = "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
+        488, "★★★★ Recommended · Multilingual", recommended = true,
+        sha256 = "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
         license = CC_BY_4_0),
     // Smallest and fastest entry in the catalog (104MB; #198 on-device benchmark: 0.23s/0.19s
     // decode for a 7.4s clip). No longer `recommended` since #177: the measured eval put it at
