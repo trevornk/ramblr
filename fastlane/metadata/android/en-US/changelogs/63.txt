@@ -1,0 +1,3 @@
+Fixes downloading the Parakeet 0.6B v3 model.
+
+- The publisher replaced the Parakeet 0.6B v3 file with an updated build, so downloads failed with "Checksum mismatch". Ramblr now expects the new file. Models you already installed are unaffected.
