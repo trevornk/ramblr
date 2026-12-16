@@ -88,6 +88,20 @@ class ModelDownloaderTest {
         assertTrue(MODEL_CATALOG.any { it.archive == "sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8" })
     }
 
+    @Test fun `Parakeet 0dot6B v3 pins the Dec 2026 re-upload checksum, not a superseded one (#421)`() {
+        // Upstream replaces this asr-models asset in place, so a stale pin rejects every fresh
+        // download with "Checksum mismatch". Guard against reverting to a dead pin.
+        val v3 = MODEL_CATALOG.first { it.archive == "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" }
+        assertEquals("a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1", v3.sha256)
+        val superseded = listOf(
+            "5793d0fd", // original pin (Aug 2026) -- prefix only; full value no longer needed
+            "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9", // Nov 13 re-pin
+        )
+        for (old in superseded) {
+            assertTrue("v3 must not pin superseded checksum $old", !v3.sha256!!.startsWith(old))
+        }
+    }
+
     @Test fun `ASR and streaming catalog sizeMb is decimal MB matching each model's real byte size`() {
         // Same contract, and the same failure mode, as the local-cleanup test below: sizeMb is
         // consumed by requiredSpaceBytes as DECIMAL MB. These three entries were authored from
@@ -99,7 +113,9 @@ class ModelDownloaderTest {
             // Verified 2026-08-25 by downloading the exact tar.bz2 from the sherpa-onnx
             // asr-models GitHub release and hashing/sizing it locally (#197).
             "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming" to 501_350_460L,
-            "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" to 487_170_055L,
+            // Re-verified 2026-12-14 (#421): local download via the app URL after upstream's
+            // re-upload (sherpa-onnx PR #4510), matching GitHub's asset digest.
+            "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" to 488_251_891L,
             "sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8" to 104_337_827L,
             "sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8" to 153_692_328L,
             "sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06" to 57_267_600L,
