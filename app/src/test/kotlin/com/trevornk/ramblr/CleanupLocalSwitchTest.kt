@@ -2,7 +2,10 @@ package com.trevornk.ramblr
 
 import android.app.Application
 import android.content.Intent
+import android.view.View
+import android.view.ViewGroup
 import androidx.work.WorkInfo
+import com.google.android.material.materialswitch.MaterialSwitch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -42,7 +45,7 @@ class CleanupLocalSwitchTest {
         Robolectric.buildActivity(CleanupActivity::class.java, Intent(app, CleanupActivity::class.java))
             .setup().get()
 
-    private fun installModel() {
+    private fun installModel(model: Model = this.model) {
         val dir = ModelDownloader.modelDir(app, model)
         dir.mkdirs()
         File(dir, ".complete").writeText("ok")
@@ -111,5 +114,39 @@ class CleanupLocalSwitchTest {
 
         assertTrue(activity.pendingLocalCleanupSelection)
         assertTrue(CloudFeatureToggle.cleanupEnabled(app))
+    }
+
+    @Test fun `delete completing after finish persists cleanup off and revokes consent without updating UI`() {
+        val licensedModel = LOCAL_CLEANUP_MODEL
+        installModel(licensedModel)
+        ModelLicenseConsent.recordAccepted(app, licensedModel)
+        CloudFeatureToggle.setCleanupEnabled(app, false)
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_post_processing", true)
+            .putString("local_cleanup_model_name", licensedModel.archive)
+            .apply()
+        val activity = launch()
+        val titles = arrayListOf<View>()
+        activity.window.decorView.findViewsWithText(titles, "Improve my dictation with AI", View.FIND_VIEWS_WITH_TEXT)
+        val settingsRow = titles.single().parent.parent as ViewGroup
+        val cleanupSwitch = settingsRow.getChildAt(1) as MaterialSwitch
+        assertTrue(cleanupSwitch.isChecked)
+        val chain = ProviderChainStore.load(app)
+        ShadowToast.reset()
+
+        lateinit var complete: (Result<Unit>) -> Unit
+        activity.deleteCleanupModel(licensedModel) { complete = it }
+        activity.finish()
+        assertTrue(activity.isFinishing)
+        ModelDownloader.modelDir(app, licensedModel).deleteRecursively()
+        complete(Result.success(Unit))
+
+        assertFalse(prefs.getBoolean("use_post_processing", true))
+        assertFalse(ModelLicenseConsent.hasAccepted(app, licensedModel))
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+        assertEquals(chain, ProviderChainStore.load(app))
+        assertTrue(cleanupSwitch.isChecked)
+        assertEquals(0, ShadowToast.shownToastCount())
     }
 }

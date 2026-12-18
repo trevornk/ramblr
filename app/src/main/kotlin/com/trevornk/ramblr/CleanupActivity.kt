@@ -477,32 +477,36 @@ class CleanupActivity : BaseSettingsActivity() {
             .show()
     }
 
-    private fun deleteCleanupModel(model: Model) {
+    internal fun deleteCleanupModel(
+        model: Model,
+        remove: ((Result<Unit>) -> Unit) -> Unit = { ModelDownloadWorker.remove(this, model, it) },
+    ) {
         val selection = prefs().getString(KEY_LOCAL_CLEANUP_MODEL_NAME, "")
         val wasActive = !CloudFeatureToggle.cleanupEnabled(this) &&
             selectedCleanupModel().archive == model.archive
-        ModelDownloadWorker.remove(this, model) { result ->
+        remove { result ->
             if (result.isSuccess) {
                 // Deleting a non-free model revokes its license acceptance: re-downloading it later is a
                 // fresh decision and should show the terms again, not silently reuse consent given for a
                 // copy the user deliberately removed.
                 ModelLicenseConsent.clearAccepted(this, model)
-                if (wasActive && !CloudFeatureToggle.cleanupEnabled(this) &&
-                    prefs().getString(KEY_LOCAL_CLEANUP_MODEL_NAME, "") == selection
-                ) {
-                    if (canFallBackToCloud()) {
-                        onSelectSimpleCleanup(SimpleCleanupChoice.CLOUD)
-                    } else {
-                        // No usable cloud credential: turn cleanup off instead of switching to a cloud
-                        // config that would fail at call time for a local-only user (M14).
-                        prefs().edit().putBoolean("use_post_processing", false).apply()
-                        toast("Cleanup turned off — no cloud provider configured")
-                    }
+            }
+            val needsFallback = result.isSuccess && wasActive && !CloudFeatureToggle.cleanupEnabled(this) &&
+                prefs().getString(KEY_LOCAL_CLEANUP_MODEL_NAME, "") == selection
+            val turnedOff = needsFallback && !canFallBackToCloud()
+            if (needsFallback) {
+                if (turnedOff) {
+                    // Without a usable cloud credential, turn cleanup off (M14).
+                    prefs().edit().putBoolean("use_post_processing", false).apply()
+                } else {
+                    persistCloudCleanupSelection()
                 }
             }
             if (isFinishing || isDestroyed) return@remove
+            if (turnedOff) toast("Cleanup turned off — no cloud provider configured")
+            if (needsFallback && !turnedOff) pendingLocalCleanupSelection = false
             toast(if (result.isSuccess) "${model.name} deleted" else "Couldn't delete ${model.name}")
-            refreshAllCleanupRows(); refresh()
+            refresh()
         }
     }
 
@@ -653,19 +657,20 @@ class CleanupActivity : BaseSettingsActivity() {
             }
             SimpleCleanupChoice.CLOUD -> {
                 pendingLocalCleanupSelection = false
-                // Seed a default OpenAI entry only if the chain has no cloud-capable entry at
-                // all yet (fresh install / a user who never visited Cloud Providers) -- if
-                // Trevor already configured real providers there, switching Cleanup to "Cloud"
-                // must use exactly those, never silently add or replace anything of his.
-                val chain = ProviderChainStore.load(this)
-                if (chain.capableEntriesFor(needsTranscription = false).none { it.kind != ProviderKind.LOCAL }) {
-                    ProviderChainStore.save(this, ProviderChain(chain.entries + ProviderChainEntry(ProviderKind.OPENAI, PostProcessor.DEFAULT_MODEL)))
-                }
-                CloudFeatureToggle.setCleanupEnabled(this, true)
+                persistCloudCleanupSelection()
                 refresh()
             }
         }
         refreshWaterfallDependentUi()
+    }
+
+    private fun persistCloudCleanupSelection() {
+        // Seed the default only when the user's chain has no cloud-capable entry.
+        val chain = ProviderChainStore.load(this)
+        if (chain.capableEntriesFor(needsTranscription = false).none { it.kind != ProviderKind.LOCAL }) {
+            ProviderChainStore.save(this, ProviderChain(chain.entries + ProviderChainEntry(ProviderKind.OPENAI, PostProcessor.DEFAULT_MODEL)))
+        }
+        CloudFeatureToggle.setCleanupEnabled(this, true)
     }
 
     /**
