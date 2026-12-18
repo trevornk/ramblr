@@ -2,11 +2,17 @@ package com.trevornk.ramblr
 
 import android.content.Context
 import android.util.Log
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.*
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -67,6 +73,8 @@ val NVIDIA_OPEN_MODEL_LICENSE = ModelLicense(
     isFree = false,
 )
 
+data class PinnedFile(val path: String, val url: String, val sha256: String, val size: Long)
+
 data class Model(
     val name: String,
     val archive: String,
@@ -74,12 +82,12 @@ data class Model(
     val quality: String,
     val recommended: Boolean = false,
     /**
-     * Expected SHA-256 of the `<archive>.tar.bz2` asset, lowercase hex.
+     * Expected SHA-256 of the archive or direct single file, lowercase hex.
+     * Models with [files] carry their checksums in the companion list.
      * Verified against `checksum.txt` published alongside the sherpa-onnx
      * `asr-models` GitHub release (and independently re-hashed from the
-     * downloaded assets) on 2026-07-02. Null means "not sourced yet" — the
-     * download intentionally fails rather than silently skipping the check;
-     * see [ModelDownloader.download].
+     * downloaded assets) on 2026-07-02. For models without [files], the
+     * downloader requires this checksum before installing.
      */
     val sha256: String? = null,
     /**
@@ -146,6 +154,8 @@ data class Model(
      * -- see [requiresLicenseConsent].
      */
     val license: ModelLicense = CC_BY_4_0,
+    /** Complete runtime companion set, when provisioned directly into the archive layout. */
+    val files: List<PinnedFile>? = null,
 ) {
     /** True for any catalog entry installed as one file with no extraction step (#37's local-
      *  cleanup GGUFs and #108's VAD ONNX model) -- as opposed to the tar.bz2 ASR archives, which
@@ -193,7 +203,16 @@ val MODEL_CATALOG = listOf(
     // 7.4s clip, 4.03s/2.68s for a 37.2s clip (2/4 threads, RTF ~0.11/0.07) -- fully interactive.
     Model("Parakeet Unified 0.6B", "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming",
         501, "★★★★★ Best quality (English)",
-        sha256 = "99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150",
+        files = listOf(
+            PinnedFile("encoder.int8.onnx", "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming/resolve/8c3a10fb13408c7a7054f6898958bf1c64a8d6c7/encoder.int8.onnx",
+                "6716910b7a0833997fec7a410494c995d70124001a0e9b66d6370d6aced577e0", 654040552),
+            PinnedFile("decoder.int8.onnx", "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming/resolve/8c3a10fb13408c7a7054f6898958bf1c64a8d6c7/decoder.int8.onnx",
+                "a5e223392c90e75f8144cdb5eb95af7625db389e39edef2bd1a9c872b3298fe6", 7257753),
+            PinnedFile("joiner.int8.onnx", "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming/resolve/8c3a10fb13408c7a7054f6898958bf1c64a8d6c7/joiner.int8.onnx",
+                "869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a", 1735860),
+            PinnedFile("tokens.txt", "https://huggingface.co/csukuangfj2/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming/resolve/8c3a10fb13408c7a7054f6898958bf1c64a8d6c7/tokens.txt",
+                "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff", 8952),
+        ),
         license = NVIDIA_OPEN_MODEL_LICENSE),
     // Recommended default since #177 (flipped from Parakeet 110M, 2026-08-26): the best
     // freely-licensed model on the measured eval -- 2.38% WER vs. the 110M's 3.02% (LibriSpeech
@@ -212,10 +231,19 @@ val MODEL_CATALOG = listOf(
     // in-place re-upload: 2026-11-13 (1495e91b...). Verified by a local `shasum -a 256` of the
     // download via the app URL, GitHub's asset digest, and the archive layout (encoder/decoder/
     // joiner .int8.onnx + tokens.txt). Matches HF csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
-    // rev 47ae16ff. Verification stays fail-closed: a future re-upload fails until re-pinned.
+    // rev 47ae16ff. The runtime companions below were checked byte-for-byte against v1.0.60.
     Model("Parakeet 0.6B", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
         488, "★★★★ Recommended · Multilingual", recommended = true,
-        sha256 = "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
+        files = listOf(
+            PinnedFile("encoder.int8.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/encoder.int8.onnx",
+                "269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8", 653312901),
+            PinnedFile("decoder.int8.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/decoder.int8.onnx",
+                "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5", 11845274),
+            PinnedFile("joiner.int8.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/joiner.int8.onnx",
+                "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98", 6355277),
+            PinnedFile("tokens.txt", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/tokens.txt",
+                "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d", 93939),
+        ),
         license = CC_BY_4_0),
     // Smallest and fastest entry in the catalog (104MB; #198 on-device benchmark: 0.23s/0.19s
     // decode for a 7.4s clip). No longer `recommended` since #177: the measured eval put it at
@@ -239,7 +267,14 @@ val MODEL_CATALOG = listOf(
     // (`shasum -a 256`), same discipline as every other entry in this file.
     Model("Canary 180M Flash", "sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8",
         153, "★★★★ Multilingual, punctuated",
-        sha256 = "7a38ed8b13f014ad632b09ff8d22e0c6f1359dd046af9235d281dfae841b9ab9",
+        files = listOf(
+            PinnedFile("encoder.int8.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8/resolve/9077164e0d3dd1d5353743e89ceaa1d3a770838c/encoder.int8.onnx",
+                "7a75b4e2a5857a6dcc0819503bbe3fad66943db4a3ccf21d3f27c633667d303f", 132678643),
+            PinnedFile("decoder.int8.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8/resolve/9077164e0d3dd1d5353743e89ceaa1d3a770838c/decoder.int8.onnx",
+                "e41a2ab9c0c2fe81a1e8ade5a45fb02a74bc4db7d1f91b89a54a25e2cf79cba2", 74437848),
+            PinnedFile("tokens.txt", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8/resolve/9077164e0d3dd1d5353743e89ceaa1d3a770838c/tokens.txt",
+                "2dae6fc7815f9640645e0c765522b278ee0cef49b482d91f6913e334628d3e77", 53555),
+        ),
         license = CC_BY_4_0),
     // Moonshine Tiny REMOVED (#98, follow-up to Trevor's request to clean up mislabeled/confusing
     // catalog entries): verified against Useful Sensors' own published benchmarks and the Open ASR
@@ -280,7 +315,16 @@ val MODEL_CATALOG = listOf(
  */
 val STREAMING_MODEL = Model("Streaming Zipformer2 (EN)", "sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06",
     57, "★★★ Live preview", recommended = true,
-    sha256 = "c8676e5ff9ac2a85296e53ee0fd4d5fb1db6770e7a7647166eeafe349ade6834",
+    files = listOf(
+        PinnedFile("encoder.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/resolve/572aaf4e2e0c603c3fc2a574d096e755a178faa1/encoder.onnx",
+            "d4881c57449d581e0770fd53fa66c2fdc6cd167d92ece7c715e603defc96d9d4", 70092599),
+        PinnedFile("decoder.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/resolve/572aaf4e2e0c603c3fc2a574d096e755a178faa1/decoder.onnx",
+            "455ba38466fce8d5a57e7db68a323b684079ca4d9e1dd93a740d9b2429aae3b1", 617488),
+        PinnedFile("joiner.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/resolve/572aaf4e2e0c603c3fc2a574d096e755a178faa1/joiner.onnx",
+            "d406f616736350e2a7df3e39398b78eb2fc1a2ca6973a19d3853fa3227e25b52", 336817),
+        PinnedFile("tokens.txt", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/resolve/572aaf4e2e0c603c3fc2a574d096e755a178faa1/tokens.txt",
+            "396dbeb5f4858875690716084f54e90d339679d0ba3e6b5b584f3d7589254d2d", 6310),
+    ),
     isStreaming = true, streamingModelType = "zipformer2", license = CC_BY_SA_4_0)
 
 val STREAMING_MODEL_CATALOG = listOf(STREAMING_MODEL)
@@ -347,7 +391,7 @@ val LOCAL_CLEANUP_MODEL = Model(
     recommended = false,
     sha256 = "85e32858daafad55b7bcd6b97a1343ee0661188e8036f9862d14d6b563142f50",
     isLocalCleanup = true,
-    sourceUrl = "https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/main/LFM2.5-350M-Q4_0.gguf",
+    sourceUrl = "https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/657e078c94084481950a2d555a941481f715536b/LFM2.5-350M-Q4_0.gguf",
     fileName = "lfm2.5-350m-q4_0.gguf",
     // NOT free/libre -- see LFM_OPEN_LICENSE_1_0. This makes the entry require explicit
     // license consent before it can be downloaded (Model.requiresLicenseConsent).
@@ -436,7 +480,7 @@ val MUMBLE_CLEANUP_Q4_0_MODEL = Model(
     recommended = true,
     sha256 = "000efc700d74636bc3885afe1d8f32dbb3fe813b8198dea79d8fd73efcc2c711",
     isLocalCleanup = true,
-    sourceUrl = "https://huggingface.co/trevornk/mumble-cleanup-2stage-GGUF/resolve/main/mumble-cleanup-2stage-q4_0.gguf",
+    sourceUrl = "https://huggingface.co/trevornk/mumble-cleanup-2stage-GGUF/resolve/8df53d19ed2578c42b5909b9970a288c841d47ee/mumble-cleanup-2stage-q4_0.gguf",
     fileName = "mumble-cleanup-2stage-q4_0.gguf",
     localSystemPrompt = MUMBLE_CLEANUP_SYSTEM_PROMPT,
     // Apache-2.0 covers both the LoRA fine-tune and its Qwen2.5-0.5B-Instruct base.
@@ -527,6 +571,9 @@ object ModelDownloader {
         .fastFallback(true)
         .readTimeout(60, TimeUnit.SECONDS).build()
 
+    private val companionClient = client.newBuilder().followSslRedirects(false).build()
+    private const val COMPANION_WORK_DIR = ".model-downloads"
+
     /** Multiplier applied to a model's compressed archive size to estimate the
      *  free space needed to safely download and extract it. We don't track
      *  exact uncompressed sizes per model, so this is a heuristic: 1x covers
@@ -609,7 +656,15 @@ object ModelDownloader {
     private fun stagingDir(ctx: Context, model: Model) =
         File(ctx.cacheDir, "model-extract/${kindDir(model)}/${model.archive}")
 
-    /** Marker written only after extraction + atomic move both succeed. */
+    private fun companionWorkDir(filesDir: File, model: Model) =
+        File(filesDir, "$COMPANION_WORK_DIR/${kindDir(model)}/${model.archive}")
+
+    private fun previousInstall(staging: File) = staging.resolveSibling("previous")
+
+    fun hasCompanionStage(ctx: Context, model: Model): Boolean =
+        model.files != null && Files.exists(companionWorkDir(ctx.filesDir, model).toPath(), NOFOLLOW_LINKS)
+
+    /** Completion marker in the published directory. */
     fun completeMarker(dir: File): File = File(dir, ".complete")
 
     /** True only if [dir] is a fully-installed model: present *and* marked complete.
@@ -642,25 +697,33 @@ object ModelDownloader {
     /**
      * Download and extract model, blocking the calling thread until done (or
      * failed). Callbacks fire synchronously on the calling thread. Callers
-     * (currently [ModelDownloadWorker]) are responsible for running this off
-     * the main thread; this function itself no longer spawns one, so a
-     * single in-flight download can't race a second call writing the same
-     * [tmpFile] -- that single-flight guarantee is enforced by the caller
-     * (WorkManager unique work), not here.
+     * (currently [ModelDownloadWorker]) run this under the per-model lifetime lock,
+     * off the main thread.
      */
-    fun download(ctx: Context, model: Model, isCancelled: () -> Boolean = { false }, onState: (DownloadState) -> Unit) {
+    internal fun download(
+        ctx: Context,
+        model: Model,
+        isCancelled: () -> Boolean = { false },
+        publish: (() -> Unit) -> Unit = { it() },
+        pinnedClient: OkHttpClient = companionClient,
+        onState: (DownloadState) -> Unit,
+    ) {
         // A sideload-only local-cleanup model (isLocalCleanup && sourceUrl == null) has no host to
         // download from -- the BASE_URL fallback below would 404 and get retried three times before
         // failing (#H7). Fail fast and terminal instead. The Error carries no IOException cause, so
         // ModelDownloadWorker.shouldRetry classifies it terminal (no retries).
-        if (isSideloadOnly(model)) {
+        if (model.files == null && isSideloadOnly(model)) {
             onState(DownloadState.Error("${model.name} is sideload-only — no download URL"))
             return
         }
         val url = model.sourceUrl ?: "$BASE_URL/${model.archive}.tar.bz2"
         val tmpFile = File(ctx.cacheDir, model.fileName ?: "${model.archive}.tar.bz2")
-        val availableBytes = minOf(ctx.cacheDir.usableSpace, ctx.filesDir.usableSpace)
-        runDownload(model, url, tmpFile, stagingDir(ctx, model), modelDir(ctx, model), availableBytes, isCancelled, onState)
+        val availableBytes = if (model.files != null) ctx.filesDir.usableSpace
+        else minOf(ctx.cacheDir.usableSpace, ctx.filesDir.usableSpace)
+        val staging = if (model.files != null) File(companionWorkDir(ctx.filesDir, model), "members")
+        else stagingDir(ctx, model)
+        runDownload(model, url, tmpFile, staging, modelDir(ctx, model), availableBytes, isCancelled,
+            publish, pinnedClient, onState)
     }
 
     /** Context-free body of [download], split out so the whole download -> verify -> install state
@@ -673,6 +736,8 @@ object ModelDownloader {
         finalDir: File,
         availableBytes: Long,
         isCancelled: () -> Boolean,
+        publish: (() -> Unit) -> Unit = { it() },
+        pinnedClient: OkHttpClient = companionClient,
         onState: (DownloadState) -> Unit,
     ) {
 
@@ -682,6 +747,13 @@ object ModelDownloader {
         // resume it via HTTP Range instead of restarting from byte 0.
         var discardTmp = false
         try {
+            if (isCancelled()) throw DownloadCancelledException()
+            model.files?.let { files ->
+                installPinnedFiles(model, files, staging, finalDir, availableBytes, isCancelled, publish,
+                    pinnedClient, onState)
+                onState(DownloadState.Done)
+                return
+            }
             val resumedBytes = if (tmpFile.isFile) tmpFile.length() else 0L
             if (!hasEnoughSpace(availableBytes, model.sizeMb, model.isSingleFile, resumedBytes)) {
                 throw NotEnoughSpaceException(
@@ -693,10 +765,10 @@ object ModelDownloader {
             // verify step below does not hash hundreds of MB a second time.
             var verifiedByProbe = false
             val pinned = model.sha256
-            downloadFile(url, tmpFile, isCancelled, onState) { f ->
+            downloadFile(url, tmpFile, isCancelled, onState, isCompleteLocally = { f ->
                 (pinned != null && runCatching { verifyChecksum(f, pinned) }.isSuccess)
                     .also { if (it) verifiedByProbe = true }
-            }
+            })
             logI("download complete for ${model.archive} (${tmpFile.length()} bytes)")
             // From here the file on disk is complete. Whether it is kept for the next attempt
             // depends on how this attempt ends (see the finally block).
@@ -729,12 +801,15 @@ object ModelDownloader {
             // filesystem) keep the file: the next attempt then resumes at 100%, re-verifies and
             // retries only the install instead of re-downloading hundreds of MB (#368).
             discardTmp = false
+            if (isCancelled()) throw DownloadCancelledException()
             try {
                 if (model.isSingleFile) {
                     installSingleFile(tmpFile, finalDir, model.fileName ?: model.archive)
                 } else {
-                    extractAndInstall(tmpFile, staging, finalDir, model.archive)
+                    extractAndInstall(tmpFile, staging, finalDir, model.archive, isCancelled)
                 }
+            } catch (e: DownloadCancelledException) {
+                throw e
             } catch (e: Exception) {
                 throw ModelInstallException("Downloaded ${model.name} but could not install it: ${e.message}", e)
             }
@@ -752,9 +827,221 @@ object ModelDownloader {
         }
     }
 
-    fun delete(ctx: Context, model: Model) {
-        modelDir(ctx, model).deleteRecursively()
-        stagingDir(ctx, model).deleteRecursively()
+    private val safeComponent = Regex("[A-Za-z0-9][A-Za-z0-9._-]*")
+    private val sha256Pin = Regex("[0-9a-f]{64}")
+
+    private fun installPinnedFiles(
+        model: Model,
+        pins: List<PinnedFile>,
+        staging: File,
+        finalDir: File,
+        availableBytes: Long,
+        isCancelled: () -> Boolean,
+        publish: (() -> Unit) -> Unit,
+        pinnedClient: OkHttpClient,
+        onState: (DownloadState) -> Unit,
+    ) {
+        check(pins.isNotEmpty() && !model.isSingleFile && model.sha256 == null &&
+            model.sourceUrl == null && model.fileName == null) { "Invalid companion source for ${model.archive}" }
+        check(safeComponent.matches(model.archive) && !model.archive.endsWith('.')) { "Invalid archive name" }
+        val names = mutableSetOf<String>()
+        var total = 0L
+        for (pin in pins) {
+            val url = pin.url.toHttpUrlOrNull()
+            check(safeComponent.matches(pin.path) && !pin.path.endsWith('.') &&
+                names.add(pin.path.lowercase()) && sha256Pin.matches(pin.sha256) && pin.size > 0 &&
+                url != null && url.isHttps && url.pathSegments.last() == pin.path && url.username.isEmpty() &&
+                url.password.isEmpty() && url.query == null && url.fragment == null
+            ) { "Invalid companion pin for ${model.archive}" }
+            total = Math.addExact(total, pin.size)
+        }
+
+        if (isCancelled()) throw DownloadCancelledException()
+        if (isInstalledDir(finalDir)) {
+            cleanCompanionWorkDir(staging)
+            return
+        }
+        recoverPrevious(staging, finalDir)
+
+        // Workspace on the install filesystem, outside the model directories scanned at runtime.
+        val stage = staging.toPath()
+        Files.createDirectories(stage)
+        check(Files.isDirectory(stage, NOFOLLOW_LINKS)) { "Invalid model staging directory" }
+        val marker = completeMarker(staging).toPath()
+        val markerName = marker.fileName.toString()
+        val expectedNames = pins.map { it.path }.toSet()
+        val stagedNames = checkNotNull(staging.list()) { "Could not list model staging" }
+        check(stagedNames.all { it == markerName || it in expectedNames }) { "Unexpected entries in model staging" }
+        if (markerName in stagedNames) {
+            val attributes = Files.readAttributes(marker, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            check(attributes.isRegularFile && attributes.size() == 0L) { "Invalid staged completion marker" }
+            // An interrupted publish can leave this marker behind. Reverify the members below.
+            Files.delete(marker)
+        }
+        val members = pins.map { it to File(staging, it.path) }
+        var cachedBytes = 0L
+        for ((pin, member) in members) {
+            val path = member.toPath()
+            if (!Files.exists(path, NOFOLLOW_LINKS)) continue
+            check(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Invalid staged companion: ${pin.path}" }
+            // A bad or oversized file frees its existing space when discarded before refetch.
+            cachedBytes += minOf(member.length(), pin.size)
+        }
+        val remaining = total - cachedBytes
+        // Placement renames the verified set. Reserve only the remaining transfer plus filesystem slack.
+        val required = Math.addExact(remaining, maxOf(4096L, remaining / 5))
+        if (availableBytes < required) throw NotEnoughSpaceException(required, availableBytes)
+
+        var verifiedBytes = 0L
+        for ((pin, member) in members) {
+            if (isCancelled()) throw DownloadCancelledException()
+            fetchPinnedFile(pin, member, isCancelled, pinnedClient) { downloaded ->
+                onState(DownloadState.Downloading((verifiedBytes + downloaded).toFloat() / total))
+            }
+            verifiedBytes += pin.size
+        }
+        onState(DownloadState.Extracting)
+        if (isCancelled()) throw DownloadCancelledException()
+        try {
+            check(staging.list()?.toSet() == expectedNames && members.all { (pin, member) ->
+                Files.isRegularFile(member.toPath(), NOFOLLOW_LINKS) && member.length() == pin.size
+            }) { "Incomplete staged companion set" }
+            publishPinnedFiles(staging, finalDir, isCancelled, publish)
+        } catch (e: DownloadCancelledException) {
+            throw e
+        } catch (e: Exception) {
+            throw ModelInstallException("Downloaded ${model.name} but could not install it: ${e.message}", e)
+        }
+    }
+
+    private fun fetchPinnedFile(
+        pin: PinnedFile, member: File, isCancelled: () -> Boolean, pinnedClient: OkHttpClient,
+        progress: (Long) -> Unit,
+    ) {
+        if (member.isFile && member.length() == pin.size) {
+            try {
+                verifyChecksum(member, pin.sha256, isCancelled)
+                logI("verified cached companion ${pin.path} (${pin.size} bytes)")
+                progress(pin.size)
+                return
+            } catch (_: ChecksumMismatchException) {
+                Files.delete(member.toPath())
+            }
+        } else if (member.length() > pin.size) {
+            Files.delete(member.toPath())
+        }
+
+        var resumedBytes = 0L
+        fun fetchAndVerify() {
+            if (isCancelled()) throw DownloadCancelledException()
+            downloadFile(
+                pin.url, member, isCancelled, {}, pinnedSize = pin.size, httpClient = pinnedClient,
+                onPinnedBytes = { offset, bytes ->
+                    resumedBytes = offset
+                    progress(bytes)
+                },
+            )
+            verifyChecksum(member, pin.sha256, isCancelled)
+            logI("verified companion ${pin.path} (${pin.size} bytes, resumed at $resumedBytes)")
+        }
+
+        try {
+            try {
+                fetchAndVerify()
+            } catch (e: ChecksumMismatchException) {
+                if (!shouldCleanRetryAfterChecksumMismatch(resumedBytes)) throw e
+                Files.delete(member.toPath())
+                logI("retrying companion ${pin.path} from byte 0 after resumed verification failure")
+                fetchAndVerify()
+            }
+        } catch (e: ChecksumMismatchException) {
+            Files.deleteIfExists(member.toPath())
+            throw e
+        }
+    }
+
+    /**
+     * Only an incomplete install is ever moved aside. A crash between the two renames leaves the
+     * old directory at a fixed private path. Restore it before retrying, or discard it when the
+     * completed replacement is already visible.
+     */
+    private fun recoverPrevious(staging: File, finalDir: File) {
+        val workspace = staging.parentFile!!.toPath()
+        if (!Files.exists(workspace, NOFOLLOW_LINKS)) return
+        check(Files.isDirectory(workspace, NOFOLLOW_LINKS)) { "Invalid model workspace" }
+        val previous = previousInstall(staging).toPath()
+        if (!Files.exists(previous, NOFOLLOW_LINKS) || isInstalledDir(finalDir)) return
+        check(Files.isDirectory(previous, NOFOLLOW_LINKS)) { "Invalid previous install" }
+        val target = finalDir.toPath()
+        check(!Files.exists(target, NOFOLLOW_LINKS)) { "Install path is occupied during recovery" }
+        Files.createDirectories(target.parent)
+        Files.move(previous, target, ATOMIC_MOVE)
+    }
+
+    private fun publishPinnedFiles(
+        staging: File, finalDir: File, isCancelled: () -> Boolean, publish: (() -> Unit) -> Unit,
+    ) {
+        val target = finalDir.toPath()
+        val previous = previousInstall(staging).toPath()
+        val marker = completeMarker(staging).toPath()
+        if (isInstalledDir(finalDir)) {
+            cleanCompanionWorkDir(staging)
+            return
+        }
+        Files.createDirectories(target.parent)
+        var movedPrevious = false
+        try {
+            Files.createFile(marker)
+            if (isCancelled()) throw DownloadCancelledException()
+            if (Files.exists(target, NOFOLLOW_LINKS)) {
+                check(Files.isDirectory(target, NOFOLLOW_LINKS)) { "Install path is not a directory" }
+                Files.move(target, previous, ATOMIC_MOVE)
+                movedPrevious = true
+            }
+            publish {
+                if (isCancelled()) throw DownloadCancelledException()
+                Files.move(staging.toPath(), target, ATOMIC_MOVE)
+            }
+        } catch (e: Exception) {
+            runCatching { Files.deleteIfExists(marker) }.exceptionOrNull()?.let(e::addSuppressed)
+            if (movedPrevious) {
+                runCatching { recoverPrevious(staging, finalDir) }.exceptionOrNull()?.let(e::addSuppressed)
+            }
+            throw e
+        }
+        cleanCompanionWorkDir(staging)
+    }
+
+    // Files.walk does not follow symlinks, including a bad staging entry or workspace.
+    private fun deleteTree(path: Path) {
+        if (!Files.exists(path, NOFOLLOW_LINKS)) return
+        Files.walk(path).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+    }
+
+    private fun cleanCompanionWorkDir(staging: File) {
+        try {
+            val workspace = staging.parentFile!!.toPath()
+            if (!Files.isDirectory(workspace, NOFOLLOW_LINKS)) {
+                deleteTree(workspace)
+                return
+            }
+            deleteTree(previousInstall(staging).toPath())
+            deleteTree(staging.toPath())
+            workspace.toFile().delete() // Remove the workspace if empty.
+        } catch (e: Exception) {
+            logW("could not clean up the companion workspace", e)
+        }
+    }
+
+    /** Called after durable cancellation, under the model's lifetime lock. */
+    internal fun delete(ctx: Context, model: Model) {
+        val installed = modelDir(ctx, model)
+        deleteTree(companionWorkDir(ctx.filesDir, model).toPath())
+        deleteTree(stagingDir(ctx, model).toPath())
+        if (Files.isDirectory(installed.toPath(), NOFOLLOW_LINKS) && isInstalledDir(installed)) {
+            Files.deleteIfExists(completeMarker(installed).toPath())
+        }
+        deleteTree(installed.toPath())
     }
 
     /**
@@ -776,8 +1063,8 @@ object ModelDownloader {
      * model that was removed from the catalog after an app update (e.g. found incompatible on some
      * devices), which would otherwise sit on disk forever taking up space with no UI path to
      * discover or remove them. Pure [File]-based core (testable without a real [Context], same
-     * split as [modelDirPath] vs [modelDir]); swallows individual delete failures per-directory so
-     * one locked/busy directory can't block pruning the rest.
+     * split as [modelDirPath] vs [modelDir]). Also prunes companion workspaces for removed models
+     * and recovers interrupted swaps for idle models still in the catalogs.
      */
     fun pruneOrphanedModelDirs(filesDir: File) {
         val catalogsByKindDir = mapOf(
@@ -788,12 +1075,32 @@ object ModelDownloader {
         )
         for ((kindDirName, catalogArchives) in catalogsByKindDir) {
             val kindDir = File(filesDir, kindDirName)
-            val installedDirNames = kindDir.listFiles { f -> f.isDirectory }?.map { it.name } ?: continue
+            val installedDirNames = kindDir.listFiles { f -> f.isDirectory }?.map { it.name }.orEmpty()
             for (orphan in orphanedArchives(installedDirNames, catalogArchives)) {
                 try {
-                    File(kindDir, orphan).deleteRecursively()
+                    deleteTree(File(kindDir, orphan).toPath())
                 } catch (e: Exception) {
-                    Log.w("ModelDownloader", "Failed to prune orphaned model dir $kindDirName/$orphan", e)
+                    logW("Failed to prune orphaned model dir $kindDirName/$orphan", e)
+                }
+            }
+            val workspaces = File(filesDir, "$COMPANION_WORK_DIR/$kindDirName").listFiles().orEmpty()
+            for (workspace in workspaces) {
+                val archive = workspace.name
+                val access = ModelDownloadAccess.forArchive(archive)
+                access.tryExclusive {
+                    if (access.removing) return@tryExclusive
+                    try {
+                        if (archive !in catalogArchives) {
+                            deleteTree(workspace.toPath())
+                        } else {
+                            val staging = File(workspace, "members")
+                            val installed = File(kindDir, archive)
+                            if (isInstalledDir(installed)) cleanCompanionWorkDir(staging)
+                            else recoverPrevious(staging, installed)
+                        }
+                    } catch (e: Exception) {
+                        logW("Failed to recover model workspace $kindDirName/$archive", e)
+                    }
                 }
             }
         }
@@ -863,19 +1170,27 @@ object ModelDownloader {
     }
 
     /** SHA-256 of [file] as lowercase hex. */
-    fun sha256(file: File): String {
+    fun sha256(file: File): String = sha256(file) { false }
+
+    private fun sha256(file: File, isCancelled: () -> Boolean): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { src ->
             val buf = ByteArray(16384)
             var n: Int
-            while (src.read(buf).also { n = it } != -1) digest.update(buf, 0, n)
+            while (src.read(buf).also { n = it } != -1) {
+                if (isCancelled()) throw DownloadCancelledException()
+                digest.update(buf, 0, n)
+            }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     /** Throws [IOException] if [file]'s SHA-256 doesn't match [expectedSha256]. */
-    fun verifyChecksum(file: File, expectedSha256: String) {
-        val actual = sha256(file)
+    fun verifyChecksum(file: File, expectedSha256: String) =
+        verifyChecksum(file, expectedSha256) { false }
+
+    private fun verifyChecksum(file: File, expectedSha256: String, isCancelled: () -> Boolean) {
+        val actual = sha256(file, isCancelled)
         if (!actual.equals(expectedSha256, ignoreCase = true)) {
             throw ChecksumMismatchException(expectedSha256, actual)
         }
@@ -889,7 +1204,10 @@ object ModelDownloader {
      * is verified good. On any failure, [staging] is removed and [finalDir] is
      * left untouched (or absent) — never left in a partially-written state.
      */
-    fun extractAndInstall(archive: File, staging: File, finalDir: File, archiveName: String) {
+    fun extractAndInstall(
+        archive: File, staging: File, finalDir: File, archiveName: String,
+        isCancelled: () -> Boolean = { false },
+    ) {
         try {
             staging.deleteRecursively()
             staging.mkdirs()
@@ -900,6 +1218,7 @@ object ModelDownloader {
                 throw IOException("Archive did not produce expected directory: $archiveName")
             }
 
+            if (isCancelled()) throw DownloadCancelledException()
             finalDir.parentFile?.mkdirs()
             installOverPrevious(finalDir) {
                 // renameTo is atomic when staging/ and files/models/ share a filesystem
@@ -1016,6 +1335,8 @@ object ModelDownloader {
         return if (contentLength >= 0) offset + contentLength else -1L
     }
 
+    private val pinnedContentRange = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+|[*])")
+
     /**
      * [isCompleteLocally] is consulted only on a 416 for a Range we sent, when the response has no
      * usable unsatisfied-range Content-Range header. Real hosts (Hugging Face -> xet CDN) send NO
@@ -1025,15 +1346,21 @@ object ModelDownloader {
     private fun downloadFile(
         url: String, dest: File, isCancelled: () -> Boolean, onState: (DownloadState) -> Unit,
         isCompleteLocally: (File) -> Boolean = { false },
+        pinnedSize: Long? = null,
+        httpClient: OkHttpClient = client,
+        onPinnedBytes: (offset: Long, downloaded: Long) -> Unit = { _, _ -> },
     ) {
+        if (isCancelled()) throw DownloadCancelledException()
         val existingLength = if (dest.isFile) dest.length() else 0L
         val requestBuilder = Request.Builder().url(url)
+        if (pinnedSize != null) requestBuilder.header("Accept-Encoding", "identity")
         rangeHeaderFor(existingLength)?.let { requestBuilder.header("Range", it) }
 
         // use{} guarantees the response is closed on every exit, including the HTTP-error and
         // empty-body throws below -- those paths leaked the connection before (#88), which
         // combined with the (since-fixed) 416 wedge to leak one connection per retry tap.
-        client.newCall(requestBuilder.build()).execute().use { response ->
+        httpClient.newCall(requestBuilder.build()).execute().use { response ->
+            if (isCancelled()) throw DownloadCancelledException()
             if (shouldRestartAfterRangeNotSatisfiable(existingLength, response.code)) {
                 // The partial may simply be the whole file: a previous attempt downloaded every
                 // byte and was then interrupted (worker stopped / process killed while hashing or
@@ -1041,7 +1368,7 @@ object ModelDownloader {
                 // forever if the interruption recurs at the same point (#368). A server MAY say so
                 // via `Content-Range: bytes */<total>`, but the real hosts omit it, so otherwise
                 // ask the caller whether the bytes on disk already match the pinned checksum.
-                if (isCompleteFromRangeNotSatisfiable(existingLength, response.header("Content-Range"))) {
+                if (pinnedSize == null && isCompleteFromRangeNotSatisfiable(existingLength, response.header("Content-Range"))) {
                     logI("416 reports $existingLength bytes already complete; keeping file for verification")
                     onState(DownloadState.Downloading(1f))
                     return
@@ -1054,28 +1381,56 @@ object ModelDownloader {
                 // Without this, download()'s keep-partial-for-resume logic retains the stale file
                 // forever and every future attempt fails with "HTTP 416" (#68).
                 response.close()
-                dest.delete()
-                downloadFile(url, dest, isCancelled, onState, isCompleteLocally) // recurses at most once: no partial -> no Range header
+                if (pinnedSize == null) dest.delete() else Files.delete(dest.toPath())
+                downloadFile(url, dest, isCancelled, onState, isCompleteLocally, pinnedSize, httpClient, onPinnedBytes)
+                // Recurses at most once: no partial -> no Range header.
                 return
             }
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body
 
             val plan = planResume(existingLength, response.code)
-            val total = computeTotalBytes(plan.offset, body.contentLength(), response.header("Content-Range"))
+            if (pinnedSize != null && response.code == 206) {
+                val range = response.header("Content-Range")?.let(pinnedContentRange::matchEntire)
+                val start = range?.groupValues?.get(1)?.toLongOrNull()
+                val end = range?.groupValues?.get(2)?.toLongOrNull()
+                val size = range?.groupValues?.get(3)
+                if (start != plan.offset || end == null || end !in plan.offset until pinnedSize ||
+                    (size != "*" && size?.toLongOrNull() != pinnedSize)
+                ) {
+                    if (!plan.append) throw IOException("Unexpected companion Content-Range")
+                    response.close()
+                    Files.delete(dest.toPath())
+                    downloadFile(url, dest, isCancelled, onState, isCompleteLocally, pinnedSize, httpClient, onPinnedBytes)
+                    return
+                }
+            }
+            val total = pinnedSize ?: computeTotalBytes(plan.offset, body.contentLength(), response.header("Content-Range"))
             var downloaded = plan.offset
+            if (pinnedSize != null) onPinnedBytes(plan.offset, downloaded)
 
             body.byteStream().use { src ->
                 FileOutputStream(dest, plan.append).use { dst ->
                     val buf = ByteArray(16384)
-                    var n: Int
-                    while (src.read(buf).also { n = it } != -1) {
+                    while (true) {
+                        if (pinnedSize != null && downloaded < pinnedSize && isCancelled()) {
+                            throw DownloadCancelledException()
+                        }
+                        // Read at most one byte past the pin to detect an oversized body.
+                        val readLimit = if (pinnedSize == null) buf.size
+                        else minOf(buf.size.toLong(), pinnedSize - downloaded + 1).toInt()
+                        val n = src.read(buf, 0, readLimit)
+                        if (n == -1) break
                         // Abort promptly on cancellation (L10): the partial file is left on disk so a
                         // later re-download resumes it via Range instead of restarting from byte 0.
                         if (isCancelled()) throw DownloadCancelledException()
+                        if (pinnedSize != null && n > pinnedSize - downloaded) {
+                            throw ChecksumMismatchException("$pinnedSize bytes", "more than $pinnedSize bytes")
+                        }
                         dst.write(buf, 0, n)
                         downloaded += n
-                        if (total > 0)
+                        if (pinnedSize != null) onPinnedBytes(plan.offset, downloaded)
+                        else if (total > 0)
                             onState(DownloadState.Downloading(downloaded.toFloat() / total))
                     }
                 }

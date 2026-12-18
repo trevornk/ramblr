@@ -3,6 +3,8 @@ package com.trevornk.ramblr
 import android.app.Notification
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.os.Handler
+import android.os.Looper
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.Data
@@ -16,6 +18,7 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Runs [ModelDownloader.download] as WorkManager work instead of a bare
@@ -32,12 +35,23 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, 
             ?: return Result.failure(errorData("Missing archive name"))
         val model = (MODEL_CATALOG + STREAMING_MODEL_CATALOG + LOCAL_CLEANUP_MODEL_CATALOG + VAD_MODEL_CATALOG).firstOrNull { it.archive == archive }
             ?: return Result.failure(errorData("Unknown model: $archive"))
+        val access = ModelDownloadAccess.forArchive(archive)
+        val generation = inputData.getString(KEY_GENERATION)
+        val cancelled = { isStopped || access.isCancelled(generation) }
+        return access.exclusive {
+            if (cancelled()) Result.failure() else download(model, access, cancelled)
+        }
+    }
 
+    private fun download(model: Model, access: ModelDownloadAccess, cancelled: () -> Boolean): Result {
+        val archive = model.archive
         DownloadNotifications.ensureChannel(applicationContext)
         var lastNotifiedPercent = -100
         var lastProgressPercent = -100
         var failure: DownloadState.Error? = null
-        ModelDownloader.download(applicationContext, model, isCancelled = { isStopped }) { state ->
+        ModelDownloader.download(applicationContext, model, isCancelled = cancelled, publish = { rename ->
+            access.publish(cancelled, rename)
+        }) { state ->
             when (state) {
                 is DownloadState.Downloading -> {
                     val percent = (state.progress * 100).toInt().coerceIn(0, 100)
@@ -68,7 +82,7 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, 
 
         // A user-cancelled download surfaces as a terminal DownloadCancelledException; WorkManager
         // has already marked the work CANCELLED, so return quietly without a failure notification.
-        if (isStopped) return Result.failure()
+        if (cancelled()) return Result.failure()
 
         val failed = failure ?: run {
             DownloadNotifications.postSuccess(applicationContext, archive, model.name)
@@ -150,6 +164,7 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, 
 
     companion object {
         const val KEY_ARCHIVE = "archive"
+        private const val KEY_GENERATION = "model_download_generation"
         const val KEY_PHASE = "phase"
         const val KEY_PROGRESS = "progress"
         const val KEY_ERROR = "error"
@@ -179,10 +194,7 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, 
             )
         }
 
-        /** Unique WorkManager work name for a model's archive. Enqueuing under this
-         *  name with [ExistingWorkPolicy.KEEP] gives single-flight semantics for
-         *  free: a second enqueue while a download/extract for the same archive is
-         *  already pending or running is silently dropped by WorkManager. */
+        /** WorkManager coalesces requests with KEEP. [ModelDownloadAccess] serializes disk writes. */
         fun workName(archive: String): String = "model-download:$archive"
 
         /** True if [state] represents a download already in flight for a model row.
@@ -239,27 +251,48 @@ class ModelDownloadWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, 
          * Returns false (and enqueues nothing) when consent is required but absent, so a caller
          * can show the license prompt and re-enqueue. Callers that legitimately can't prompt
          * simply don't download, which is the safe direction to fail.
+         * Requests during explicit removal are coalesced away until removal finishes.
          */
         fun enqueue(ctx: Context, model: Model): Boolean {
             if (!ModelLicenseConsent.canDownload(ctx, model)) return false
-            val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
-                .setInputData(Data.Builder().putString(KEY_ARCHIVE, model.archive).build())
-                // Don't start (or restart) a 30s-20min download with no network: enqueued
-                // offline, the worker previously ran immediately, failed in OkHttp, and posted
-                // a terminal failure notification (#86).
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                .build()
-            WorkManager.getInstance(ctx)
-                .enqueueUniqueWork(workName(model.archive), ExistingWorkPolicy.KEEP, request)
+            ModelDownloadAccess.forArchive(model.archive).enqueue { generation ->
+                val request = OneTimeWorkRequestBuilder<ModelDownloadWorker>()
+                    .setInputData(Data.Builder().putString(KEY_ARCHIVE, model.archive)
+                        .putString(KEY_GENERATION, generation).build())
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                    .build()
+                WorkManager.getInstance(ctx)
+                    .enqueueUniqueWork(workName(model.archive), ExistingWorkPolicy.KEEP, request)
+            }
             return true
         }
 
-        /** Cancels an in-flight (or queued) download for [model]. WorkManager sets the worker's
-         *  isStopped, which [ModelDownloader.download]'s per-chunk check honors to abort promptly;
-         *  the partial file is kept so a later re-download resumes it (L10). */
+        /** Cancels in-flight and queued attempts while keeping staged bytes for the next request. */
         fun cancel(ctx: Context, model: Model) {
-            WorkManager.getInstance(ctx).cancelUniqueWork(workName(model.archive))
+            ModelDownloadAccess.forArchive(model.archive).cancel {
+                WorkManager.getInstance(ctx).cancelUniqueWork(workName(model.archive))
+            }
+        }
+
+        internal fun isRemoving(model: Model): Boolean = ModelDownloadAccess.forArchive(model.archive).removing
+
+        /** Fence existing work immediately, then wait for durable cancellation and disk access
+         *  off the main thread. Deliver settings updates on the main thread. */
+        fun remove(ctx: Context, model: Model, onComplete: (kotlin.Result<Unit>) -> Unit) {
+            val access = ModelDownloadAccess.forArchive(model.archive)
+            if (!access.beginRemoval()) return
+            val app = ctx.applicationContext
+            thread {
+                val result = runCatching {
+                    WorkManager.getInstance(app).cancelUniqueWork(workName(model.archive)).result.get()
+                    access.exclusive { ModelDownloader.delete(app, model) }
+                }
+                Handler(Looper.getMainLooper()).post {
+                    access.endRemoval()
+                    onComplete(result)
+                }
+            }
         }
     }
 }

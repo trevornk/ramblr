@@ -1,0 +1,12 @@
+{
+  "name": "Ramblr model source monitor",
+  "schedule": "17 3 * * *",
+  "timezone": "America/Chicago",
+  "grace_minutes": 15,
+  "script": "ramblr-model-monitor/monitor.py",
+  "interpreter": "/usr/bin/python3",
+  "no_agent": true,
+  "deliver": "matrix:!ramblrModelMonitorFixture:example.org",
+  "failure_deliver": "matrix:!ramblrModelMonitorFixture:example.org",
+  "wrap_response": false
+}

@@ -160,6 +160,7 @@ class LivePreviewActivity : BaseSettingsActivity() {
     }
 
     private fun onStreamingModelAction(model: Model) {
+        if (ModelDownloadWorker.isRemoving(model)) return
         if (ModelDownloader.isInstalled(this, model)) {
             selectStreamingModel(model.archive)
             return
@@ -179,17 +180,25 @@ class LivePreviewActivity : BaseSettingsActivity() {
         val activeNote = if (isActive) " This turns off streaming live preview until you pick another downloaded model." else ""
         android.app.AlertDialog.Builder(this)
             .setTitle("Delete ${model.name}?")
-            .setMessage("This frees ${model.sizeMb} MB of storage.$activeNote You can download it again later.")
+            .setMessage(if (ModelDownloader.isInstalled(this, model)) {
+                "This frees ${model.sizeMb} MB of storage.$activeNote You can download it again later."
+            } else {
+                "This removes the downloaded files for ${model.name}. You can start a new download later."
+            })
             .setPositiveButton("Delete") { _, _ -> deleteStreamingModel(model) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun deleteStreamingModel(model: Model) {
-        ModelDownloader.delete(this, model)
-        WhisperAccessibilityService.instance?.reloadStreamingModel()
-        toast("${model.name} deleted")
-        refreshAllStreamingRows(); refresh()
+        ModelDownloadWorker.remove(this, model) { result ->
+            if (result.isSuccess) {
+                WhisperAccessibilityService.instance?.reloadStreamingModel()
+            }
+            if (isFinishing || isDestroyed) return@remove
+            toast(if (result.isSuccess) "${model.name} deleted" else "Couldn't delete ${model.name}")
+            refreshAllStreamingRows(); refresh()
+        }
     }
 
     private fun observeStreamingDownload(model: Model) {
@@ -228,7 +237,9 @@ class LivePreviewActivity : BaseSettingsActivity() {
             WorkInfo.State.SUCCEEDED -> {
                 views.progress.visibility = View.GONE
                 views.dlBtn.isEnabled = true
-                if (streamingModelDownloadGate.shouldActOnSuccess(info.id.toString())) {
+                if (streamingModelDownloadGate.shouldActOnSuccess(info.id.toString()) &&
+                    !ModelDownloadWorker.isRemoving(model) && ModelDownloader.isInstalled(this, model)
+                ) {
                     selectStreamingModel(model.archive)
                     toast("${model.name} ready — enable streaming live preview above")
                 }
@@ -237,6 +248,7 @@ class LivePreviewActivity : BaseSettingsActivity() {
             WorkInfo.State.FAILED -> {
                 views.progress.visibility = View.GONE
                 views.dlBtn.isEnabled = true
+                refreshStreamingModelRow(model)
                 val err = info.outputData.getString(ModelDownloadWorker.KEY_ERROR) ?: "Unknown error"
                 views.subtitle.text = "Error: $err"
             }
@@ -256,7 +268,8 @@ class LivePreviewActivity : BaseSettingsActivity() {
         views.radio.isChecked = active
         views.radio.visibility = if (installed) View.VISIBLE else View.GONE
         views.dlBtn.visibility = if (installed) View.GONE else View.VISIBLE
-        views.deleteBtn.visibility = if (installed) View.VISIBLE else View.GONE
+        views.deleteBtn.visibility =
+            if (installed || ModelDownloader.hasCompanionStage(this, model)) View.VISIBLE else View.GONE
 
         if (views.progress.visibility == View.GONE) {
             views.subtitle.text = "${model.quality} · ${model.sizeMb} MB"

@@ -438,6 +438,7 @@ class CleanupActivity : BaseSettingsActivity() {
     }
 
     private fun onCleanupModelAction(model: Model) {
+        if (ModelDownloadWorker.isRemoving(model)) return
         if (ModelDownloader.isInstalled(this, model)) {
             selectCleanupModel(model.archive)
             return
@@ -477,25 +478,32 @@ class CleanupActivity : BaseSettingsActivity() {
     }
 
     private fun deleteCleanupModel(model: Model) {
+        val selection = prefs().getString(KEY_LOCAL_CLEANUP_MODEL_NAME, "")
         val wasActive = !CloudFeatureToggle.cleanupEnabled(this) &&
             selectedCleanupModel().archive == model.archive
-        ModelDownloader.delete(this, model)
-        // Deleting a non-free model revokes its license acceptance: re-downloading it later is a
-        // fresh decision and should show the terms again, not silently reuse consent given for a
-        // copy the user deliberately removed.
-        ModelLicenseConsent.clearAccepted(this, model)
-        if (wasActive) {
-            if (canFallBackToCloud()) {
-                onSelectSimpleCleanup(SimpleCleanupChoice.CLOUD)
-            } else {
-                // No usable cloud credential: turn cleanup off instead of switching to a cloud
-                // config that would fail at call time for a local-only user (M14).
-                prefs().edit().putBoolean("use_post_processing", false).apply()
-                toast("Cleanup turned off — no cloud provider configured")
+        ModelDownloadWorker.remove(this, model) { result ->
+            if (result.isSuccess) {
+                // Deleting a non-free model revokes its license acceptance: re-downloading it later is a
+                // fresh decision and should show the terms again, not silently reuse consent given for a
+                // copy the user deliberately removed.
+                ModelLicenseConsent.clearAccepted(this, model)
+                if (wasActive && !CloudFeatureToggle.cleanupEnabled(this) &&
+                    prefs().getString(KEY_LOCAL_CLEANUP_MODEL_NAME, "") == selection
+                ) {
+                    if (canFallBackToCloud()) {
+                        onSelectSimpleCleanup(SimpleCleanupChoice.CLOUD)
+                    } else {
+                        // No usable cloud credential: turn cleanup off instead of switching to a cloud
+                        // config that would fail at call time for a local-only user (M14).
+                        prefs().edit().putBoolean("use_post_processing", false).apply()
+                        toast("Cleanup turned off — no cloud provider configured")
+                    }
+                }
             }
+            if (isFinishing || isDestroyed) return@remove
+            toast(if (result.isSuccess) "${model.name} deleted" else "Couldn't delete ${model.name}")
+            refreshAllCleanupRows(); refresh()
         }
-        toast("${model.name} deleted")
-        refreshAllCleanupRows(); refresh()
     }
 
     private fun canFallBackToCloud(): Boolean =
@@ -543,7 +551,9 @@ class CleanupActivity : BaseSettingsActivity() {
             WorkInfo.State.SUCCEEDED -> {
                 views.progress.visibility = View.GONE
                 views.dlBtn.isEnabled = true
-                if (cleanupModelDownloadGate.shouldActOnSuccess(info.id.toString())) {
+                if (cleanupModelDownloadGate.shouldActOnSuccess(info.id.toString()) &&
+                    !ModelDownloadWorker.isRemoving(model) && ModelDownloader.isInstalled(this, model)
+                ) {
                     selectCleanupModel(model.archive)
                     // #345: the user already chose Local before this model existed
                     // (onSelectSimpleCleanup parked that as pending and told them the switch

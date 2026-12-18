@@ -567,6 +567,7 @@ class TranscriptionActivity : BaseSettingsActivity() {
     }
 
     private fun onModelAction(model: Model) {
+        if (ModelDownloadWorker.isRemoving(model)) return
         if (ModelDownloader.isInstalled(this, model)) {
             selectModel(model.archive)
             return
@@ -616,7 +617,9 @@ class TranscriptionActivity : BaseSettingsActivity() {
             WorkInfo.State.SUCCEEDED -> {
                 views.progress.visibility = View.GONE
                 views.dlBtn.isEnabled = true
-                if (modelDownloadGate.shouldActOnSuccess(info.id.toString())) {
+                if (modelDownloadGate.shouldActOnSuccess(info.id.toString()) &&
+                    !ModelDownloadWorker.isRemoving(model) && ModelDownloader.isInstalled(this, model)
+                ) {
                     selectModel(model.archive)
                     toast("${model.name} ready!")
                 }
@@ -625,6 +628,7 @@ class TranscriptionActivity : BaseSettingsActivity() {
             WorkInfo.State.FAILED -> {
                 views.progress.visibility = View.GONE
                 views.dlBtn.isEnabled = true
+                refreshCard(model)
                 val err = info.outputData.getString(ModelDownloadWorker.KEY_ERROR) ?: "Unknown error"
                 views.subtitle.text = "Error: $err"
             }
@@ -649,24 +653,32 @@ class TranscriptionActivity : BaseSettingsActivity() {
         val activeNote = if (isActive) " This is your currently selected model." else ""
         android.app.AlertDialog.Builder(this)
             .setTitle("Delete ${model.name}?")
-            .setMessage("This frees ${model.sizeMb} MB of storage.$activeNote You can download it again later.")
+            .setMessage(if (ModelDownloader.isInstalled(this, model)) {
+                "This frees ${model.sizeMb} MB of storage.$activeNote You can download it again later."
+            } else {
+                "This removes the downloaded files for ${model.name}. You can start a new download later."
+            })
             .setPositiveButton("Delete") { _, _ -> deleteModel(model) }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun deleteModel(model: Model) {
-        ModelDownloader.delete(this, model)
-        val remaining = MODEL_CATALOG
-            .filter { it.archive != model.archive && ModelDownloader.isInstalled(this, it) }
-            .map { it.archive }
-        val newSelection = ModelDownloader.resolveSelectionAfterDelete(
-            prefs().getString("model_name", "") ?: "", model.archive, remaining
-        )
-        prefs().edit().putString("model_name", newSelection).apply()
-        WhisperAccessibilityService.instance?.reloadModel()
-        toast("${model.name} deleted")
-        refreshAllCards(); refresh()
+        ModelDownloadWorker.remove(this, model) { result ->
+            if (result.isSuccess) {
+                val remaining = MODEL_CATALOG
+                    .filter { it.archive != model.archive && ModelDownloader.isInstalled(this, it) }
+                    .map { it.archive }
+                val newSelection = ModelDownloader.resolveSelectionAfterDelete(
+                    prefs().getString("model_name", "") ?: "", model.archive, remaining
+                )
+                prefs().edit().putString("model_name", newSelection).apply()
+                WhisperAccessibilityService.instance?.reloadModel()
+            }
+            if (isFinishing || isDestroyed) return@remove
+            toast(if (result.isSuccess) "${model.name} deleted" else "Couldn't delete ${model.name}")
+            refreshAllCards(); refresh()
+        }
     }
 
     private fun refreshCard(model: Model) {
@@ -677,7 +689,8 @@ class TranscriptionActivity : BaseSettingsActivity() {
         views.radio.isChecked = active
         views.radio.visibility = if (installed) View.VISIBLE else View.GONE
         views.dlBtn.visibility = if (installed) View.GONE else View.VISIBLE
-        views.deleteBtn.visibility = if (installed) View.VISIBLE else View.GONE
+        views.deleteBtn.visibility =
+            if (installed || ModelDownloader.hasCompanionStage(this, model)) View.VISIBLE else View.GONE
 
         if (views.progress.visibility == View.GONE) {
             views.subtitle.text = "${model.quality} · ${model.sizeMb} MB"

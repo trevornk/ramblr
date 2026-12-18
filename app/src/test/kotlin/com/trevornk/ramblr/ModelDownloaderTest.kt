@@ -88,21 +88,45 @@ class ModelDownloaderTest {
         assertTrue(MODEL_CATALOG.any { it.archive == "sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8" })
     }
 
-    @Test fun `Parakeet 0dot6B v3 pins the Dec 2026 re-upload checksum, not a superseded one (#421)`() {
-        // Upstream replaces this asr-models asset in place, so a stale pin rejects every fresh
-        // download with "Checksum mismatch". Guard against reverting to a dead pin.
-        val v3 = MODEL_CATALOG.first { it.archive == "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" }
-        assertEquals("a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1", v3.sha256)
-        val superseded = listOf(
-            "5793d0fd", // original pin (Aug 2026) -- prefix only; full value no longer needed
-            "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9", // Nov 13 re-pin
+    @Test fun `pinned companion inventory preserves runtime filenames and archive layout`() {
+        val v3 = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+        val unified = "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"
+        val canary = "sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8"
+        val kroko = "sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06"
+        val int8 = setOf("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+        val expected = mapOf(
+            v3 to int8, unified to int8, canary to (int8 - "joiner.int8.onnx"),
+            kroko to setOf("encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"),
         )
-        for (old in superseded) {
-            assertTrue("v3 must not pin superseded checksum $old", !v3.sha256!!.startsWith(old))
+        val migrated = (MODEL_CATALOG + STREAMING_MODEL_CATALOG).filter { it.files != null }
+        assertEquals(expected, migrated.associate { it.archive to it.files!!.map(PinnedFile::path).toSet() })
+        withTempDir { root ->
+            for (model in migrated) {
+                assertNull(model.sha256)
+                assertNull(model.sourceUrl)
+                val dir = ModelDownloader.modelDirPath(root, model).apply { mkdirs() }
+                val kind = if (model.archive == kroko) "streaming_models" else "models"
+                assertEquals(File(root, "$kind/${model.archive}"), dir)
+                model.files!!.forEach { File(dir, it.path).createNewFile() }
+                assertFalse(ModelDownloader.isInstalledDir(dir))
+                ModelDownloader.completeMarker(dir).createNewFile()
+                assertTrue(ModelDownloader.isInstalledDir(dir))
+                assertEquals(File(dir, "tokens.txt").absolutePath, LocalTranscriber.findTokens(dir.absolutePath))
+                if (model.isStreaming) {
+                    assertEquals("zipformer2", model.streamingModelType)
+                    for (part in listOf("encoder", "decoder", "joiner")) {
+                        assertEquals(File(dir, "$part.onnx").absolutePath, LocalTranscriber.findFile(dir.absolutePath, part))
+                    }
+                } else {
+                    val config = LocalTranscriber.detectModelConfig(dir)!!.modelConfig
+                    val encoder = if (model.archive == canary) config.canary.encoder else config.transducer.encoder
+                    assertEquals(File(dir, "encoder.int8.onnx").absolutePath, encoder)
+                }
+            }
         }
     }
 
-    @Test fun `ASR and streaming catalog sizeMb is decimal MB matching each model's real byte size`() {
+    @Test fun `ASR and streaming catalog sizeMb preserves the legacy archive size in decimal MB`() {
         // Same contract, and the same failure mode, as the local-cleanup test below: sizeMb is
         // consumed by requiredSpaceBytes as DECIMAL MB. These three entries were authored from
         // MiB figures (100/147/465 instead of 104/153/487), so every ASR install reserved ~4.9%
@@ -168,11 +192,10 @@ class ModelDownloaderTest {
     }
 
     @Test fun `catalog entries have a sourced sha256`() {
-        // Every shipped model must carry a real checksum -- see Model.sha256 kdoc.
-        // A null here isn't a bug, but it does mean download() refuses to install
-        // that model until a real hash is sourced, so guard against forgetting one.
-        assertTrue(MODEL_CATALOG.all { it.sha256 != null })
-        assertTrue(MODEL_CATALOG.all { it.sha256!!.matches(Regex("[0-9a-f]{64}")) })
+        // Parakeet 110M still uses the legacy archive installer and its shipped checksum.
+        val residual = MODEL_CATALOG.filter { it.files == null }.single()
+        assertEquals("sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8", residual.archive)
+        assertEquals("17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b", residual.sha256)
     }
 
     @Test fun `no offline catalog entry is marked streaming`() {
@@ -190,8 +213,7 @@ class ModelDownloaderTest {
         // larger tiers cost real CPU during recording -- see STREAMING_MODEL's kdoc.
         assertEquals(1, STREAMING_MODEL_CATALOG.size)
         assertTrue(STREAMING_MODEL_CATALOG.all { it.isStreaming })
-        assertTrue(STREAMING_MODEL_CATALOG.all { it.sha256 != null })
-        assertTrue(STREAMING_MODEL_CATALOG.all { it.sha256!!.matches(Regex("[0-9a-f]{64}")) })
+        assertTrue(STREAMING_MODEL_CATALOG.single().files!!.all { it.sha256.matches(Regex("[0-9a-f]{64}")) })
         assertTrue(STREAMING_MODEL_CATALOG.contains(STREAMING_MODEL))
         assertEquals(1, STREAMING_MODEL_CATALOG.count { it.recommended })
     }
@@ -257,18 +279,23 @@ class ModelDownloaderTest {
         // Trevor controls. It downloads like every other entry now -- see the kdoc on
         // MUMBLE_CLEANUP_Q4_0_MODEL for the upload's verification trail.
         val url = MUMBLE_CLEANUP_Q4_0_MODEL.sourceUrl
-        assertNotNull("re-hosted: must have a real download URL, not sideload-only", url)
-        assertTrue(url!!.startsWith("https://huggingface.co/"))
-        assertTrue(url.endsWith(".gguf"))
+        assertEquals(
+            "https://huggingface.co/trevornk/mumble-cleanup-2stage-GGUF/resolve/" +
+                "8df53d19ed2578c42b5909b9970a288c841d47ee/mumble-cleanup-2stage-q4_0.gguf",
+            url,
+        )
         // The URL must serve the exact file this entry is checksummed against; a mismatch between
         // fileName and the URL's basename would download the right bytes to the wrong path.
-        assertTrue(url.endsWith("/${MUMBLE_CLEANUP_Q4_0_MODEL.fileName}"))
+        assertTrue(url!!.endsWith("/${MUMBLE_CLEANUP_Q4_0_MODEL.fileName}"))
         // Recommended since the #134 flip (2026-08-26) -- the catalog invariants test above pins
         // the single-default property; this pins that it's THIS entry that carries it.
         assertTrue(MUMBLE_CLEANUP_Q4_0_MODEL.recommended)
         assertNotEquals(LOCAL_CLEANUP_MODEL.archive, MUMBLE_CLEANUP_Q4_0_MODEL.archive)
         assertNotEquals(LOCAL_CLEANUP_MODEL.fileName, MUMBLE_CLEANUP_Q4_0_MODEL.fileName)
-        assertTrue(MUMBLE_CLEANUP_Q4_0_MODEL.sha256!!.matches(Regex("[0-9a-f]{64}")))
+        assertEquals(
+            "000efc700d74636bc3885afe1d8f32dbb3fe813b8198dea79d8fd73efcc2c711",
+            MUMBLE_CLEANUP_Q4_0_MODEL.sha256,
+        )
     }
 
     // -- sideload-only classification (#H7) --
@@ -294,8 +321,7 @@ class ModelDownloaderTest {
     }
 
     @Test fun `an ASR model (not local-cleanup) is never sideload-only even though its sourceUrl is null`() {
-        // Offline/streaming models legitimately have sourceUrl == null -- they resolve to the
-        // sherpa-onnx release BASE_URL. isSideloadOnly must apply only to local-cleanup entries.
+        // ASR models use companion URLs or the default sherpa-onnx release URL.
         val asr = MODEL_CATALOG.first { it.sourceUrl == null }
         assertFalse(ModelDownloader.isSideloadOnly(asr))
     }
@@ -350,9 +376,16 @@ class ModelDownloaderTest {
         }
     }
 
-    @Test fun `local cleanup model is sourced from a real Hugging Face URL, not the sherpa-onnx release host`() {
-        assertTrue(LOCAL_CLEANUP_MODEL.sourceUrl!!.startsWith("https://huggingface.co/"))
-        assertTrue(LOCAL_CLEANUP_MODEL.sourceUrl!!.endsWith(".gguf"))
+    @Test fun `LFM cleanup model pins the Hugging Face revision and shipped checksum`() {
+        assertEquals(
+            "https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/" +
+                "657e078c94084481950a2d555a941481f715536b/LFM2.5-350M-Q4_0.gguf",
+            LOCAL_CLEANUP_MODEL.sourceUrl,
+        )
+        assertEquals(
+            "85e32858daafad55b7bcd6b97a1343ee0661188e8036f9862d14d6b563142f50",
+            LOCAL_CLEANUP_MODEL.sha256,
+        )
         assertEquals(LOCAL_CLEANUP_MODEL.fileName, "lfm2.5-350m-q4_0.gguf")
     }
 

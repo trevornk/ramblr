@@ -81,6 +81,31 @@ class ModelDownloadFlowTest {
         return r
     }
 
+    @Test fun `upgrading a complete archive install does not request a model body`() {
+        val model = MODEL_CATALOG.first { it.recommended }
+        val dir = ModelDownloader.modelDirPath(root, model).apply { mkdirs() }
+        val legacy = mapOf(
+            "README.md" to "installed with v1.0.60",
+            "encoder.int8.onnx" to "encoder",
+            "decoder.int8.onnx" to "decoder",
+            "joiner.int8.onnx" to "joiner",
+            "tokens.txt" to "tokens",
+            ".complete" to "",
+        )
+        legacy.forEach { (name, body) -> File(dir, name).writeText(body) }
+        val modifiedTimes = dir.listFiles()!!.associate { it.name to it.lastModified() }
+        val states = mutableListOf<DownloadState>()
+        ModelDownloader.runDownload(
+            model, server.url("/legacy.tar.bz2").toString(), File(root, "legacy.tar.bz2"),
+            File(root, "staging"), dir, Long.MAX_VALUE / 4, { false }, onState = states::add,
+        )
+        assertEquals(listOf(DownloadState.Done), states)
+        assertEquals(0, server.requestCount)
+        assertTrue(ModelDownloader.isInstalledDir(dir))
+        assertEquals(legacy, dir.listFiles()!!.associate { it.name to it.readText() })
+        assertEquals(modifiedTimes, dir.listFiles()!!.associate { it.name to it.lastModified() })
+    }
+
     @Test fun `fresh download verifies installs and marks complete`() {
         val r = run(model())
         assertTrue(r.states.toString(), r.done)
