@@ -38,12 +38,8 @@ val onnxRuntimeAar: Configuration = configurations.create("onnxRuntimeAar") {
     isCanBeResolved = true
 }
 
-// Release signing (F-Droid reproducible-build requirement, MR !42401): keystore.properties is
-// gitignored and machine-local, holding paths/passwords for the real release key. A public
-// clone or CI run without it still builds fine -- the release variant just falls back to the
-// debug signing config, producing an unsigned-for-distribution-but-buildable APK. The actual
-// key material lives only in 1Password ("Ramblr Android Release Signing Key", vault AI Server)
-// and the release-signed APK that F-Droid verifies against is published to GitHub Releases.
+// Local release signing is enabled only when keystore.properties supplies a storeFile.
+// Both release flavors build unsigned when the file is absent.
 val keystoreProperties = Properties().apply {
     val file = rootProject.file("keystore.properties")
     if (!localBench440 && file.exists()) file.inputStream().use { load(it) }
@@ -117,8 +113,8 @@ android {
         applicationId = "com.trevornk.ramblr"
         minSdk = 30
         targetSdk = 36
-        versionCode = 63
-        versionName = "1.0.60"
+        versionCode = 64
+        versionName = "1.0.61"
 
         buildConfigField("String", "OMNIROUTE_BASE_URL", "\"$omniRouteBaseUrl\"")
 

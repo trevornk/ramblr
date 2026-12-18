@@ -2,12 +2,8 @@ name: Reproducible release build
 
 # Builds the UNSIGNED release APK on Linux so it can be independently byte-diffed against
 # F-Droid's own Linux buildserver rebuild (fdroid/fdroiddata!42401, reviewer linsui). The
-# release signing key never touches this workflow or any GitHub secret -- see
-# app/build.gradle.kts's keystore.properties fallback: with no keystore.properties present,
-# the release variant simply falls back to debug signing, so `assembleRelease` here produces
-# a buildable-but-unsigned-for-distribution artifact. Signing happens locally afterward,
-# offline, straight from the 1Password-held key, then the signed APK is what actually gets
-# uploaded to a GitHub Release matching the `Binaries:` URL template in fdroiddata.
+# release signing key stays local. Without keystore.properties, assembleRelease produces
+# unsigned APKs for both flavors. Signing the reference APK happens separately.
 #
 # Tag-triggered rather than push-triggered like release.yml/ci.yml: this only needs to run
 # once per real version bump (matching the `Binaries:` field's specific versionName/versionCode

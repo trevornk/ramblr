@@ -1,0 +1,5 @@
+- Use spoken punctuation and formatting, and edit selected text by voice.
+- Choose dictation presets and follow a guided setup example.
+- Retry saved dictation from History, and import or export vocabulary.
+- Remember corrections from dictation and manage them in settings.
+- Resume interrupted model downloads and remove partial downloads for supported models.
