@@ -114,7 +114,7 @@ android {
         minSdk = 30
         targetSdk = 36
         versionCode = 64
-        versionName = "1.0.61"
+        versionName = "1.1.0"
 
         buildConfigField("String", "OMNIROUTE_BASE_URL", "\"$omniRouteBaseUrl\"")
 
