@@ -134,10 +134,13 @@ internal class BackgroundResultSink(
         excluded: Boolean,
         retentionAllowed: Boolean = true,
         numbersConverted: Boolean = false,
+        onClipboardAttempt: () -> Unit = {},
+        onClipboardCopy: (Boolean) -> Unit = {},
     ): BackgroundDelivery {
         val delivery = backgroundDeliveryFor(targetCurrent = false, excluded = excluded, retentionAllowed = retentionAllowed)
         if (delivery == BackgroundDelivery.CLIPBOARD_AND_NOTIFY) {
-            runCatching { copyToClipboard(text) }
+            onClipboardAttempt()
+            onClipboardCopy(runCatching { copyToClipboard(text) }.isSuccess)
         }
         deliveredNoticeFor(delivery, historySaved, cleanupFailed, numbersConverted)?.let { runCatching { postNotice(it) } }
         return delivery

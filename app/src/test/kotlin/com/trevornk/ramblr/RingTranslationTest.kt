@@ -123,11 +123,24 @@ class RingTranslationTest {
 
     // --- ring dictation through the real runtime -------------------------------------------
 
-    /** Real [DictationRuntime] whose translation hooks and delivery go through the ring host. */
+    /** Uses the ring host's translation hooks and captures the runtime's delivery payload. */
     private class Capturing(private val host: RuntimeListener) : RuntimeListener by host {
         val delivered = mutableListOf<Pair<String, String?>>()
         override fun deliverText(text: String, rawText: String?, paidFallbackGroup: CleanupStepGroup?, cleanupError: String?, feedbackDurationMs: Long) {
             delivered += text to cleanupError
+        }
+
+        override fun deliverMeasuredText(
+            text: String,
+            rawText: String?,
+            paidFallbackGroup: CleanupStepGroup?,
+            cleanupError: String?,
+            feedbackDurationMs: Long,
+            timing: PipelineMeasurement?,
+            editorText: ((String) -> String)?,
+        ) {
+            deliverText(text, rawText, paidFallbackGroup, cleanupError, feedbackDurationMs)
+            timing?.settle(DeliveryOutcome.UNKNOWN)
         }
     }
 

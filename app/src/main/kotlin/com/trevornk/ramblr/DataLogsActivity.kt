@@ -5,6 +5,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.View
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -17,10 +18,6 @@ import kotlin.concurrent.thread
  * backup/restore (#103), share benchmark log, share quality log -- everything on the previous
  * single long AdvancedActivity list that reads or exports on-device data files, as opposed to
  * behavior toggles ([BehaviorActivity]) or overlay looks ([OverlayAppearanceActivity]).
- *
- * The history toggle/viewer/share rows are moved verbatim from AdvancedActivity (same prefs key,
- * same DictationHistoryStore/BenchmarkLogger/QualityLogger calls, same FileProvider pattern) --
- * only the backup/restore rows below are new (#103).
  */
 class DataLogsActivity : BaseSettingsActivity() {
 
@@ -29,6 +26,17 @@ class DataLogsActivity : BaseSettingsActivity() {
     private lateinit var qualityLogEnabledSwitch: com.google.android.material.materialswitch.MaterialSwitch
     private lateinit var debugVisibilitySwitch: com.google.android.material.materialswitch.MaterialSwitch
     private lateinit var backupRowSub: TextView
+    private var historyDialog: android.app.AlertDialog? = null
+    private var historyConfirmation: android.app.AlertDialog? = null
+    private var historyDetails: HistoryReprocessDialog? = null
+    private val historyStore by lazy { DictationHistoryStore.forContext(this) }
+    private val historyEnvironment by lazy { historyReprocessEnvironment(this, historyStore, ::historyEnabled) }
+    private val historyRetentionListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if ((key == KEY_HISTORY_ENABLED || key == null) && !historyEnabled()) {
+            closeHistory()
+            refresh()
+        }
+    }
 
     /** The screens this activity's rows are split across since the settings regroup (see
      *  [EXTRA_SECTION]); no section shows all three, under the old "Data & Logs" title. */
@@ -75,13 +83,16 @@ class DataLogsActivity : BaseSettingsActivity() {
             historyEnabledSwitch
         ) { onHistoryToggle(!historyEnabledSwitch.isChecked) })
 
-        // Stays tappable with saving off: turning it off can keep what was saved, and that
-        // must remain viewable (and deletable) without turning saving back on.
+        // Keep history leaves retained transcripts available through this explicit tap.
         val historyGroup = nestedGroup()
-        val historyViewerRow = settingsRow("Dictation history", "Find an old dictation and tap it to copy", indent = 0) { showHistory() }
+        val historyViewerRow = settingsRow("Dictation history", "", indent = 0) { showHistory() }
         historyViewerRowSub = historyViewerRow.findViewWithTag("subtitle")
         historyGroup.content.addView(historyViewerRow)
         history.addView(historyGroup.outer)
+        history.addView(settingsRow(
+            getString(R.string.correction_manager),
+            "Manage confirmed phrase replacements saved on this phone",
+        ) { showCorrectionManager() })
 
         // --- Backup / restore (#103) ---
         if (shown == null) backup.addView(sectionHeader("Backup & restore"))
@@ -167,6 +178,17 @@ class DataLogsActivity : BaseSettingsActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        prefs().registerOnSharedPreferenceChangeListener(historyRetentionListener)
+    }
+
+    override fun onStop() {
+        prefs().unregisterOnSharedPreferenceChangeListener(historyRetentionListener)
+        closeHistory()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         refresh()
@@ -177,8 +199,8 @@ class DataLogsActivity : BaseSettingsActivity() {
         historyEnabledSwitch.isChecked = historyOn
         qualityLogEnabledSwitch.isChecked = QualityLogger.isEnabled(this)
         debugVisibilitySwitch.isChecked = DebugVisibilityToggle.isEnabled(this)
-        historyViewerRowSub.text = if (historyOn) "Find an old dictation and tap it to copy"
-            else "Saving is off. Shows what was kept from before, if anything"
+        historyViewerRowSub.text = if (historyOn) "Compare saved transcripts and reprocess raw text"
+            else "Saving is off. View or delete any transcripts you kept"
     }
 
     // --- Backup / restore (#103) ---
@@ -318,7 +340,7 @@ class DataLogsActivity : BaseSettingsActivity() {
             .setMessage("New dictations won't be saved. Clear the transcripts already saved on this device?")
             .setPositiveButton("Clear history") { _, _ ->
                 prefs().edit().putBoolean(KEY_HISTORY_ENABLED, false).apply()
-                DictationHistoryStore.forContext(this).clear()
+                historyStore.clear()
                 refresh()
             }
             .setNegativeButton("Keep history") { _, _ ->
@@ -329,12 +351,25 @@ class DataLogsActivity : BaseSettingsActivity() {
             .show()
     }
 
-    private fun showHistory() {
-        val store = DictationHistoryStore.forContext(this)
-        val entries = store.all()
+    private fun historyEnabled() = prefs().getBoolean(KEY_HISTORY_ENABLED, true)
 
-        lateinit var dialog: android.app.AlertDialog
-        val onChanged = { dialog.dismiss(); showHistory() }
+    private fun closeHistory() {
+        historyDetails?.dismiss()
+        historyConfirmation?.dismiss()
+        historyDialog?.dismiss()
+        historyDetails = null
+        historyConfirmation = null
+        historyDialog = null
+    }
+
+    private fun showHistory() {
+        if (historyEnvironment.savedAccessDenial() != null) return
+        val entries = historyStore.all()
+
+        val onChanged = {
+            closeHistory()
+            showHistory()
+        }
 
         val list = vertical(0)
         if (entries.isEmpty()) {
@@ -344,25 +379,28 @@ class DataLogsActivity : BaseSettingsActivity() {
                 setTextColor(attrColor(android.R.attr.textColorSecondary))
             })
         } else {
-            entries.forEach { list.addView(historyRow(store, it, onChanged)) }
+            entries.forEach { list.addView(historyRow(it, onChanged)) }
         }
 
         val builder = android.app.AlertDialog.Builder(this)
             .setTitle("Dictation history")
             .setView(ScrollView(this).apply { addView(list) })
+            .setPositiveButton(R.string.correction_manager) { _, _ -> showCorrectionManager() }
             .setNegativeButton("Close", null)
         if (entries.isNotEmpty()) {
-            builder.setNeutralButton("Clear all") { _, _ -> confirmClearAllHistory(store, onChanged) }
+            builder.setNeutralButton("Clear all") { _, _ -> confirmClearAllHistory(onChanged) }
         }
-        dialog = builder.show()
+        historyDialog = builder.show()
     }
 
-    private fun confirmClearAllHistory(store: DictationHistoryStore, onCleared: () -> Unit) {
-        android.app.AlertDialog.Builder(this)
+    private fun confirmClearAllHistory(onCleared: () -> Unit) {
+        if (historyEnvironment.savedAccessDenial() != null) return
+        historyConfirmation = android.app.AlertDialog.Builder(this)
             .setTitle("Clear all history?")
             .setMessage("Removes every saved transcript from this device. This can't be undone.")
             .setPositiveButton("Clear") { _, _ ->
-                store.clear()
+                if (historyEnvironment.savedAccessDenial() != null) return@setPositiveButton
+                historyStore.clear()
                 toast("History cleared")
                 onCleared()
             }
@@ -373,21 +411,53 @@ class DataLogsActivity : BaseSettingsActivity() {
             .show()
     }
 
-    private fun historyRow(store: DictationHistoryStore, entry: DictationHistoryEntry, onDeleted: () -> Unit): View {
+    private fun historyRow(entry: DictationHistoryEntry, onDeleted: () -> Unit): View {
         val text = entry.cleanedText ?: entry.rawText
         val badge = paidFallbackBadgeOrNull(entry)
         val row = settingsRow(historyTimestampFormat.format(java.util.Date(entry.timestamp)), text, badge) {
-            ClipboardUtil.copy(this, text)
-            toast("Copied to clipboard")
+            showHistoryDetails(entry, onDeleted)
         }
         row.setOnLongClickListener {
-            confirmDeleteHistoryEntry(store, entry, onDeleted)
+            if (historyEnvironment.savedAccessDenial() == null) {
+                historyConfirmation = confirmDeleteHistoryEntry(entry, onDeleted)
+            }
             true
         }
         val subtitle = row.findViewWithTag<TextView>("subtitle")
         subtitle.maxLines = 2
         subtitle.ellipsize = android.text.TextUtils.TruncateAt.END
         return row
+    }
+
+    private fun showCorrectionManager() {
+        VocabularyCorrectionDialog.showManager(this, CorrectionMemoryStore.forContext(this))
+    }
+
+    private fun showCorrectionSelectionPicker(text: String): android.app.AlertDialog {
+        val selectable = TextView(this).apply {
+            tag = "history_correction_source"
+            this.text = text
+            setTextIsSelectable(true)
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        val picker = android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.correction_add)
+            .setView(ScrollView(this).apply { addView(selectable) })
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.correction_add, null)
+            .show()
+        picker.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val start = minOf(selectable.selectionStart, selectable.selectionEnd)
+            val end = maxOf(selectable.selectionStart, selectable.selectionEnd)
+            val selected = if (start >= 0 && end > start && end <= text.length) text.substring(start, end) else null
+            picker.dismiss()
+            VocabularyCorrectionDialog.showEditor(
+                activity = this,
+                store = CorrectionMemoryStore.forContext(this),
+                selectedHeard = selected,
+            )
+        }
+        return picker
     }
 
     private fun paidFallbackBadgeOrNull(entry: DictationHistoryEntry): TextView? {
@@ -405,17 +475,44 @@ class DataLogsActivity : BaseSettingsActivity() {
         }
     }
 
-    private fun confirmDeleteHistoryEntry(store: DictationHistoryStore, entry: DictationHistoryEntry, onDeleted: () -> Unit) {
+    private fun showHistoryDetails(entry: DictationHistoryEntry, onDeleted: () -> Unit) {
+        if (historyDetails != null) return
+        lateinit var details: HistoryReprocessDialog
+        details = HistoryReprocessDialog(
+            activity = this,
+            source = entry,
+            environment = historyEnvironment,
+            title = historyTimestampFormat.format(java.util.Date(entry.timestamp)),
+            savedRoute = entry.paidFallbackGroup?.let { "Saved cleanup used paid fallback · ${groupLabel(it)}" },
+            showDeleteConfirmation = { beforeDelete ->
+                confirmDeleteHistoryEntry(entry, onDeleted, beforeDelete)
+            },
+            showCorrection = { showCorrectionSelectionPicker(entry.cleanedText ?: entry.rawText) },
+            onClosed = { if (historyDetails === details) historyDetails = null },
+            copy = { text ->
+                ClipboardUtil.copy(this, text)
+                toast("Copied to clipboard")
+            },
+        )
+        if (details.show()) historyDetails = details
+    }
+
+    private fun confirmDeleteHistoryEntry(
+        entry: DictationHistoryEntry,
+        onDeleted: () -> Unit,
+        beforeDelete: () -> Unit = {},
+    ): android.app.AlertDialog =
         android.app.AlertDialog.Builder(this)
             .setTitle("Delete this transcript?")
             .setPositiveButton("Delete") { _, _ ->
-                store.delete(entry.timestamp)
+                if (historyEnvironment.sourceDenial(entry) != null) return@setPositiveButton
+                beforeDelete()
+                historyStore.delete(entry.timestamp)
                 toast("Deleted")
                 onDeleted()
             }
             .setNegativeButton("Cancel", null)
             .show()
-    }
 
     private val historyTimestampFormat by lazy {
         java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault())
@@ -429,24 +526,30 @@ class DataLogsActivity : BaseSettingsActivity() {
         CleanupStepGroup.LOCAL_LLM -> "Local (on-device)"
     }
 
-    /** Shares files/benchmark_log.jsonl (#100) via a standard chooser Intent, using a
-     *  [androidx.core.content.FileProvider] content:// URI (see the "benchmark_log" provider
-     *  section of AndroidManifest.xml + res/xml/benchmark_log_file_paths.xml) so no storage
-     *  permission is needed and the target app never gets a raw file:// path into app-private
-     *  storage. */
+    /** Builds a content-free snapshot for the share chooser, including historical benchmark rows. */
     private fun shareBenchmarkLog() {
         val file = BenchmarkLogger.logFile(this)
         if (!file.exists() || file.length() == 0L) {
             toast("No benchmark log yet — dictate a few times first")
             return
         }
-        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/jsonl"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        thread {
+            val exported = runCatching { BenchmarkLogger.exportFile(this) }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (exported == null || exported.length() == 0L) {
+                    toast("No benchmark records could be exported")
+                    return@runOnUiThread
+                }
+                val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", exported)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/jsonl"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "Share benchmark log"))
+            }
         }
-        startActivity(Intent.createChooser(intent, "Share benchmark log"))
     }
 
     /** Shares files/quality_log.jsonl (#102) via the same FileProvider pattern as
@@ -485,7 +588,11 @@ class DataLogsActivity : BaseSettingsActivity() {
                 .getBoolean(KEY_HISTORY_ENABLED, true)
             // Don't touch the history file at all when the feature is off.
             val count = if (enabled) DictationHistoryStore.forContext(context).all().size else 0
-            return historyMainRowSubtitleText(enabled, count)
+            return when {
+                count == 0 -> historyMainRowSubtitleText(enabled, count)
+                count == 1 -> "1 saved dictation"
+                else -> "$count saved dictations"
+            }
         }
 
         /** Category subtitle for the former Data & Logs row (#104). */

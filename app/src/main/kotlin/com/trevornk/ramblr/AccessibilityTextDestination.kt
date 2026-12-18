@@ -23,8 +23,10 @@ import android.view.accessibility.AccessibilityNodeInfo
  */
 class AccessibilityTextDestination(
     val node: AccessibilityNodeInfo,
-    // Declared before [beforePaste] so a trailing lambda still binds to it.
     private val insertAtCaret: ((String) -> Boolean)? = null,
+    private val ownedWriteKey: ((String) -> String?)? = null,
+    private val ownedReplay: Boolean = false,
+    // Keep [beforePaste] last for trailing lambdas.
     private val beforePaste: (String) -> Unit = {},
 ) : TextDestination {
 
@@ -76,8 +78,11 @@ class AccessibilityTextDestination(
         // Last line of defence: a password node reports its text as "" so a write would also
         // wipe what the user typed. Never write to one.
         if (node.isPasswordField()) return false
+        val key = ownedWriteKey?.invoke(text)
+        if (ownedReplay && key == null) return false
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            if (key != null) putString(OwnedDelivery.ATTEMPT_KEY, key)
         }
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         Log.i(TAG, "ACTION_SET_TEXT => $ok")
@@ -122,7 +127,7 @@ class AccessibilityTextDestination(
     }
 
     override fun pasteFromClipboard(payload: String): Boolean {
-        if (node.isPasswordField()) return false
+        if (ownedReplay || node.isPasswordField()) return false
         beforePaste(payload)
         findCustomPasteAction(node)?.let { action ->
             val ok = node.performAction(action.id)

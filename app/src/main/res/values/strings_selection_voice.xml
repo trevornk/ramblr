@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="selection_voice_selection_actions">Selection actions</string>
+    <string name="selection_voice_action">Edit by voice</string>
+    <string name="selection_voice_instructions">Say “Shorten this” after you start the mic. Ramblr can shorten a few English opening phrases, such as “Please note that”. You’ll review the proposed text before copying it.</string>
+    <string name="selection_voice_example_command">Try “Shorten this, but keep both dates”.</string>
+    <string name="selection_voice_start">Start mic</string>
+    <string name="selection_voice_stop">Done speaking</string>
+    <string name="selection_voice_preparing">Preparing the mic…</string>
+    <string name="selection_voice_listening">Listening for an edit</string>
+    <string name="selection_voice_decoding">Recognizing the instruction on this device…</string>
+    <string name="selection_voice_preview">Review voice edit</string>
+    <string name="selection_voice_preview_body">Original\n%1$s\n\nProposed\n%2$s\n\nApply copies the proposal. Return to your editor and choose where to paste it.</string>
+    <string name="selection_voice_apply">Apply (copy)</string>
+    <string name="selection_voice_clip_label">Ramblr voice edit</string>
+    <string name="selection_voice_copied">Copied. Return to your editor to paste the edit.</string>
+    <string name="selection_voice_copy_failed">Couldn’t copy the edit. Reopen Ramblr from your selection to try again.</string>
+    <string name="selection_voice_permission">Allow microphone access in Android Settings → Apps → Ramblr → Permissions, then reopen Ramblr from your selection.</string>
+    <string name="selection_voice_model_missing">Install and select an on-device speech model in Ramblr, then reopen this selection.</string>
+    <string name="selection_voice_model_failed">Couldn’t use the on-device speech model. Check the installed model in Ramblr and try again.</string>
+    <string name="selection_voice_mic_busy">Ramblr is using the mic or finishing a recording. Wait for it to finish, then reopen this selection.</string>
+    <string name="selection_voice_capture_failed">Couldn’t record. Check Android’s microphone access and close any other app using the mic, then try again.</string>
+    <string name="selection_voice_timeout">The voice edit timed out. Reopen Ramblr from your selection to try again.</string>
+    <string name="selection_voice_no_speech">No instruction was recognized. Try again and say “Shorten this” after the listening message appears.</string>
+    <string name="selection_voice_unsupported">Try “Shorten this” or “Shorten this, but keep both dates”. This voice edit supports shortening a few English opening phrases.</string>
+    <string name="selection_voice_no_change">Ramblr couldn’t shorten this selection. Try selecting a sentence that starts with “Please note that” or “I am writing to let you know that”.</string>
+</resources>

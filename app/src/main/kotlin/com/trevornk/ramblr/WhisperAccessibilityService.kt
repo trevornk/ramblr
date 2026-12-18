@@ -1,6 +1,7 @@
 package com.trevornk.ramblr
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -33,6 +34,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -42,6 +44,7 @@ import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import android.view.KeyEvent
 import android.os.Build
+import androidx.annotation.RequiresApi
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
@@ -79,53 +82,6 @@ fun clipboardClearActionFor(method: InjectMethod, clipboardWritten: Boolean, del
  *  specific message. Only meaningful when something actually ended up on the clipboard, so
  *  [injectionFeedbackFor] swaps it out for DIRECT injections (#118). */
 const val DEFAULT_INJECT_FEEDBACK = "Copied to clipboard"
-
-/**
- * #115: wall-clock markers for one dictation's user-perceived latency, from the stop tap through
- * to the actual injection result -- see [DictationRuntime.pipelineTiming]'s kdoc for
- * the field's lifecycle. [stopTapAtMs] is the anchor every other field's elapsed-ms is measured
- * against when the [PipelineStage] benchmark line is finally built.
- */
-data class PipelineTiming(
-    val stopTapAtMs: Long,
-    val correlationId: String,
-    val drainAtMs: Long? = null,
-)
-
-/**
- * Holder for the current dictation's [PipelineTiming] with explicit lifecycle verbs (H2, #192).
- *
- * The previous bare `@Volatile var` field was only ever cleared by [consume] (in
- * `finishInjection`) or overwritten by the next dictation's [start] -- so a dictation that ended
- * on a NON-happy path (no speech detected, long-press cancel, watchdog timeout, transcription
- * error) left its timing populated, and the next unrelated `injectText()` call (e.g. the feedback
- * bubble's raw-text retry) consumed it and wrote a benchmark line whose
- * `injectionAttemptMs`/`totalMs` were measured from the *previous, abandoned* dictation's stop
- * tap. [abandon] is the missing verb: every non-happy-path exit drops the timeline so it can
- * never be misattributed later.
- *
- * Same memory semantics as the field it replaces (a single volatile reference, no CAS): exactly
- * one dictation is ever in flight at a time -- `guard`/`activeToken` enforce that invariant --
- * and the one benign cross-thread copy race (reader-thread [markDrained] vs a simultaneous
- * main-thread write, audit L6) is unchanged.
- */
-class PipelineTimingSlot {
-    @Volatile private var timing: PipelineTiming? = null
-
-    /** Anchors a fresh dictation timeline, overwriting anything left behind. */
-    fun start(timing: PipelineTiming) { this.timing = timing }
-
-    /** Stamps the reader-drain instant onto the active timeline; no-op when none is active. */
-    fun markDrained(nowMs: Long) { timing = timing?.copy(drainAtMs = nowMs) }
-
-    /** Returns the active timeline and clears it -- consume-exactly-once, or null when the
-     *  dictation this injection belongs to never had / already used / abandoned its timing. */
-    fun consume(): PipelineTiming? = timing.also { timing = null }
-
-    /** Drops the timeline on a non-happy-path exit (no-speech, cancel, watchdog, transcription
-     *  error) so a later, unrelated injection can never consume stale timing (H2, #192). */
-    fun abandon() { timing = null }
-}
 
 /**
  * #118: the default "Copied to clipboard" feedback is only true when the text really did land on
@@ -388,6 +344,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
      */
     internal val runtimeListener = object : RuntimeListener {
         override fun onRecordingStartRequested() {
+            dictationOwnedEditor = OwnedDelivery.bind()
             clearFailureUi()
             // A still-pending preview (#40) from the previous dictation shouldn't linger silently
             // while a new one starts -- resolve it the same safe way a timeout would.
@@ -451,6 +408,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         override fun onIdleUi() {
             dismissRecordingMenuSoon() // #415: discard / cancel / error left RECORDING
             clearDictationTarget()
+            dictationOwnedEditor = null
             setBusy(false)
             setAppearance(COLOR_IDLE)
             // Posted, not run inline: deliverText() has already posted this dictation's feedback
@@ -504,36 +462,49 @@ open class WhisperAccessibilityService : AccessibilityService() {
             maybeInjectPartial(text, requireRecording = true, alreadyCased = true)
         }
 
+        override fun deliveryRoute() = DeliveryRoute.OVERLAY
+
         override fun deliverText(
             text: String,
             rawText: String?,
             paidFallbackGroup: CleanupStepGroup?,
             cleanupError: String?,
             feedbackDurationMs: Long,
+        ) = deliverMeasuredText(text, rawText, paidFallbackGroup, cleanupError, feedbackDurationMs, null)
+
+        override fun deliverMeasuredText(
+            text: String,
+            rawText: String?,
+            paidFallbackGroup: CleanupStepGroup?,
+            cleanupError: String?,
+            feedbackDurationMs: Long,
+            timing: PipelineMeasurement?,
+            editorText: ((String) -> String)?,
         ) {
+            val binding = dictationOwnedEditor
             // A password field is never a destination, and nothing about the dictation is kept.
             if (resultTargetsPasswordField(dictationTarget)) {
-                discardPasswordFieldResult()
+                discardPasswordFieldResult(timing = timing)
                 return
             }
             // #284: the field this dictation was started in is gone (another app or field is in
             // front, or the device locked). Never type into whatever is focused now.
             if (!deliveryTargetIsCurrent()) {
-                deliverToBackground(text, rawText, paidFallbackGroup, cleanupError)
+                deliverToBackground(text, rawText, paidFallbackGroup, cleanupError, timing = timing)
                 return
             }
             // Preview-before-inject (#40) is for a cleanup that succeeded. A failed cleanup can also
             // carry rawText (its fallback converted numbers), but it goes straight in with its
             // failure notice and the undo tap.
             if (rawText != null && cleanupError == null && PreviewBeforeInjectToggle.isEnabled(this@WhisperAccessibilityService)) {
-                beginPreview(rawText = rawText, candidateText = text, paidFallbackGroup = paidFallbackGroup)
+                beginPreview(rawText, text, paidFallbackGroup, timing, binding)
             } else {
                 injectText(
                     text,
                     rawText = rawText,
                     feedbackDurationMs = feedbackDurationMs,
                     paidFallbackGroup = paidFallbackGroup,
-                    cleanupError = cleanupError,
+                    cleanupError = cleanupError, timing = timing, binding = binding,
                 )
             }
         }
@@ -575,7 +546,24 @@ open class WhisperAccessibilityService : AccessibilityService() {
         val node: AccessibilityNodeInfo?,
         /** The field this dictation was captured in is a password field (see [PasswordFieldGuard]). */
         val isPassword: Boolean = node?.isPasswordField() == true,
+        val inputEpoch: Long? = null,
+        val nativeEditor: Boolean = false,
+        val nativeRetry: Boolean = false,
     )
+
+    private var inputEpoch = 0L
+
+    @RequiresApi(33)
+    override fun onCreateInputMethod(): InputMethod = object : InputMethod(this) {
+        override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
+            inputEpoch++
+        }
+
+        override fun onFinishInput() {
+            inputEpoch++
+            super.onFinishInput()
+        }
+    }
 
     internal var dictationTarget: DictationTarget? = null
 
@@ -598,7 +586,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
         try {
             // Unreadable / unidentifiable => no target => fail open to the pre-#284 behavior.
             val (pkg, node) = readCaptureTarget() ?: return
-            dictationTarget = DictationTarget(pkg, node)
+            dictationTarget = DictationTarget(
+                pkg, node, inputEpoch = inputEpoch, nativeEditor = node?.requiresNativeIdentity() == true,
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't capture dictation target", e)
         }
@@ -637,9 +627,11 @@ open class WhisperAccessibilityService : AccessibilityService() {
      * this before any of those). A streaming partial left in another field is reverted, and the
      * undo/retry/copy-again affordances are cleared so none can re-offer the text.
      */
-    private fun discardPasswordFieldResult(claimedStreamingHandoff: StreamingPreviewSession? = null) {
-        pendingInjectionRetry?.let { handler.removeCallbacks(it) }
-        pendingInjectionRetry = null
+    private fun discardPasswordFieldResult(
+        claimedStreamingHandoff: StreamingPreviewSession? = null,
+        timing: PipelineMeasurement? = null,
+    ) {
+        cancelPendingInjectionRetry()
         val streamingHandoff = claimedStreamingHandoff ?: streamingSession ?: pendingStreamingHandoff
         streamingSession = null
         pendingStreamingHandoff = null
@@ -647,7 +639,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
             if (!streamingHandoff.node.isPasswordField()) clearStreamingLeftover(streamingHandoff)
             streamingHandoff.node.recycle()
         }
-        runtime.pipelineTiming.abandon()
+        timing?.settle(DeliveryOutcome.CANCELLED)
         updatePendingInjection(InjectMethod.NONE, "", "", null, null, null, 0L)
         fallbackClipboardText = null
         Log.i(TAG, "Dictation discarded: destination is a password field")
@@ -719,6 +711,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         existingHistoryTimestamp: Long? = null,
         // A streaming session (#29) injectText already claimed before handing off to its retry.
         claimedStreamingHandoff: StreamingPreviewSession? = null,
+        timing: PipelineMeasurement? = null,
     ) {
         recordHistory(
             rawText ?: text, cleanedText = if (rawText != null) text else null,
@@ -736,20 +729,26 @@ open class WhisperAccessibilityService : AccessibilityService() {
             streamingHandoff.node.recycle()
         }
 
-        // Consumed so a later, unrelated injection can't pick up this dictation's timing (H2, #192).
-        runtime.pipelineTiming.abandon()
         updatePendingInjection(InjectMethod.NONE, text, rawText ?: text, null, null, null, 0L)
 
         val excluded = ExclusionGating.shouldSuppressInsertion(
             PerAppExclusionStore.isExcluded(this, currentForegroundPackageName())
         )
+        var copied: Boolean? = null
         val delivery = backgroundSink.deliverTargetGone(
             text = text,
             historySaved = historySaved,
             cleanupFailed = cleanupError != null,
             excluded = excluded,
             numbersConverted = cleanupError != null && rawText != null && rawText != text,
+            onClipboardAttempt = { timing?.dispatch() },
+            onClipboardCopy = { copied = it },
         )
+        when (copied) {
+            true -> timing?.transport(InjectMethod.NONE.name, DeliveryOutcome.CLIPBOARD)
+            false -> timing?.transport(InjectMethod.NONE.name, DeliveryOutcome.FAILED)
+            null -> timing?.settle(DeliveryOutcome.CANCELLED)
+        }
         Log.i(TAG, "Dictation target gone; delivery=$delivery (no insertion attempted)")
         if (delivery == BackgroundDelivery.CLIPBOARD_AND_NOTIFY) {
             fallbackClipboardText = text
@@ -903,7 +902,27 @@ open class WhisperAccessibilityService : AccessibilityService() {
     private val previewTimeoutRunnable = Runnable { resolvePreview { it.timeout() } }
 
     // Empty-scan retry (#5) — at most one in flight, cancelled if the service tears down first.
+    private var dictationOwnedEditor: OwnedEditorBinding? = null
+    private var previewOwnedEditor: OwnedEditorBinding? = null
+    private var previewTiming: PipelineMeasurement? = null
+    private var pendingRetryTiming: PipelineMeasurement? = null
     private var pendingInjectionRetry: Runnable? = null
+    private var pendingRetryNode: AccessibilityNodeInfo? = null
+
+    private fun cancelPendingInjectionRetry() {
+        val retry = pendingInjectionRetry
+        val node = pendingRetryNode
+        pendingInjectionRetry = null
+        pendingRetryNode = null
+        val timing = pendingRetryTiming
+        pendingRetryTiming = null
+        try {
+            retry?.let { handler.removeCallbacks(it) }
+            timing?.settle(DeliveryOutcome.CANCELLED)
+        } finally {
+            node?.recycle()
+        }
+    }
 
     // Text last delivered via clipboard-only fallback (#5); backs the feedback bubble's "tap to
     // copy again" affordance. Null whenever the last injection wasn't a fallback.
@@ -1222,6 +1241,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        cancelPendingInjectionRetry()
+        OwnedDelivery.cancel(DeliveryRoute.OVERLAY)
         instance = null
         ringModePrefsListener?.let {
             getSharedPreferences("ramblr", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(it)
@@ -1255,8 +1276,6 @@ open class WhisperAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(expirePendingInjection)
         pendingInjection?.node?.recycle()
         pendingInjection = null
-        pendingInjectionRetry?.let { handler.removeCallbacks(it) }
-        pendingInjectionRetry = null
         // pendingClipboardRestore is deliberately left scheduled: it only touches ClipboardManager
         // (no AccessibilityNodeInfo), so it's still safe to run on the main Looper after the
         // service component itself is destroyed, and skipping it would leave the user's clipboard
@@ -1266,6 +1285,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // moment the cleanup candidate exists, not only once injection eventually happens) -- so
         // there's nothing left to persist here. Just drop the in-memory state; the history row
         // survives with the raw+candidate text exactly as it was when the preview began.
+        previewTiming?.settle(DeliveryOutcome.PREVIEW_DWELL)
+        previewTiming = null
+        previewOwnedEditor = null
         pendingPreview = null
         pendingPreviewTarget?.node?.recycle()
         pendingPreviewTarget = null
@@ -3307,7 +3329,10 @@ open class WhisperAccessibilityService : AccessibilityService() {
      * to [rawText] (see [CleanupPreviewState]). Any earlier still-pending preview is resolved as a
      * timeout first, so a fast second dictation never silently drops the first one.
      */
-    private fun beginPreview(rawText: String, candidateText: String, paidFallbackGroup: CleanupStepGroup? = null) {
+    private fun beginPreview(
+        rawText: String, candidateText: String, paidFallbackGroup: CleanupStepGroup? = null,
+        timing: PipelineMeasurement? = null, binding: OwnedEditorBinding? = null,
+    ) {
         pendingPreview?.let { resolvePreview { p -> p.timeout() } }
 
         // #73: record history the moment a cleanup candidate exists, not only once injection
@@ -3315,6 +3340,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // window where a pending preview was lost with no trace at all. resolvePreview below
         // updates this exact row in place instead of adding a duplicate once the preview resolves.
         val historyTimestamp = recordHistory(rawText, cleanedText = candidateText, paidFallbackGroup = paidFallbackGroup)
+        previewTiming = timing
+        previewOwnedEditor = binding
+        timing?.previewShown()
         pendingPreview = CleanupPreviewState(rawText, candidateText, paidFallbackGroup, historyTimestamp)
         // #284: the runtime goes idle right after deliverText() returns and onIdleUi forgets the
         // shared dictationTarget, but this preview resolves up to PREVIEW_TIMEOUT_MS later. Move the
@@ -3333,13 +3361,18 @@ open class WhisperAccessibilityService : AccessibilityService() {
     private fun resolvePreview(action: (CleanupPreviewState) -> PreviewResolution) {
         val preview = pendingPreview ?: return
         pendingPreview = null
+        val timing = previewTiming
+        val binding = previewOwnedEditor
+        previewTiming = null
+        previewOwnedEditor = null
+        timing?.previewClosed()
         val previewTarget = pendingPreviewTarget
         pendingPreviewTarget = null
         handler.removeCallbacks(previewTimeoutRunnable)
         val resolution = action(preview)
         if (resultTargetsPasswordField(previewTarget)) {
             previewTarget?.node?.recycle()
-            discardPasswordFieldResult()
+            discardPasswordFieldResult(timing = timing)
             return
         }
         try {
@@ -3350,41 +3383,42 @@ open class WhisperAccessibilityService : AccessibilityService() {
                 if (resolution.committed) {
                     deliverToBackground(
                         resolution.textToInject, preview.rawText, preview.paidFallbackGroup, null,
-                        existingHistoryTimestamp = preview.historyTimestamp,
+                        existingHistoryTimestamp = preview.historyTimestamp, timing = timing,
                     )
                 } else {
                     deliverToBackground(
                         resolution.textToInject, null, preview.paidFallbackGroup, null,
-                        existingHistoryTimestamp = preview.historyTimestamp,
+                        existingHistoryTimestamp = preview.historyTimestamp, timing = timing,
                     )
                 }
                 return
             }
+
+            if (resolution.committed) {
+                injectText(
+                    resolution.textToInject,
+                    rawText = preview.rawText,
+                    paidFallbackGroup = preview.paidFallbackGroup,
+                    existingHistoryTimestamp = preview.historyTimestamp,
+                    deliveryTarget = previewTarget, timing = timing, binding = binding,
+                )
+            } else {
+                // Discard/timeout falls back to raw text (see CleanupPreviewState) -- update the
+                // already-recorded row to reflect that outcome (no cleanedText survives the discard)
+                // rather than leaving the stale candidate text sitting in history (#73).
+                injectText(
+                    resolution.textToInject,
+                    // #175 (same false-clipboard claim, different path): this is the preview
+                    // discard/timeout, not a cleanup failure, so it keeps its own wording -- but it
+                    // was making the identical untrue promise. A DIRECT injection wipes the clipboard
+                    // immediately, so "raw copied to clipboard" sent the user to an empty clipboard.
+                    feedback = "Cleanup skipped — inserted raw text",
+                    existingHistoryTimestamp = preview.historyTimestamp,
+                    deliveryTarget = previewTarget, timing = timing, binding = binding,
+                )
+            }
         } finally {
             previewTarget?.node?.recycle()
-        }
-        if (resolution.committed) {
-            injectText(
-                resolution.textToInject,
-                rawText = preview.rawText,
-                paidFallbackGroup = preview.paidFallbackGroup,
-                existingHistoryTimestamp = preview.historyTimestamp,
-                deliveryTargetPackage = previewTarget?.packageName,
-            )
-        } else {
-            // Discard/timeout falls back to raw text (see CleanupPreviewState) -- update the
-            // already-recorded row to reflect that outcome (no cleanedText survives the discard)
-            // rather than leaving the stale candidate text sitting in history (#73).
-            injectText(
-                resolution.textToInject,
-                // #175 (same false-clipboard claim, different path): this is the preview
-                // discard/timeout, not a cleanup failure, so it keeps its own wording -- but it
-                // was making the identical untrue promise. A DIRECT injection wipes the clipboard
-                // immediately, so "raw copied to clipboard" sent the user to an empty clipboard.
-                feedback = "Cleanup skipped — inserted raw text",
-                existingHistoryTimestamp = preview.historyTimestamp,
-                deliveryTargetPackage = previewTarget?.packageName,
-            )
         }
     }
 
@@ -3606,15 +3640,14 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // string from the call site is what made the old message claim a clipboard copy that
         // DIRECT injections wipe immediately (see [CleanupFailureNotice]).
         cleanupError: String? = null,
-        // #284: package the dictation was started in, for re-checking inside the empty-scan retry
-        // (by then onIdleUi has cleared the shared target). Defaults to the live target; null =
-        // unknown = fail open. A user-initiated raw retry has no live target, so it is unguarded.
-        deliveryTargetPackage: String? = dictationTarget?.packageName,
+        deliveryTarget: DictationTarget? = dictationTarget,
+        timing: PipelineMeasurement? = null,
+        binding: OwnedEditorBinding? = null,
     ) {
         // Before the vocabulary collector, history, clipboard or any write: a dictation whose
         // field is a password field is dropped whole (see [discardPasswordFieldResult]).
-        if (resultTargetsPasswordField(dictationTarget)) {
-            discardPasswordFieldResult()
+        if (resultTargetsPasswordField(deliveryTarget)) {
+            discardPasswordFieldResult(timing = timing)
             return
         }
         // Smart vocabulary suggestions (#216): every accepted dictation funnels through this
@@ -3630,8 +3663,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // what the user had copied, not that dictation's text.
         pendingClipboardRestore?.let { handler.removeCallbacks(it); it.run() }
         pendingClipboardRestore = null
-        pendingInjectionRetry?.let { handler.removeCallbacks(it) }
-        pendingInjectionRetry = null
+        cancelPendingInjectionRetry()
         val historyTimestamp = recordHistory(
             rawText ?: text,
             cleanedText = if (rawText != null) text else null,
@@ -3664,6 +3696,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
                 PerAppExclusionStore.isExcluded(this, currentForegroundPackageName())
             )
         ) {
+            timing?.settle(DeliveryOutcome.CANCELLED)
             Log.i(TAG, "Suppressing final insertion -- foreground app is on the exclusion list")
             if (streamingHandoff != null) {
                 clearStreamingLeftover(streamingHandoff)
@@ -3685,39 +3718,105 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // injection, the common case, never writes the clipboard at all.
         val priorClipboard = currentClipboardText()
 
-        val candidates = findInjectionCandidates(deliveryTargetPackage, focusSoleField = true)
+        val candidates = findInjectionCandidates(deliveryTarget?.packageName, focusSoleField = true)
 
         // A tap that just stole focus from the target field can leave the very next scan seeing no
         // focused/editable node; one short rescan (#5) rescues that transient case without adding a
         // real delay to the common case where a candidate is already there.
         if (shouldRetryEmptyScan(candidates.size)) {
             Log.i(TAG, "No injection candidates on first scan; retrying in ${INJECTION_RETRY_DELAY_MS}ms")
-            val retryTarget = deliveryTargetPackage?.let { DictationTarget(it, null) }
-            val retry = Runnable {
-                pendingInjectionRetry = null
-                // Focus may have landed on a password field during the 200 ms: the rescan would
-                // otherwise pick some other field in the window.
-                if (resultTargetsPasswordField(null)) {
-                    discardPasswordFieldResult(streamingHandoff)
-                    return@Runnable
+            // onIdleUi releases the capture. The native retry owns its own copy of that exact node.
+            val retryPackage = deliveryTarget?.packageName
+            val nativeRetry = deliveryTarget?.nativeEditor == true
+            if (nativeRetry) {
+                pendingRetryNode = try {
+                    deliveryTarget?.node?.let { AccessibilityNodeInfo.obtain(it) }
+                } catch (failure: RuntimeException) {
+                    Log.w(TAG, "Couldn't copy native injection target", failure)
+                    null
                 }
-                // #284: the 200 ms rescan reads the *active window* again; if the user left in the
-                // meantime, hand over to the background path instead of typing into the new app.
-                if (!deliveryTargetIsCurrent(retryTarget)) {
-                    deliverToBackground(
-                        text, rawText, paidFallbackGroup, cleanupError,
-                        existingHistoryTimestamp = historyTimestamp, claimedStreamingHandoff = streamingHandoff,
-                    )
-                    return@Runnable
-                }
-                finishInjection(findInjectionCandidates(deliveryTargetPackage, focusSoleField = true), text, rawText, priorClipboard, feedback, feedbackDurationMs, streamingHandoff, historyTimestamp, cleanupError)
             }
+            lateinit var retry: Runnable
+            retry = Runnable {
+                if (pendingInjectionRetry !== retry) return@Runnable
+                pendingInjectionRetry = null
+                pendingRetryTiming = null
+                val retryNode = pendingRetryNode
+                pendingRetryNode = null
+                try {
+                    // Focus may have landed on a password field during the 200 ms: the rescan would
+                    // otherwise pick some other field in the window.
+                    if (resultTargetsPasswordField(null)) {
+                        discardPasswordFieldResult(streamingHandoff, timing)
+                        return@Runnable
+                    }
+                    val retryTarget = retryPackage?.let {
+                        DictationTarget(it, retryNode, isPassword = false, nativeRetry = nativeRetry)
+                    }
+                    // Native retries only inspect the current input focus. Legacy retries keep
+                    // the original package-based scan and can still recover a legacy sole field.
+                    val focusedNative = if (nativeRetry && retryPackage != null && retryNode != null) {
+                        findCurrentNativeEditor(retryPackage, retryNode)
+                    } else null
+                    val targetCurrent = if (nativeRetry) focusedNative != null else deliveryTargetIsCurrent(retryTarget)
+                    if (!targetCurrent) {
+                        if (nativeRetry && resultTargetsPasswordField(retryTarget)) {
+                            discardPasswordFieldResult(streamingHandoff, timing)
+                            return@Runnable
+                        }
+                        deliverToBackground(
+                            text, rawText, paidFallbackGroup, cleanupError,
+                            existingHistoryTimestamp = historyTimestamp, claimedStreamingHandoff = streamingHandoff, timing = timing,
+                        )
+                        return@Runnable
+                    }
+                    val retryCandidates = focusedNative?.let { listOf(it) } ?: findInjectionCandidates(
+                        retryPackage, focusSoleField = true, allowNative = false,
+                    )
+                    finishInjection(
+                        retryCandidates,
+                        text, rawText, priorClipboard, feedback, feedbackDurationMs, streamingHandoff,
+                        historyTimestamp, cleanupError, timing, binding, target = retryTarget,
+                    )
+                } catch (failure: Exception) {
+                    timing?.settle(DeliveryOutcome.FAILED)
+                    throw failure
+                } finally {
+                    retryNode?.recycle()
+                }
+            }
+            pendingRetryTiming = timing
             pendingInjectionRetry = retry
-            handler.postDelayed(retry, INJECTION_RETRY_DELAY_MS)
+            try {
+                if (!handler.postDelayed(retry, INJECTION_RETRY_DELAY_MS)) cancelPendingInjectionRetry()
+            } catch (failure: RuntimeException) {
+                cancelPendingInjectionRetry()
+                throw failure
+            }
             return
         }
 
-        finishInjection(candidates, text, rawText, priorClipboard, feedback, feedbackDurationMs, streamingHandoff, historyTimestamp, cleanupError)
+        finishInjection(
+            candidates, text, rawText, priorClipboard, feedback, feedbackDurationMs, streamingHandoff,
+            historyTimestamp, cleanupError, timing, binding, target = deliveryTarget,
+        )
+    }
+
+    internal fun replayOwnedDelivery(binding: OwnedEditorBinding, text: String, timing: PipelineMeasurement): Boolean {
+        if (!BuildConfig.DEBUG || !binding.isCurrent() || runtime.currentState() != RecordingStateMachine.State.IDLE ||
+            pendingPreview != null || pendingInjectionRetry != null ||
+            PerAppExclusionStore.isExcluded(this, packageName)
+        ) return false
+        val candidate = findFastPathInjectionCandidate(expectedRootPackage = packageName) ?: return false
+        if (!binding.matches(candidate) || candidate.isPasswordField()) {
+            candidate.recycle()
+            return false
+        }
+        finishInjection(
+            listOf(candidate), text, null, null, null, 0L, null, 0L,
+            timing = timing, binding = binding, replay = true,
+        )
+        return true
     }
 
     private fun finishInjection(
@@ -3732,14 +3831,15 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // #175: threaded through from injectText() rather than resolved there, because the notice
         // depends on the injection method -- which isn't decided until the write attempts below.
         cleanupError: String? = null,
+        timing: PipelineMeasurement? = null,
+        binding: OwnedEditorBinding? = null,
+        replay: Boolean = false,
+        target: DictationTarget? = null,
     ) {
         Log.i(TAG, "Injecting text into ${candidates.size} candidate node(s)")
 
-        // #115: the final injection attempt starts here -- scanning is done, this is the actual
-        // node-by-node write attempt below. Snapshotting once up front (rather than re-reading
-        // System.currentTimeMillis() at the bottom) keeps "attempt start" honest even though the
-        // loop below can itself take real time on a slow/unresponsive target node.
-        val injectionAttemptAtMs = System.currentTimeMillis()
+        timing?.dispatch()
+        var proof: OwnedDeliveryAttempt? = null
 
         var method = InjectMethod.NONE
         var priorNodeText: String? = null
@@ -3755,6 +3855,14 @@ open class WhisperAccessibilityService : AccessibilityService() {
         val stageClipboard = clipboardStaging::stage
         try {
             for (candidate in candidates) {
+                val owned = binding?.takeIf { it.matches(candidate) }
+                if (replay && owned == null) break
+                val writeKey: ((String) -> String?)? = owned?.let {
+                    { payload ->
+                        proof?.discard()
+                        owned.arm(DeliveryRoute.OVERLAY, payload, timing).also { proof = it }?.key
+                    }
+                }
                 // #45: when this candidate is the exact node the streaming session was tracking,
                 // the final text must close out its tracked span instead of an independent
                 // selection-based insert -- otherwise the streaming leftover survives concatenated
@@ -3768,7 +3876,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
                 // "Copied to clipboard" toast. The connection belongs to the focused editor, not
                 // to this candidate, so it is tried at most once. DIRECT: commitText never
                 // touches the clipboard.
-                if (trackedSession == null && !imeCommitTried &&
+                if (!replay && trackedSession == null && !imeCommitTried &&
                     A11yInputCommit.prefersInputConnection(candidate.packageName)
                 ) {
                     imeCommitTried = true
@@ -3778,9 +3886,19 @@ open class WhisperAccessibilityService : AccessibilityService() {
                     }
                 }
                 val attempt = if (trackedSession != null) {
-                    tryCloseStreamingSpan(candidate, trackedSession, text)
+                    tryCloseStreamingSpan(
+                        candidate, trackedSession, text, writeKey,
+                        retryPackage = target?.takeIf { it.nativeRetry }?.packageName,
+                    )
                 } else {
-                    tryInjectIntoNode(candidate, text, stageClipboard)
+                    tryInjectIntoNode(candidate, text, stageClipboard, writeKey, replay, target) {
+                        proof?.discard()
+                        proof = null
+                    }
+                }
+                if (attempt.method != InjectMethod.DIRECT) {
+                    proof?.discard()
+                    proof = null
                 }
                 if (attempt.method != InjectMethod.NONE) {
                     method = attempt.method
@@ -3789,11 +3907,20 @@ open class WhisperAccessibilityService : AccessibilityService() {
                     handledStreamingHandoff = trackedSession != null
                     break
                 }
-                // #376: a failed lossy rich-text candidate must not fall through to a sibling field.
+                // A failed snapshot or lossy write must not fall through to a sibling field.
                 if (!shouldTryNextCandidate(attempt)) break
             }
+        } catch (failure: Exception) {
+            proof?.discard()
+            timing?.settle(DeliveryOutcome.FAILED)
+            throw failure
         } finally {
             candidates.forEach { it.recycle() }
+        }
+
+        if (method == InjectMethod.NONE && target?.nativeRetry == true && resultTargetsPasswordField(target)) {
+            discardPasswordFieldResult(streamingHandoff, timing)
+            return
         }
 
         // #45: the final text didn't land on the streaming session's tracked node/span (either it
@@ -3805,29 +3932,29 @@ open class WhisperAccessibilityService : AccessibilityService() {
             streamingHandoff.node.recycle()
         }
 
-        Log.i(TAG, if (method != InjectMethod.NONE) "Text injection action reported success" else "No injection action succeeded; clipboard fallback only")
-        // NONE: the clipboard is the deliverable the user pastes from manually (#5).
-        if (method == InjectMethod.NONE) stageClipboard(text)
-
-        // #115: write the end-to-end pipeline benchmark line the moment injection has actually
-        // resolved (success or clipboard fallback) -- this IS the "text appears in the focused
-        // field" moment the whole timeline exists to measure. Consumed exactly once (the field is
-        // nulled right after reading) so a later, unrelated retry-tap injectText() call (e.g.
-        // onFeedbackTapped's raw-text retry, or a preview commit that runs well after the
-        // original stop tap) never attributes this dictation's stale timing to itself.
-        runtime.pipelineTiming.consume()?.let { timing ->
-            val nowMs = System.currentTimeMillis()
-            BenchmarkLogger.log(
-                context = this,
-                correlationId = timing.correlationId,
-                pipeline = PipelineStage(
-                    stopToDrainMs = timing.drainAtMs?.let { it - timing.stopTapAtMs },
-                    injectionAttemptMs = injectionAttemptAtMs - timing.stopTapAtMs,
-                    injectMethod = method.name,
-                    totalMs = nowMs - timing.stopTapAtMs,
-                ),
+        if (replay) {
+            injectedNode?.recycle()
+            OwnedDelivery.resolveTransport(
+                timing, method.name,
+                if (method == InjectMethod.DIRECT && proof != null) DeliveryOutcome.UNKNOWN else DeliveryOutcome.FAILED,
+                proof,
             )
+            return
         }
+
+        Log.i(TAG, if (method != InjectMethod.NONE) "Text injection action reported success" else "No injection action succeeded; clipboard fallback only")
+        // Keep the existing fallback behavior. Record a failed clipboard operation if it throws.
+        try {
+            if (method == InjectMethod.NONE) stageClipboard(text)
+        } catch (failure: Exception) {
+            timing?.transport(method.name, DeliveryOutcome.FAILED)
+            throw failure
+        }
+        OwnedDelivery.resolveTransport(
+            timing, method.name,
+            if (method == InjectMethod.NONE) DeliveryOutcome.CLIPBOARD else DeliveryOutcome.UNKNOWN,
+            proof, legacyTotal = true,
+        )
 
         updatePendingInjection(method, injectedText = text, rawText = rawText ?: text, priorClipboard, priorNodeText, injectedNode, historyTimestamp)
 
@@ -4087,8 +4214,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
     private fun findInjectionCandidates(
         expectedPackage: String? = null,
         focusSoleField: Boolean = false,
+        allowNative: Boolean = true,
     ): List<AccessibilityNodeInfo> {
-        if (focusSoleField) findSoleUnfocusedField(expectedPackage)?.let { return listOf(it) }
+        if (focusSoleField) findSoleUnfocusedField(expectedPackage, allowNative)?.let { return listOf(it) }
         // #116: the common case is that focus is already sitting on a valid injection target, so
         // check that single node with the same validity check ([isPotentialInjectionTarget]) the
         // full tree walk below uses before paying for a full traversal of (possibly deep) view
@@ -4097,7 +4225,11 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // fast-path case is identical to what the full walk would have found, since findFocus(
         // FOCUS_INPUT) on the active root is exactly what collectInjectionCandidates also collects
         // first.
-        findFastPathInjectionCandidate()?.let { return listOf(it) }
+        findFastPathInjectionCandidate()?.let {
+            if (allowNative || !it.requiresNativeIdentity()) return listOf(it)
+            it.recycle()
+            return emptyList()
+        }
 
         val candidates = mutableListOf<AccessibilityNodeInfo>()
 
@@ -4125,7 +4257,11 @@ open class WhisperAccessibilityService : AccessibilityService() {
                 root.recycle()
             }
 
-        return candidates.sortedByDescending(::candidateScore)
+        val sorted = candidates.sortedByDescending(::candidateScore)
+        if (allowNative) return sorted
+        val legacy = sorted.takeWhile { !it.requiresNativeIdentity() }
+        sorted.drop(legacy.size).forEach { it.recycle() }
+        return legacy
     }
 
     /**
@@ -4133,7 +4269,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
      * ACTION_FOCUS, when no real field has input focus; otherwise null and nothing is touched.
      * Focusing can bring up the soft keyboard in apps that react to focus by showing the IME.
      */
-    private fun findSoleUnfocusedField(expectedPackage: String?): AccessibilityNodeInfo? {
+    private fun findSoleUnfocusedField(expectedPackage: String?, allowNative: Boolean): AccessibilityNodeInfo? {
         val root = try { rootInActiveWindow } catch (e: RuntimeException) { null } ?: return null
         val found = mutableListOf<AccessibilityNodeInfo>()
         try {
@@ -4156,6 +4292,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
             }
             val index = soleUnfocusedFieldIndex(root.packageName?.toString(), expectedPackage, packageName, facts)
                 ?: return null
+            if (!allowNative && found[index].requiresNativeIdentity()) return null
             val chosen = found.removeAt(index)
             val focusedOk = chosen.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             Log.i(TAG, "No focused field; targeting the only text field in ${chosen.packageName} (ACTION_FOCUS=$focusedOk)")
@@ -4185,9 +4322,10 @@ open class WhisperAccessibilityService : AccessibilityService() {
      *  diverges from what the full walk would have picked as the top candidate. Returns null (and
      *  recycles whatever it obtained) when there's no active root, no focused node, or the focused
      *  node fails the check, leaving the full walk as the source of truth for those cases. */
-    private fun findFastPathInjectionCandidate(): AccessibilityNodeInfo? {
+    private fun findFastPathInjectionCandidate(expectedRootPackage: String? = null): AccessibilityNodeInfo? {
         val root = rootInActiveWindow ?: return null
         try {
+            if (expectedRootPackage != null && root.packageName != expectedRootPackage) return null
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
             // A focused WebView page node (container or generic page View) is not the field the
             // user means: the web input inside it is a separate EditText that may not have focus,
@@ -4250,19 +4388,103 @@ open class WhisperAccessibilityService : AccessibilityService() {
      *  and only for nodes that are neither editable nor EditText-classed, so the walk is never paid
      *  on the ordinary native-field path. */
     private fun isNonFieldWebViewNode(node: AccessibilityNodeInfo): Boolean =
-        isNonFieldWebViewNode(node.className, node.isEditable) {
-            var current = node.parent
-            var depth = 0
-            var found = false
-            while (current != null && depth < WEBVIEW_ANCESTOR_DEPTH) {
-                if (current.className?.contains("WebView") == true) { found = true; current.recycle(); break }
-                val next = current.parent
-                current.recycle()
-                current = next
-                depth++
+        isNonFieldWebViewNode(node.className, node.isEditable) { hasWebViewAncestor(node) }
+
+    private fun hasWebViewAncestor(node: AccessibilityNodeInfo): Boolean {
+        var current = node.parent
+        try {
+            repeat(WEBVIEW_ANCESTOR_DEPTH) {
+                val parent = current ?: return false
+                if (parent.className?.contains("WebView") == true) return true
+                current = parent.parent
+                parent.recycle()
             }
-            current?.takeIf { !found }?.recycle()
-            found
+            return false
+        } finally {
+            current?.recycle()
+        }
+    }
+
+    private fun AccessibilityNodeInfo.isNativeMergeEditor(): Boolean =
+        Build.VERSION.SDK_INT >= 34 && className?.toString() == "android.widget.EditText" &&
+            !A11yInputCommit.prefersInputConnection(packageName) && !hasWebViewAncestor(this)
+
+    private fun AccessibilityNodeInfo.requiresNativeIdentity(): Boolean = try {
+        isNativeMergeEditor()
+    } catch (failure: RuntimeException) {
+        Log.w(TAG, "Couldn't classify injection target", failure)
+        true
+    }
+
+    private fun AccessibilityNodeInfo.isEligibleNativeEditor(expectedPackage: String): Boolean =
+        isNativeMergeEditor() && packageName?.toString() == expectedPackage && isFocused && isEditable &&
+            isEnabled && isVisibleToUser && !isPasswordField() &&
+            (Build.VERSION.SDK_INT < 34 || !isAccessibilityDataSensitive)
+
+    /** Returns an owned snapshot only when the active window still focuses the exact node. */
+    private fun findCurrentNativeEditor(
+        expectedPackage: String, expectedNode: AccessibilityNodeInfo,
+    ): AccessibilityNodeInfo? = try {
+        val root = rootInActiveWindow
+        try {
+            val locked = (getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)
+                ?.isKeyguardLocked == true
+            if (root == null || root.packageName?.toString() != expectedPackage || locked ||
+                PerAppExclusionStore.isExcluded(this, expectedPackage)
+            ) null else {
+                val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                var keep = false
+                try {
+                    keep = focused != null && focused == expectedNode && refreshNode(focused) &&
+                        focused.isEligibleNativeEditor(expectedPackage)
+                    focused.takeIf { keep }
+                } finally {
+                    if (!keep) focused?.recycle()
+                }
+            }
+        } finally {
+            root?.recycle()
+        }
+    } catch (failure: RuntimeException) {
+        Log.w(TAG, "Couldn't verify focused native injection target", failure)
+        null
+    }
+
+    private fun nativeEditorIsCurrent(node: AccessibilityNodeInfo, expectedPackage: String): Boolean {
+        val focused = findCurrentNativeEditor(expectedPackage, node) ?: return false
+        focused.recycle()
+        return true
+    }
+
+    private fun refreshNativeMergeSnapshot(node: AccessibilityNodeInfo, expectedPackage: String): Boolean = try {
+        if (!refreshNode(node) || !node.isEligibleNativeEditor(expectedPackage) ||
+            !nativeEditorIsCurrent(node, expectedPackage)
+        ) false else {
+            // A visible hint is an empty buffer. Otherwise a destructive whole-field merge
+            // needs a readable draft and selection in the same refreshed snapshot.
+            val length = node.text?.length ?: 0
+            node.isShowingHintText ||
+                (node.textSelectionStart in 0..length && node.textSelectionEnd in 0..length)
+        }
+    } catch (failure: RuntimeException) {
+        Log.w(TAG, "Couldn't read native injection snapshot", failure)
+        false
+    }
+
+    private fun guardNativeWrites(destination: AccessibilityTextDestination, expectedPackage: String): TextDestination =
+        object : TextDestination by destination {
+            // The native path already requires input focus. The legacy prepare step focuses the
+            // node and can inspect the old snapshot in debug builds.
+            override fun prepareForWrite() = Unit
+            override fun replaceAllText(text: String): Boolean =
+                nativeEditorIsCurrent(destination.node, expectedPackage) && destination.replaceAllText(text)
+            override fun commitViaInputConnection(text: String): Boolean =
+                nativeEditorIsCurrent(destination.node, expectedPackage) && destination.commitViaInputConnection(text)
+            override fun pasteFromClipboard(payload: String): Boolean =
+                nativeEditorIsCurrent(destination.node, expectedPackage) && destination.pasteFromClipboard(payload)
+            override fun placeCaret(position: Int) {
+                if (nativeEditorIsCurrent(destination.node, expectedPackage)) destination.placeCaret(position)
+            }
         }
 
     private fun candidateScore(node: AccessibilityNodeInfo): Int {
@@ -4282,12 +4504,21 @@ open class WhisperAccessibilityService : AccessibilityService() {
      *  counterpart to [tryInjectIntoNode]'s selection-based insert, used only when [node] is the
      *  exact node [session] was already managing, so the streaming leftover is fully replaced rather
      *  than left concatenated alongside the final transcript. */
-    private fun tryCloseStreamingSpan(node: AccessibilityNodeInfo, session: StreamingPreviewSession, text: String): TextCommitResult =
-        DictationTextWriter.commitClosingStreamingSpan(
-            AccessibilityTextDestination(node),
+    private fun tryCloseStreamingSpan(
+        node: AccessibilityNodeInfo, session: StreamingPreviewSession, text: String,
+        ownedWriteKey: ((String) -> String?)? = null,
+        retryPackage: String? = null,
+    ): TextCommitResult {
+        val destination = AccessibilityTextDestination(node, ownedWriteKey = ownedWriteKey)
+        if (retryPackage != null && !refreshNativeMergeSnapshot(node, retryPackage)) {
+            return TextCommitResult(InjectMethod.NONE, mergeSnapshotUnavailable = true)
+        }
+        return DictationTextWriter.commitClosingStreamingSpan(
+            if (retryPackage == null) destination else guardNativeWrites(destination, retryPackage),
             StreamingSpan(session.insertionStart, session.lastPartialLength, session.replacedText, session.trace),
             text,
         )
+    }
 
     /** Reverts [session]'s leftover partial in its own node when the final injection ends up landing
      *  somewhere else (#45, e.g. focus moved after recording stopped) -- otherwise that fragment is
@@ -4316,15 +4547,39 @@ open class WhisperAccessibilityService : AccessibilityService() {
      * (which covers most apps, including Discord's message box) avoids the clipboard entirely and
      * with it that toast, while apps that genuinely need paste still get it as the fallback.
      */
-    private fun tryInjectIntoNode(node: AccessibilityNodeInfo, text: String, stageClipboard: (String) -> Unit): TextCommitResult =
-        DictationTextWriter.commit(
-            AccessibilityTextDestination(
-                node,
-                beforePaste = stageClipboard,
-                insertAtCaret = { A11yInputCommit.commit(this, it, node.packageName?.toString()) },
-            ),
-            text,
+    private fun tryInjectIntoNode(
+        node: AccessibilityNodeInfo, text: String, stageClipboard: (String) -> Unit,
+        ownedWriteKey: ((String) -> String?)? = null, replay: Boolean = false,
+        target: DictationTarget?,
+        onAlternateTransport: () -> Unit,
+    ): TextCommitResult {
+        val nativeEditor = target?.nativeRetry == true || node.requiresNativeIdentity()
+        val expectedPackage = target?.packageName ?: node.packageName?.toString()
+        if (nativeEditor && (expectedPackage == null || target?.isPassword == true ||
+                (target?.node != null && target.node != node))
+        ) {
+            return TextCommitResult(InjectMethod.NONE, mergeSnapshotUnavailable = true)
+        }
+
+        val destination = AccessibilityTextDestination(
+            node,
+            beforePaste = { value ->
+                onAlternateTransport()
+                stageClipboard(value)
+            },
+            insertAtCaret = if (replay || target?.nativeRetry == true) null else { value ->
+                onAlternateTransport()
+                A11yInputCommit.commit(this, value, node.packageName?.toString())
+            },
+            ownedWriteKey = ownedWriteKey,
+            ownedReplay = replay,
         )
+        if (!nativeEditor || expectedPackage == null) return DictationTextWriter.commit(destination, text)
+        return DictationTextWriter.commit(
+            guardNativeWrites(destination, expectedPackage), text,
+            refreshMergeSnapshot = { refreshNativeMergeSnapshot(node, expectedPackage) },
+        )
+    }
 
     private fun findCustomPasteAction(node: AccessibilityNodeInfo): AccessibilityNodeInfo.AccessibilityAction? =
         AccessibilityTextDestination.findCustomPasteAction(node)

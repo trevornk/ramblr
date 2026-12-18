@@ -114,7 +114,7 @@ class TranscriptionActivity : BaseSettingsActivity() {
         // #290: spoken-language hint for cloud transcription. Lives here, next to the
         // local/cloud choice, because a wrong-language transcript is a transcription problem;
         // the local-only Canary token sits just below, under On-device tuning.
-        root.addView(sectionHeader("Language"))
+        val languageHeading = sectionHeader("Language").also { root.addView(it) }
         val languageRow = settingsRow("Dictation language", dictationLanguageSummary(), indent = 0) {
             promptDictationLanguage()
         }
@@ -201,6 +201,13 @@ class TranscriptionActivity : BaseSettingsActivity() {
         setContentView(ScrollView(this).apply {
             setBackgroundColor(attrColor(android.R.attr.colorBackground))
             addView(root)
+            if (savedInstanceState == null) {
+                when (intent.getStringExtra(EXTRA_OPEN_CONTROL)) {
+                    CONTROL_LANGUAGE -> post { scrollTo(0, languageHeading.top) }
+                    CONTROL_CLOUD_LIVE -> post { scrollTo(0, cloudLiveRow.top) }
+                    else -> Unit
+                }
+            }
         })
 
         refresh()
@@ -680,6 +687,16 @@ class TranscriptionActivity : BaseSettingsActivity() {
     private fun refreshAllCards() = MODEL_CATALOG.forEach { refreshCard(it) }
 
     companion object {
+        private const val EXTRA_OPEN_CONTROL = "open_control"
+        private const val CONTROL_LANGUAGE = "language"
+        private const val CONTROL_CLOUD_LIVE = "cloud_live"
+
+        internal fun languageIntent(context: android.content.Context) =
+            Intent(context, TranscriptionActivity::class.java).putExtra(EXTRA_OPEN_CONTROL, CONTROL_LANGUAGE)
+
+        internal fun cloudLiveIntent(context: android.content.Context) =
+            Intent(context, TranscriptionActivity::class.java).putExtra(EXTRA_OPEN_CONTROL, CONTROL_CLOUD_LIVE)
+
         private const val TAG = "TranscriptionActivity"
         private const val LP_MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         private const val KEY_LOCAL_CLEANUP_CONSENT = "local_cleanup_consent_seen"
@@ -699,8 +716,12 @@ class TranscriptionActivity : BaseSettingsActivity() {
                 return if (entry != null) "Cloud · ${CleanupDestination.cloudTranscriptionSubtitleDetail(chain)}" else "Cloud · set up a provider"
             }
             val archive = prefs.getString("model_name", "") ?: ""
-            val model = MODEL_CATALOG.firstOrNull { it.archive == archive && ModelDownloader.isInstalled(context, it) }
-            return if (model != null) "Local · ${model.name}" else "Local · no model installed yet"
+            val model = MODEL_CATALOG.firstOrNull { it.archive == archive } ?: return "Local · no model installed yet"
+            return when (LocalTranscriber.modelFiles(context, model)) {
+                LocalTranscriber.ModelFiles.READY -> "Local · ${model.name}"
+                LocalTranscriber.ModelFiles.INCOMPLETE -> "Local · ${model.name} is incomplete"
+                LocalTranscriber.ModelFiles.MISSING -> "Local · no model installed yet"
+            }
         }
     }
 }

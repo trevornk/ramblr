@@ -14,7 +14,7 @@ import android.view.accessibility.AccessibilityNodeInfo
  * and an open receiver would let any app type into the focused field or log on-screen text.
  *
  * Deliver a canned transcript through the same path a finished dictation takes
- * ([DictationRuntime.finalizeForDelivery] then `RuntimeListener.deliverText`):
+ * ([DictationRuntime.deliverFinalText]):
  *
  *     adb shell am broadcast -n com.trevornk.ramblr/.DebugDeliverReceiver \
  *         -a com.trevornk.ramblr.DEBUG_DELIVER --es text "hello world"
@@ -48,6 +48,20 @@ class DebugDeliverReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == "com.trevornk.ramblr.DEBUG_BENCHMARK") {
+            val route = when (intent.getStringExtra("route")) {
+                "IME" -> DeliveryRoute.IME
+                "OVERLAY" -> DeliveryRoute.OVERLAY
+                else -> return
+            }
+            val ackOnly = when (intent.getStringExtra("scenario")) {
+                null, "WRITE" -> false
+                "ACK_ONLY" -> true
+                else -> return
+            }
+            replayBenchmarkEditor(route, ackOnly)
+            return
+        }
         val service = WhisperAccessibilityService.instance
         if (service == null) {
             Log.w("PhoneWhisper", "DebugDeliverReceiver: accessibility service not running")
@@ -56,8 +70,8 @@ class DebugDeliverReceiver : BroadcastReceiver() {
         when (intent.action) {
             "com.trevornk.ramblr.DEBUG_DELIVER" -> {
                 val text = intent.getStringExtra("text") ?: return
-                service.runtimeListener.deliverText(
-                    service.runtime.finalizeForDelivery(text),
+                service.runtime.deliverFinalText(
+                    text,
                     rawText = null,
                     paidFallbackGroup = null,
                     cleanupError = null,

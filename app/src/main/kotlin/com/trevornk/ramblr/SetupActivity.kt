@@ -49,6 +49,19 @@ class SetupActivity : BaseSettingsActivity() {
         notificationsRowSub = notificationsRow.findViewWithTag("subtitle")
         root.addView(notificationsRow)
 
+        root.addView(settingsRow(
+            getString(R.string.dictation_guided_title),
+            getString(R.string.dictation_guided_subtitle),
+        ) {
+            startActivity(Intent(this, DictationPresetsActivity::class.java))
+        })
+        root.addView(settingsRow(
+            getString(R.string.dictation_advanced_title),
+            getString(R.string.dictation_advanced_subtitle),
+        ) {
+            startActivity(Intent(this, AdvancedSettingsActivity::class.java))
+        })
+
         // Moved here from the retired Advanced screen.
         root.addView(sectionHeader("Walkthrough"))
         root.addView(settingsRow(

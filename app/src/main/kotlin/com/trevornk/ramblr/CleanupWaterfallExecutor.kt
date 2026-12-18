@@ -286,10 +286,7 @@ sealed class CleanupStepOutcome {
      *  fall through to the next group; anything it produced would be discarded by the caller's
      *  guard token anyway, and a paid direct-provider step must never be billed for it (#63). */
     object Cancelled : CleanupStepOutcome()
-    /** The step answered, but [CloudCleanupFidelityGuard] rejected what it said. Terminal: the next
-     *  provider is slower and the raw transcript is already a good answer, so the waterfall stops
-     *  and the caller delivers raw text with its usual cleanup-failed notice. [reason] is a fixed
-     *  enum name, never transcript or model text. */
+    /** The cloud step answered, but its output failed validation. [reason] is safe to report. */
     data class Rejected(val reason: FidelityViolation) : CleanupStepOutcome()
 }
 
@@ -687,10 +684,8 @@ object CleanupWaterfallExecutor {
         benchmarkContext: android.content.Context? = null,
         temperatureCacheContext: android.content.Context? = null,
         benchmarkCorrelationId: String? = null,
-        // Reject cloud output that fails [CloudCleanupFidelityGuard] and deliver the raw transcript
-        // instead. Defaults to on for the wording-preserving built-in prompts (Natural/Formal/
-        // Casual) and off for rewriting ones (Notes, Email, Concise, custom). LOCAL_LLM output has
-        // its own validator and is never checked here.
+        // Enables the full wording guard for cloud cleanup. Structured has its own narrower
+        // guard, and translation and on-device cleanup have separate output contracts.
         fidelityGuard: Boolean = PostProcessor.preservesWording(prompt),
         // Ceiling on a chunked terminal LOCAL_LLM step (see [LOCAL_CHUNKED_TOTAL_BUDGET_MS]).
         // Live dictation keeps the default; the audio-file path passes [AUDIO_LOCAL_STEP_BUDGET_MS].
@@ -698,8 +693,27 @@ object CleanupWaterfallExecutor {
         // Measured on-device pace, shared across chunked cleanups (and so across the pieces of one
         // audio job); see [LocalCleanupPaceStore]. Tests pass their own to stay independent.
         localPace: LocalCleanupPaceStore = LocalCleanupPaceStore.shared,
+        // Explicit unrendered style intent; null preserves legacy behavior for older callers/tests.
+        styleIntent: CleanupStyleIntent? = null,
+        // Inert opt-in experiment seam (default: identity; never set in production) for comparing
+        // cloud user-message encoding against raw user text while keeping [CloudCleanupFidelityGuard]
+        // validating against the original raw [text].
+        cloudUserTextTransform: (String) -> String = { it },
+        // Only spoken-transcript callers supply the source language.
+        spokenLanguage: String? = null,
         callback: (PostProcessor.Result) -> Unit,
     ) {
+        if (styleIntent == CleanupStyleIntent.VERBATIM) {
+            callback(
+                PostProcessor.Result(
+                    text = text,
+                    error = null,
+                    processing = CleanupProcessing(profile = CleanupProcessingProfile.VERBATIM_BYPASS),
+                )
+            )
+            return
+        }
+
         val steps = waterfall.steps
         if (steps.isEmpty()) {
             callback(PostProcessor.Result(null, "No cleanup steps configured"))
@@ -709,25 +723,38 @@ object CleanupWaterfallExecutor {
         val groups = CleanupWaterfallPlanner.groupConsecutive(steps)
         val groupRanges = groupBoundaries(groups)
         val startedAtMs = nowMs()
-        val startIndex = cursor.startIndex(startedAtMs).takeIf { it in steps.indices } ?: 0
+        val rawStartIndex = cursor.startIndex(startedAtMs).takeIf { it in steps.indices } ?: 0
+        val startIndex = if (stepProcessingProfile(steps[rawStartIndex], styleIntent, localPrompt) != null) {
+            rawStartIndex
+        } else {
+            0
+        }
         // One waterfall run = one unit of cancellable work (#83): clear any cancel left over
         // from a previous dictation, and give the synchronous LOCAL_LLM step the same wall-clock
         // budget the between-step check below enforces.
         cancelHolder.beginWork()
         val deadlineAtMs = startedAtMs + CLEANUP_WATERFALL_HARD_CAP_MS
+        // Keep the reason the text was refused when later routes cannot provide a replacement.
+        var firstFidelityFailure: String? = null
 
         fun nextGroupStart(index: Int): Int {
             val range = groupRanges.first { index in it }
             return range.last + 1
         }
 
-        fun attempt(index: Int, lastFailure: String?) {
+        fun attempt(index: Int, lastFailure: String?, anyCompatibleAttempted: Boolean) {
             if (index >= steps.size) {
-                // Carry the last step's failure detail (which now includes the provider's own error
-                // message, see toStepOutcome) into the final result, so an all-steps-failed outcome
-                // is diagnosable instead of an opaque "All cleanup steps failed" (L2).
-                val message = lastFailure?.let { "All cleanup steps failed: $it" } ?: "All cleanup steps failed"
-                callback(PostProcessor.Result(null, message))
+                if (!anyCompatibleAttempted) {
+                    callback(PostProcessor.Result(null, PostProcessor.STYLE_UNAVAILABLE))
+                } else {
+                    // Carry the last step's failure detail (which now includes the provider's own error
+                    // message, see toStepOutcome) into the final result, so an all-steps-failed outcome
+                    // is diagnosable instead of an opaque "All cleanup steps failed" (L2).
+                    val message = firstFidelityFailure
+                        ?: lastFailure?.let { "All cleanup steps failed: $it" }
+                        ?: "All cleanup steps failed"
+                    callback(PostProcessor.Result(null, message))
+                }
                 return
             }
             // A cancel that landed in the gap between steps (after clear(call), before the next
@@ -738,37 +765,107 @@ object CleanupWaterfallExecutor {
                 return
             }
             if (nowMs() - startedAtMs >= CLEANUP_WATERFALL_HARD_CAP_MS) {
-                callback(PostProcessor.Result(null, "Cleanup waterfall exceeded time budget"))
+                callback(PostProcessor.Result(null, firstFidelityFailure ?: "Cleanup waterfall exceeded time budget"))
                 return
             }
 
-            performStep(steps[index], text, prompt, localPrompt, localVocabulary, credentialLookup, entryCredentialLookup, transport, localInference, localModelPath, cancelHolder, deadlineAtMs, nowMs, temperatureCacheContext, isLastStep = index == steps.lastIndex, localStepBudgetMs = localStepBudgetMs, localPace = localPace) { stepOutcome ->
-                val outcome = if (fidelityGuard) guardCloudOutput(steps[index], text, stepOutcome) else stepOutcome
-                logStepOutcome(steps[index], startedAtMs, outcome, benchmarkContext, benchmarkCorrelationId)
+            val step = steps[index]
+            val profile = stepProcessingProfile(step, styleIntent, localPrompt)
+            if (profile == null) {
+                attempt(index + 1, lastFailure, anyCompatibleAttempted)
+                return
+            }
+
+            val stepText = if (step.group == CleanupStepGroup.LOCAL_LLM) text else cloudUserTextTransform(text)
+
+            performStep(step, stepText, prompt, localPrompt, localVocabulary, credentialLookup, entryCredentialLookup, transport, localInference, localModelPath, cancelHolder, deadlineAtMs, nowMs, temperatureCacheContext, isLastStep = index == steps.lastIndex, localStepBudgetMs = localStepBudgetMs, localPace = localPace) { stepOutcome ->
+                val outcome = when {
+                    styleIntent == CleanupStyleIntent.TRANSLATION -> stepOutcome
+                    styleIntent == CleanupStyleIntent.STRUCTURED -> guardCloudOutput(step, text, stepOutcome, structured = true)
+                    fidelityGuard -> guardCloudOutput(step, text, stepOutcome)
+                    else -> stepOutcome
+                }
+                logStepOutcome(step, startedAtMs, outcome, benchmarkContext, benchmarkCorrelationId)
                 when (outcome) {
                     is CleanupStepOutcome.Success -> {
                         cursor.recordSuccess(index, nowMs())
-                        callback(PostProcessor.Result(outcome.text, null, outcome.partial, outcome.sections))
+                        val formatting = if (spokenLanguage == "en" && outcome.partial == null &&
+                            (styleIntent == CleanupStyleIntent.NATURAL || styleIntent == CleanupStyleIntent.STRUCTURED)
+                        ) SpokenFormatting.apply(text, outcome.text) else null
+                        callback(
+                            PostProcessor.Result(
+                                text = formatting?.text ?: outcome.text,
+                                error = null,
+                                partial = outcome.partial,
+                                sections = outcome.sections,
+                                explicitTerminalPeriod = formatting?.explicitTerminalPeriod == true,
+                                processing = CleanupProcessing(
+                                    profile = profile,
+                                    stepGroup = step.group,
+                                    partial = outcome.partial,
+                                    sections = outcome.sections,
+                                    stepIndex = index,
+                                ),
+                            )
+                        )
                     }
                     is CleanupStepOutcome.Rejected -> {
-                        // The provider worked, so remember it; only its content was refused.
-                        cursor.recordSuccess(index, nowMs())
-                        callback(PostProcessor.Result(null, "Cloud cleanup output rejected (${outcome.reason.name})"))
+                        val reason = "Cloud cleanup output rejected (${outcome.reason.name})"
+                        val changedMeaning = outcome.reason == FidelityViolation.NUMERIC_DIVERGENCE ||
+                            outcome.reason == FidelityViolation.SEMANTIC_DIVERGENCE
+                        if (styleIntent != null && changedMeaning) {
+                            firstFidelityFailure = firstFidelityFailure ?: reason
+                            attempt(index + 1, reason, anyCompatibleAttempted = true)
+                        } else {
+                            // Legacy terminal rejections still mark provider availability.
+                            if (firstFidelityFailure == null) cursor.recordSuccess(index, nowMs())
+                            callback(PostProcessor.Result(null, firstFidelityFailure ?: reason))
+                        }
                     }
-                    is CleanupStepOutcome.StepFailed -> attempt(index + 1, outcome.message)
-                    is CleanupStepOutcome.ConnectionFailed -> attempt(nextGroupStart(index), outcome.message)
+                    is CleanupStepOutcome.StepFailed -> {
+                        // Local validation already falls through as a step failure.
+                        val message = outcome.message
+                        if (styleIntent != null && step.group == CleanupStepGroup.LOCAL_LLM &&
+                            (message == "Local cleanup output rejected (NUMERIC_DIVERGENCE)" ||
+                                message == "Local cleanup output rejected (SEMANTIC_DIVERGENCE)")
+                        ) {
+                            firstFidelityFailure = firstFidelityFailure ?: message
+                        }
+                        attempt(index + 1, message, anyCompatibleAttempted = true)
+                    }
+                    is CleanupStepOutcome.ConnectionFailed -> attempt(nextGroupStart(index), outcome.message, anyCompatibleAttempted = true)
                     is CleanupStepOutcome.Cancelled -> callback(PostProcessor.Result(null, "Cleanup cancelled"))
                 }
             }
         }
 
-        attempt(startIndex, null)
+        attempt(startIndex, null, anyCompatibleAttempted = false)
+    }
+
+    internal fun stepProcessingProfile(
+        step: CleanupStep,
+        styleIntent: CleanupStyleIntent?,
+        localPrompt: String,
+    ): CleanupProcessingProfile? = when (step.group) {
+        CleanupStepGroup.LOCAL_LLM -> LocalCleanupProvider.processingProfileFor(styleIntent, localPrompt)
+        CleanupStepGroup.OMNIROUTE,
+        CleanupStepGroup.OPENAI_DIRECT,
+        CleanupStepGroup.ANTHROPIC_DIRECT,
+        CleanupStepGroup.GEMINI_DIRECT,
+        -> if (styleIntent == CleanupStyleIntent.VERBATIM) null else CleanupProcessingProfile.CLOUD_PROMPT
     }
 
     /** Applies [CloudCleanupFidelityGuard] to a cloud step's successful output (never LOCAL_LLM). */
-    internal fun guardCloudOutput(step: CleanupStep, rawText: String, outcome: CleanupStepOutcome): CleanupStepOutcome {
+    internal fun guardCloudOutput(
+        step: CleanupStep,
+        rawText: String,
+        outcome: CleanupStepOutcome,
+        structured: Boolean = false,
+    ): CleanupStepOutcome {
         if (outcome !is CleanupStepOutcome.Success || step.group == CleanupStepGroup.LOCAL_LLM) return outcome
-        return when (val verdict = CloudCleanupFidelityGuard.check(rawText, outcome.text)) {
+        val verdict = if (structured) CloudCleanupFidelityGuard.checkStructured(rawText, outcome.text)
+        else CloudCleanupFidelityGuard.check(rawText, outcome.text)
+        return when (verdict) {
             is FidelityVerdict.Ok -> outcome
             is FidelityVerdict.Rejected -> CleanupStepOutcome.Rejected(verdict.reason)
         }
@@ -846,12 +943,13 @@ object CleanupWaterfallExecutor {
     /**
      * The model was handed digits but may spell them back out ("8:30" -> "eight thirty"), which
      * [NumericPreservationVerifier] accepts as the same values. Normalize the accepted output once
-     * more so the user gets the digits the input already had. The normalized text is used only when
-     * its values equal the input's exactly; otherwise the model's text is kept unchanged.
+     * more so the user gets digits for the preserved quantities, including a resolved correction.
      */
     internal fun redigitize(normalization: SpokenNumberNormalization, accepted: String): String {
         val renormalized = SpokenNumberNormalizer.normalize(accepted)
-        return if (renormalized.semanticValues == normalization.semanticValues) renormalized.text else accepted
+        return if (renormalized.text != accepted &&
+            NumericPreservationVerifier.verify(normalization, renormalized.text) is NumericPreservation.Valid
+        ) renormalized.text else accepted
     }
 
     /**

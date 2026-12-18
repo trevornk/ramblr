@@ -1,5 +1,6 @@
 package com.trevornk.ramblr
 
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
 import android.text.InputType
@@ -41,9 +42,6 @@ class CloudProviderActivity : BaseSettingsActivity() {
     private lateinit var cloudTranscriptionRowSub: TextView
     private lateinit var cloudCleanupSwitch: MaterialSwitch
     private lateinit var cloudCleanupRowSub: TextView
-    private lateinit var modeRadioGroup: RadioGroup
-    private lateinit var modeRadioButtons: Map<DictationMode, MaterialRadioButton>
-    private lateinit var modeCustomNote: TextView
     private lateinit var localFallbackSwitch: MaterialSwitch
     private lateinit var localFallbackRowSub: TextView
     private lateinit var cloudFallbackSwitch: MaterialSwitch
@@ -78,8 +76,6 @@ class CloudProviderActivity : BaseSettingsActivity() {
                 "one that can do the job. On-device always works as a base, no setup needed."
         ))
 
-        // The accounts themselves come first: they are what this screen is for. The presets and
-        // per-feature overrides further down only decide which side uses them.
         root.addView(sectionHeader("Cloud provider chain"))
 
         chainContainer = vertical(0)
@@ -97,7 +93,7 @@ class CloudProviderActivity : BaseSettingsActivity() {
             promptAddOrEditEntry(null) { newEntry -> saveChain(ProviderChainEditing.addCloud(currentChain().entries, newEntry)) }
         })
 
-        root.addView(sectionHeader("Fallback behavior"))
+        val fallbackHeading = sectionHeader("Fallback behavior").also { root.addView(it) }
         root.addView(explainer("What happens when the chosen provider fails."))
 
         localFallbackSwitch = MaterialSwitch(this).apply { isClickable = false }
@@ -114,41 +110,16 @@ class CloudProviderActivity : BaseSettingsActivity() {
         cloudFallbackRowSub = cloudFallbackRow.findViewWithTag("subtitle")
         root.addView(cloudFallbackRow)
 
-        // Also offered on the main screen's "Dictation mode" row; both go through
-        // DictationModePresets, so they can't disagree.
-        root.addView(sectionHeader("Dictation mode"))
-        root.addView(explainer("Pick how your speech is turned into text and cleaned up. Fine-tune it below if needed."))
-
-        modeRadioGroup = RadioGroup(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(4), dp(24), dp(8))
-        }
-        modeRadioButtons = DICTATION_MODE_OPTIONS.associateWith { mode ->
-            MaterialRadioButton(this).apply {
-                text = modeLabel(mode)
-                id = View.generateViewId()
-                minHeight = dp(48)
-                buttonTintList = ColorStateList.valueOf(attrColor(com.google.android.material.R.attr.colorPrimary))
-                setOnClickListener { applyMode(mode) }
-            }
-        }
-        modeRadioButtons.values.forEach { modeRadioGroup.addView(it) }
-        root.addView(modeRadioGroup)
-
-        modeCustomNote = TextView(this).apply {
-            text = ""
-            textSize = 13f
-            setTextColor(attrColor(android.R.attr.textColorSecondary))
-            setPadding(dp(24), 0, dp(24), dp(12))
-            visibility = View.GONE
-        }
-        root.addView(modeCustomNote)
+        root.addView(settingsRow(
+            getString(R.string.dictation_guided_title),
+            getString(R.string.dictation_guided_subtitle),
+        ) {
+            startActivity(Intent(this, DictationPresetsActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        })
 
         root.addView(sectionHeader("Mix and match"))
-        root.addView(explainer(
-            "Normally set by the preset above. Change these only for a mix, like cloud " +
-                "transcription with on-device cleanup."
-        ))
+        root.addView(explainer("Choose where transcription and cleanup run independently."))
 
         cloudTranscriptionSwitch = MaterialSwitch(this).apply { isClickable = false }
         val transcriptionRow = settingsRow(
@@ -179,6 +150,9 @@ class CloudProviderActivity : BaseSettingsActivity() {
         setContentView(ScrollView(this).apply {
             setBackgroundColor(attrColor(android.R.attr.colorBackground))
             addView(root)
+            if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_SHOW_FALLBACK, false)) {
+                post { scrollTo(0, fallbackHeading.top) }
+            }
         })
 
         refresh()
@@ -210,34 +184,7 @@ class CloudProviderActivity : BaseSettingsActivity() {
         localFallbackRowSub.text = localFallbackSubtitle()
         cloudFallbackSwitch.isChecked = DictationModeToggle.allowCloudFallback(this)
         cloudFallbackRowSub.text = cloudFallbackSubtitle()
-
-        refreshModeSelection()
     }
-
-    private fun currentMode(): DictationMode = DictationModePresets.current(this)
-
-    private fun refreshModeSelection() {
-        val mode = currentMode()
-        // Through the group, never per-button: clearing a radio with isChecked = false leaves
-        // RadioGroup's checked id pointing at it, and re-tapping that preset then made the group
-        // uncheck it again under the user's finger.
-        val button = modeRadioButtons[mode]
-        if (button == null) modeRadioGroup.clearCheck() else modeRadioGroup.check(button.id)
-        if (mode == DictationMode.CUSTOM) {
-            modeCustomNote.visibility = View.VISIBLE
-            modeCustomNote.text = "Custom — transcription and cleanup are set independently below."
-        } else {
-            modeCustomNote.visibility = View.GONE
-        }
-    }
-
-    /** Applies a mode preset -- see [DictationModePresets.apply]. */
-    private fun applyMode(mode: DictationMode) {
-        DictationModePresets.apply(this, mode)
-        refresh()
-    }
-
-    private fun modeLabel(mode: DictationMode): String = DictationModePresets.label(mode)
 
     /** Only cloud-capable entries are ever shown as rows here: LOCAL is the undeletable floor
      *  (see kdoc above and [ProviderChain.withLocalFloor]) and this screen is specifically titled
@@ -868,12 +815,12 @@ class CloudProviderActivity : BaseSettingsActivity() {
     }
 
     companion object {
-        private const val LP_WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
+        private const val EXTRA_SHOW_FALLBACK = "show_fallback"
 
-        /** Presets shown as radio options on the Dictation mode section, in display order.
-         *  [DictationMode.CUSTOM] deliberately has no radio button -- it's a derived state
-         *  reachable only by hand-editing the per-feature overrides below, never picked directly. */
-        private val DICTATION_MODE_OPTIONS = DictationModePresets.OPTIONS
+        internal fun fallbackIntent(context: android.content.Context) =
+            Intent(context, CloudProviderActivity::class.java).putExtra(EXTRA_SHOW_FALLBACK, true)
+
+        private const val LP_WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
 
         /** Category subtitle for MainActivity's Cloud row (#95 Phase 3), e.g. "1 provider
          *  configured" or "Not configured". Counts only cloud-capable entries -- the same LOCAL-

@@ -127,10 +127,9 @@ object SnippetsToggle {
  * identically everywhere it is consulted.
  */
 object SnippetRuntimeSupport {
-    fun expand(context: Context, text: String): String {
-        if (!SnippetsToggle.isEnabled(context)) return text
-        val entries = SnippetsStore.load(context)
-        if (entries.isEmpty()) return text
-        return SnippetExpander.expand(text, entries)
-    }
+    internal fun activeSnippets(context: Context): List<SnippetEntry> =
+        if (SnippetsToggle.isEnabled(context)) SnippetsStore.load(context) else emptyList()
+
+    fun expand(context: Context, text: String): String =
+        SnippetExpander.expand(text, activeSnippets(context))
 }

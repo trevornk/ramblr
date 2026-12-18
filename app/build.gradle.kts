@@ -1,4 +1,6 @@
+import com.android.build.api.artifact.SingleArtifact
 import java.util.Properties
+import javax.xml.parsers.DocumentBuilderFactory
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -6,13 +8,17 @@ plugins {
     id("com.android.application")
 }
 
+val localBench440 = providers.gradleProperty("ramblrLocalBench440").map(String::toBooleanStrict).getOrElse(false)
+val localBenchApplicationId = "com.trevornk.ramblr.w3440"
+if (localBench440) layout.buildDirectory.set(layout.projectDirectory.dir("build/local-bench-440"))
+
 // Optional self-hosted OmniRoute-style cleanup gateway (see OmniRoute.kt / ADR-0001). Never
 // committed: read from local.properties (gitignored, machine-local) so a public clone builds
 // fine with this feature simply dormant. Set OMNIROUTE_BASE_URL=https://your-gateway/v1 in your
 // own local.properties to enable it for your own builds only.
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
-    if (file.exists()) file.inputStream().use { load(it) }
+    if (!localBench440 && file.exists()) file.inputStream().use { load(it) }
 }
 val omniRouteBaseUrl: String = (localProperties.getProperty("OMNIROUTE_BASE_URL") ?: "").trim()
 
@@ -40,7 +46,7 @@ val onnxRuntimeAar: Configuration = configurations.create("onnxRuntimeAar") {
 // and the release-signed APK that F-Droid verifies against is published to GitHub Releases.
 val keystoreProperties = Properties().apply {
     val file = rootProject.file("keystore.properties")
-    if (file.exists()) file.inputStream().use { load(it) }
+    if (!localBench440 && file.exists()) file.inputStream().use { load(it) }
 }
 val hasReleaseSigning = keystoreProperties.getProperty("storeFile") != null
 
@@ -62,9 +68,9 @@ android {
 
     buildTypes {
         debug {
-            // Dev/benchmarking build (Trevor's request): same applicationId as the release
-            // build, matching the established sideload workflow (uninstall/reinstall in place,
-            // no side-by-side app). Debuggable is AGP's default for this build type already,
+            if (localBench440) applicationIdSuffix = ".w3440"
+            // The default debug build keeps the release applicationId for the established
+            // sideload workflow. Debuggable is AGP's default for this build type already,
             // which is the actual point of this variant: it makes
             // `adb shell run-as com.trevornk.ramblr` work, so benchmark_log.jsonl and
             // quality_log.jsonl (both under filesDir, private-app storage) can be pulled
@@ -101,6 +107,10 @@ android {
             // GGML_COMMIT for the native library.
             vcsInfo.include = false
         }
+    }
+
+    if (localBench440) {
+        sourceSets.maybeCreate("githubDebug").manifest.srcFile("src/localBench440/AndroidManifest.xml")
     }
 
     defaultConfig {
@@ -269,13 +279,55 @@ kotlin {
 // AGP 9 removed the legacy android.applicationVariants API this used to hang off; the
 // replacement is the androidComponents Variant API (VariantOutput.outputFileName).
 androidComponents {
+    beforeVariants { variant ->
+        if (localBench440 && variant.name != "githubDebug") variant.enable = false
+    }
     onVariants { variant ->
+        if (localBench440) {
+            val verification = tasks.register<VerifyLocalBenchManifest>("verifyLocalBench440Manifest") {
+                expectedApplicationId.set(localBenchApplicationId)
+            }
+            variant.artifacts.use(verification)
+                .wiredWithFiles(VerifyLocalBenchManifest::inputManifest, VerifyLocalBenchManifest::outputManifest)
+                .toTransform(SingleArtifact.MERGED_MANIFEST)
+        }
         variant.outputs.forEach { output ->
             val versionName = output.versionName.get()
+            val benchSuffix = if (localBench440) "-w3440-local" else ""
             output.outputFileName.set(
-                "Ramblr-$versionName-${variant.flavorName}-${variant.buildType}.apk",
+                "Ramblr-$versionName-${variant.flavorName}-${variant.buildType}$benchSuffix.apk",
             )
         }
+    }
+}
+
+// Packaging consumes the verified manifest. A failed invariant stops the opt-in build.
+abstract class VerifyLocalBenchManifest : DefaultTask() {
+    @get:Input abstract val expectedApplicationId: Property<String>
+    @get:InputFile abstract val inputManifest: RegularFileProperty
+    @get:OutputFile abstract val outputManifest: RegularFileProperty
+
+    @TaskAction fun verify() {
+        val input = inputManifest.get().asFile
+        val manifest = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        }.newDocumentBuilder().parse(input).documentElement
+        val androidNs = "http://schemas.android.com/apk/res/android"
+        check(manifest.getAttribute("package") == expectedApplicationId.get() &&
+            !manifest.hasAttributeNS(androidNs, "sharedUserId")) { "Wrong local bench app identity" }
+        val forbidden = setOf("INTERNET", "REQUEST_INSTALL_PACKAGES", "UPDATE_PACKAGES_WITHOUT_USER_ACTION", "WRITE_SECURE_SETTINGS")
+            .map { "android.permission.$it" }
+        val nodes = manifest.childNodes
+        for (index in 0 until nodes.length) {
+            val node = nodes.item(index) as? org.w3c.dom.Element ?: continue
+            if (!node.tagName.startsWith("uses-permission")) continue
+            val permission = node.getAttributeNS(androidNs, "name")
+            check(permission !in forbidden) { "Local bench requests $permission" }
+        }
+        val output = outputManifest.get().asFile
+        output.parentFile.mkdirs()
+        input.copyTo(output, overwrite = true)
     }
 }
 
@@ -442,11 +494,10 @@ tasks.matching { it.name.matches(Regex("merge.*ReleaseNativeLibs")) }.configureE
     }
 }
 
-// Manual dev tool (issue #2): compares PostProcessor prompts against the real OpenAI API.
-// Deliberately NOT a dependency of `test`/`check`/`build` — it costs real API credits and
-// requires OPENAI_API_KEY, so it must only ever run when a developer invokes it directly.
+// Manual dev tool for provider prompt comparison (#2) and offline dictation quality replay (#425).
+// The provider mode costs real API credits. Neither mode is a dependency of test/check/build.
 // Usage: OPENAI_API_KEY=sk-... ./gradlew runEvalHarness --args="SIMPLE_PROMPT,DEV_PROMPT"
-// See the "Prompt eval harness" section of README.md.
+// See README.md for provider mode and transcription_eval/README-quality.md for offline replay.
 //
 // Task names became flavor-qualified once the "distribution" flavor dimension (self-update
 // mechanism) was added -- plain "testDebugUnitTest"/"compileDebugUnitTestKotlin" no longer
@@ -455,10 +506,9 @@ tasks.matching { it.name.matches(Regex("merge.*ReleaseNativeLibs")) }.configureE
 // pick, not a meaningful dependency on the github flavor's self-update code.
 tasks.register<JavaExec>("runEvalHarness") {
     group = "verification"
-    description = "Manual dev tool: runs eval_samples/ through PostProcessor prompts against " +
-        "the real OpenAI API and writes a before/after report. Costs real API credits; " +
-        "not part of build/test/check."
-    dependsOn("compileGithubDebugUnitTestKotlin")
+    description = "Replays saved dictation quality observations with --offline-quality, " +
+        "or compares prompts using paid provider APIs."
+    dependsOn("compileGithubDebugUnitTestKotlin", "processGithubDebugUnitTestJavaRes")
     mainClass.set("com.trevornk.ramblr.tools.EvalHarnessKt")
     classpath = tasks.named<Test>("testGithubDebugUnitTest").get().classpath
 }

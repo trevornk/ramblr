@@ -880,6 +880,18 @@ class DictationTextWriterTest {
     }
 
     @Test
+    fun `a failed merge refresh stops before reading or attempting any write transport`() {
+        val destination = FakeTextDestination(text = "draft", stale = true, paste = true, ime = true)
+        val result = DictationTextWriter.commit(destination, "dictated", destination::refresh, NO_PAUSE)
+
+        assertEquals(listOf("prepareForWrite", "refresh"), destination.calls)
+        assertEquals("draft", destination.text)
+        assertEquals(InjectMethod.NONE, result.method)
+        assertTrue(result.mergeSnapshotUnavailable)
+        assertFalse(shouldTryNextCandidate(result))
+    }
+
+    @Test
     fun `a non-lossy destination still writes directly with priorText and the caret`() {
         val d = FakeTextDestination(text = "abc def", selStart = 3, selEnd = 3)
         val result = DictationTextWriter.commit(d, "X", NO_PAUSE)

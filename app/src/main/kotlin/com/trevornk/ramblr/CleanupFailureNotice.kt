@@ -43,11 +43,12 @@ object CleanupFailureNotice {
     /**
      * Maps a raw [CleanupWaterfallExecutor] error string onto a short user-facing phrase.
      *
-     * Matched against the *whole* string rather than an exact equality, because the executor
-     * wraps the terminal step's message in an `"All cleanup steps failed: "` prefix (and cloud
-     * steps prepend `"HTTP <code>: "`), so the distinguishing token appears mid-string.
+     * Route notices require an exact token. Existing step diagnostics can appear inside
+     * executor or HTTP error prefixes.
      */
     fun summarize(error: String?): String {
+        if (error == PostProcessor.STYLE_UNAVAILABLE) return "style needs cloud cleanup"
+        if (error == PostProcessor.VERBATIM_TRANSLATION_UNAVAILABLE) return "Verbatim skips translation"
         val raw = error?.trim().orEmpty()
         if (raw.isEmpty()) return UNKNOWN_REASON
         return when {
@@ -61,6 +62,7 @@ object CleanupFailureNotice {
             raw.contains("META_REPLY") -> "model replied instead of cleaning up"
             raw.contains("ENTITY_LOST") -> "model changed a name"
             raw.contains("WORDS_INSERTED") -> "model added words you didn't say"
+            raw.contains("SEMANTIC_DIVERGENCE") -> "model changed the meaning"
             // Local engine outcomes.
             // Model-missing is the one failure the user can actually act on (re-download in
             // Settings), so it must not fall through to UNKNOWN_REASON. Two distinct strings

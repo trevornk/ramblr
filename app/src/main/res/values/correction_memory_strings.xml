@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="correction_manager">Phrase corrections</string>
+    <string name="correction_add">Add correction</string>
+    <string name="correction_edit">Edit correction</string>
+    <string name="correction_empty">No saved corrections</string>
+    <string name="correction_heard">Misheard phrase</string>
+    <string name="correction_intended">Exact replacement</string>
+    <string name="correction_package">App package (optional)</string>
+    <string name="correction_package_help">Enter the exact app package for keyboard dictation (e.g. com.example.notes). Leave blank for all apps.</string>
+    <string name="correction_all_apps">All apps</string>
+    <string name="correction_preview">Whole-phrase replacement\n%1$s</string>
+    <string name="correction_rule_label">“%1$s” → “%2$s”\n%3$s</string>
+    <string name="correction_save">Save correction</string>
+    <string name="correction_reject">Cancel</string>
+    <string name="correction_close">Close</string>
+    <string name="correction_delete">Delete</string>
+    <string name="correction_delete_title">Delete this correction?</string>
+    <string name="correction_invalid_heard">Enter up to 8 words and 120 characters on one line.</string>
+    <string name="correction_invalid_intended">Enter a replacement of up to 120 characters on one line.</string>
+    <string name="correction_invalid_package">Enter a package such as com.example.notes or leave this blank.</string>
+    <string name="correction_no_op">Change the spelling or capitalization to save a correction.</string>
+    <string name="correction_duplicate">A correction for this phrase and app scope already exists.</string>
+    <string name="correction_capacity">Delete a saved correction before adding another.</string>
+    <string name="correction_missing">This correction has already been removed.</string>
+    <string name="correction_store_error">Couldn’t access saved corrections.</string>
+</resources>

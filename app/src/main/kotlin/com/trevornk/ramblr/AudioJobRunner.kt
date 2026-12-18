@@ -90,6 +90,7 @@ internal class AudioJobRunner(
             val vocabulary = VocabularyTerms.parse(prefs.getString("custom_vocabulary_terms", VocabularyTerms.DEFAULT_SERIALIZED))
             val texts = ArrayList<String>(chunks.size)
             var routeIndex = 0
+            var spokenLanguage = language
             for (chunk in chunks) {
                 if (isCancelled(id)) throw Stop(null)
                 val chunkFile = if (chunks.size == 1) pcm else File(workDir, "${id}_${chunk.index}.pcm").also {
@@ -117,6 +118,9 @@ internal class AudioJobRunner(
                     if (r.cancelled) throw Stop(null)
                     texts += r.text ?: throw Stop(JobFailure.TRANSCRIPTION_FAILED)
                     routeIndex = r.routeIndex
+                    if (plan.routes[routeIndex] == AudioRoute.Local && local?.spokenLanguage(language) == null) {
+                        spokenLanguage = null
+                    }
                 } finally {
                     if (chunkFile !== pcm) chunkFile.delete()
                 }
@@ -131,7 +135,7 @@ internal class AudioJobRunner(
             if (isCancelled(id)) throw Stop(null)
 
             // ---- cleanup ------------------------------------------------------------------------
-            val cleanup = cleanUp(id, raw)
+            val cleanup = cleanUp(id, raw, spokenLanguage)
 
             // ---- deliver ------------------------------------------------------------------------
             val finalText = cleanup.cleaned ?: raw
@@ -298,8 +302,17 @@ internal class AudioJobRunner(
 
     /** Same toggle, chain, prompt and vocabulary as live dictation; applied piece by piece because
      *  a long transcript is far beyond a cleanup model's context window. */
-    private fun cleanUp(id: String, raw: String): CleanupOutcome {
+    private fun cleanUp(id: String, raw: String, spokenLanguage: String?): CleanupOutcome {
         if (!PostProcessingToggle.shouldRunCleanup(PostProcessingToggle.isEnabled(context))) return CleanupOutcome(null, false)
+        val prefs = context.getSharedPreferences("ramblr", Context.MODE_PRIVATE)
+        val savedStyleKey = prefs.getString("cleanup_style", null)
+        val savedPrompt = PostProcessor.effectiveSavedPrompt(prefs.getString("post_processing_prompt", null), savedStyleKey)
+        val styleIntent = PostProcessor.styleIntent(savedStyleKey, savedPrompt)
+        if (styleIntent == CleanupStyleIntent.VERBATIM) {
+            Log.i(TAG, "Audio cleanup profile=${CleanupProcessingProfile.VERBATIM_BYPASS}")
+            return CleanupOutcome(null, false)
+        }
+
         val chain = ProviderChainRuntime.effectiveChainForCleanup(
             ProviderChainStore.load(context), CloudFeatureToggle.cleanupEnabled(context), DictationModeToggle.allowLocalFallback(context),
         )
@@ -307,15 +320,18 @@ internal class AudioJobRunner(
         if (waterfall.steps.isEmpty()) return CleanupOutcome(null, false)
 
         event(id, JobEvent.CleaningStarted)
-        val prefs = context.getSharedPreferences("ramblr", Context.MODE_PRIVATE)
         val vocabulary = VocabularyTerms.parse(prefs.getString("custom_vocabulary_terms", VocabularyTerms.DEFAULT_SERIALIZED))
-        val savedPrompt = PostProcessor.effectiveSavedPrompt(prefs.getString("post_processing_prompt", null), prefs.getString("cleanup_style", null))
         val prompt = PostProcessor.withKeepLanguage(PostProcessor.interpolateVocabulary(savedPrompt, vocabulary))
         val cursor = CleanupWaterfallCursor()
 
         val tally = CleanupSectionTally()
-        val localPrompt = LocalCleanupProvider.selectedSystemPrompt(context)
-        val localTerminal = waterfall.steps.lastOrNull()?.group == CleanupStepGroup.LOCAL_LLM
+        val localModel = if (waterfall.usesLocalLlm() &&
+            LocalCleanupProvider.supportsStyleIntent(styleIntent, LocalCleanupProvider.RENDERED_SIMPLE_PROMPT)
+        ) LocalCleanupProvider.selectedModel(context) else null
+        val localPrompt = localModel?.let(LocalCleanupProvider::systemPromptFor)
+            ?: LocalCleanupProvider.RENDERED_SIMPLE_PROMPT
+        val localEligible = localModel != null && LocalCleanupProvider.supportsStyleIntent(styleIntent, localPrompt)
+        val localTerminal = localEligible && waterfall.steps.lastOrNull()?.group == CleanupStepGroup.LOCAL_LLM
         val out = ArrayList<String>()
         // Pieces for a local chain are split into model-sized chunks by the executor itself (#325);
         // this only bounds how much one waterfall run (and its latch) covers.
@@ -332,21 +348,31 @@ internal class AudioJobRunner(
                 cancelHolder = inFlight,
                 credentialLookup = { kind -> ProviderCredentialStore.getLegacyByKind(context, kind) },
                 entryCredentialLookup = { entryId -> ProviderCredentialStore.get(context, entryId) },
-                localModelPath = { ModelDownloader.localCleanupModelFile(context, LocalCleanupProvider.selectedModel(context))?.absolutePath },
+                localModelPath = { localModel?.let { ModelDownloader.localCleanupModelFile(context, it)?.absolutePath } },
                 localPrompt = localPrompt,
                 localVocabulary = vocabulary,
                 temperatureCacheContext = context.applicationContext,
                 localStepBudgetMs = TranscriptChunker.localStepBudgetMsFor(waterfall),
+                styleIntent = styleIntent,
+                spokenLanguage = spokenLanguage,
             ) { r -> result = r; latch.countDown() }
             if (!latch.await(TranscriptChunker.pieceTimeoutSecondsFor(waterfall), TimeUnit.SECONDS)) inFlight.cancel()
             if (isCancelled(id)) throw Stop(null)
+            val processing = result?.processing
+            if (result?.isStyleUnavailable == true) {
+                Log.w(TAG, "Audio cleanup unavailable: ${CleanupFailureNotice.summarize(result.error)}")
+                return CleanupOutcome(null, failed = true)
+            }
+            if (processing != null) {
+                Log.i(TAG, "Audio cleanup profile=${processing.profile} group=${processing.stepGroup} partial=${processing.partial}")
+            }
             val cleaned = result?.text?.takeIf { it.isNotBlank() }
             // A piece is cleaned, partly cleaned (a chunked on-device run that left some chunks
             // raw, #325 -- its text is the cleaned+raw mix) or raw. The tally keeps the section
             // counts so the job can say "partly cleaned" instead of "cleanup failed".
             if (cleaned != null) {
                 out += cleaned
-                tally.pieceCleaned(result?.sections)
+                tally.pieceCleaned(processing?.sections)
             } else {
                 out += piece
                 // A raw piece would have been cleaned chunk by chunk on a terminal on-device step.

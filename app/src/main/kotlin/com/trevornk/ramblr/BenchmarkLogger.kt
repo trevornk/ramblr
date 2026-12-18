@@ -1,9 +1,12 @@
 package com.trevornk.ramblr
 
 import android.content.Context
+import java.io.BufferedReader
 import java.io.File
+import java.io.Writer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -23,48 +26,14 @@ data class BenchmarkStage(
      *  usage data, instead of only being able to infer it indirectly from wall-clock timing next
      *  to a separately-remembered "I had it on" recollection. */
     val compressedUpload: Boolean? = null,
-    /**
-     * Why this stage failed, or null on success (#138). The provider's own message is the whole
-     * point: before this existed a failure was recorded as a bare `"success": false`, so 21
-     * failures across 910 real records carried zero diagnostic signal and it was impossible to
-     * tell a bad key from a rate limit from a genuine timeout after the fact. The detail already
-     * existed on [CleanupStepOutcome] and was written to logcat -- which is a ring buffer that
-     * rotates within hours, while THIS file is the durable artifact. Exactly backwards.
-     *
-     * Always pass this through [sanitizeError]: provider error envelopes can echo request
-     * content, and this log is deliberately length-only (see [BenchmarkLogger]'s privacy note).
-     */
+    /** In-memory diagnostic detail. Durable timing records serialize this key as null. */
     val error: String? = null,
 )
 
-/**
- * Maximum length of a stored [BenchmarkStage.error]. Long enough for a status line plus a real
- * provider message, short enough that a response body echoing a long dictation can't be
- * reconstructed from it.
- */
+/** Maximum length of a normalized diagnostic message. */
 const val MAX_ERROR_DETAIL_CHARS = 200
 
-/**
- * Scrubs a provider failure message for the length-only benchmark log (#138).
- *
- * [BenchmarkLogger] stores lengths, timings and model ids -- never transcript content -- which is
- * why raw/cleaned text pairs live in the separate [QualityLogger] instead, itself gated behind an
- * off-by-default toggle (`quality_log_enabled`, #191). A provider's
- * error body can quote the request that caused it.
- *
- * **What this does and does not guarantee.** Collapsing whitespace is a correctness guarantee:
- * JSONL is line-oriented, so an embedded newline would split one record into two unparseable
- * fragments. Truncation, however, only *bounds* content exposure to [MAX_ERROR_DETAIL_CHARS] --
- * it does not eliminate it, because a body that echoes the request still leaks its first
- * [MAX_ERROR_DETAIL_CHARS] characters. There is no cap that is simultaneously useful for
- * diagnosis and provably content-free, since the useful part ("invalid x-api-key", "rate limit
- * exceeded") and the risky part (an echoed prompt) arrive in the same string.
- *
- * That tradeoff is acceptable here because this file is app-private and never uploaded, but it
- * is a real consideration before sharing a benchmark log. If zero content risk is ever required,
- * the fix is to log the status code and exception class only and drop provider prose entirely --
- * strictly less diagnostic value, which is the whole reason it isn't the default.
- */
+/** Bounds diagnostic detail in memory. Provider messages can contain request content. */
 fun sanitizeError(raw: String?): String? {
     val collapsed = raw?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
     if (collapsed.isEmpty()) return null
@@ -72,38 +41,31 @@ fun sanitizeError(raw: String?): String? {
     else collapsed.take(MAX_ERROR_DETAIL_CHARS) + "..."
 }
 
-/**
- * End-to-end, user-perceived pipeline timing for one dictation (#115). Unlike [BenchmarkStage]
- * (which times a single provider round-trip), this is the "speech ended -> text appears in the
- * focused field" timeline Trevor actually cares about optimizing before any #107/#109 tuning
- * decision -- every field here is elapsed milliseconds *from the stop tap*, not a duration of one
- * sub-stage, so they're directly comparable to each other and to [BenchmarkStage.latencyMs]
- * without a reader needing to reconstruct absolute timestamps first.
- *
- * All fields are individually optional: a given dictation may fail or short-circuit before later
- * stages run (e.g. no speech detected never reaches injection), and this must degrade gracefully
- * to partial data rather than requiring a caller fabricate a value for a stage that never
- * happened.
- *
- * Transcription/cleanup stage start/end are already covered by [BenchmarkStage.latencyMs] on the
- * existing `transcription`/`cleanup` entries sharing this line's correlationId -- deliberately
- * not duplicated here.
- */
+/** Monotonic offsets from stop. Preview dwell and the local ASR spans are durations. */
 data class PipelineStage(
-    /** Stop tap -> the recording reader thread finished draining/releasing the AudioRecord and
-     *  handed off the captured PCM (i.e. [WhisperAccessibilityService.onRecordingFinished]). */
     val stopToDrainMs: Long? = null,
-    /** Stop tap -> the final [WhisperAccessibilityService.injectText] attempt started (i.e. the
-     *  cleaned/raw text is decided and injection into the focused field begins). */
     val injectionAttemptMs: Long? = null,
-    /** Which [InjectMethod] this dictation actually resolved to -- DIRECT (typed straight into the
-     *  node), FROM_CLIPBOARD (pasted), or NONE (clipboard-only fallback, user must paste manually).
-     *  Stored as the enum's plain name string so this schema never takes a hard dependency on
-     *  [InjectMethod] living in this module. */
     val injectMethod: String? = null,
-    /** Stop tap -> injection fully resolved (success or clipboard fallback) -- the real
-     *  end-to-end number this whole stage exists to measure. */
+    /** Legacy #115 overlay injection resolution, including clipboard fallback. */
     val totalMs: Long? = null,
+    val route: DeliveryRoute? = null,
+    val outcome: DeliveryOutcome? = null,
+    val stopOrigin: StopOrigin? = null,
+    val lastAudioOffsetMs: Long? = null,
+    val recognitionDoneMs: Long? = null,
+    val cleanupDoneMs: Long? = null,
+    val transportDoneMs: Long? = null,
+    val destinationChangedMs: Long? = null,
+    val destinationPreDrawMs: Long? = null,
+    val previewDwellMs: Long? = null,
+    val terminalMs: Long? = null,
+    val localModelReadyMs: Long? = null,
+    val localModelLoadLockMs: Long? = null,
+    val localRecognizerReadLockMs: Long? = null,
+    val localVadSetupMs: Long? = null,
+    val localPcmAndVadMs: Long? = null,
+    val localDecodeMs: Long? = null,
+    val cleanupStartMs: Long? = null,
 )
 
 /**
@@ -150,8 +112,7 @@ data class CloudLiveStage(
     /** End of audio to final: `activityEndedAtMs` -> `finalAtMs`. The headline number the whole
      *  live feature exists to reduce -- how long after the user stops talking the text lands. */
     val endOfAudioToFinalMs: Long? = null,
-    /** The live session's own failure message, always routed through [sanitizeError] first
-     *  (same bounded-exposure tradeoff [BenchmarkStage.error] documents). Null on success. */
+    /** In-memory diagnostic detail. Durable timing records serialize this key as null. */
     val error: String? = null,
 )
 
@@ -294,13 +255,31 @@ object BenchmarkLogger {
         .put("compressedUpload", compressedUpload ?: JSONObject.NULL)
         // Additive (#138), same null-vs-missing convention as the keys above so the 910 existing
         // records stay parseable by any consumer that doesn't know this key.
-        .put("error", error ?: JSONObject.NULL)
+        .put("error", JSONObject.NULL)
 
     private fun PipelineStage.toJson(): JSONObject = JSONObject()
         .put("stopToDrainMs", stopToDrainMs ?: JSONObject.NULL)
         .put("injectionAttemptMs", injectionAttemptMs ?: JSONObject.NULL)
         .put("injectMethod", injectMethod ?: JSONObject.NULL)
         .put("totalMs", totalMs ?: JSONObject.NULL)
+        .put("route", route?.name ?: JSONObject.NULL)
+        .put("outcome", outcome?.name ?: JSONObject.NULL)
+        .put("stopOrigin", stopOrigin?.name ?: JSONObject.NULL)
+        .put("lastAudioOffsetMs", lastAudioOffsetMs ?: JSONObject.NULL)
+        .put("recognitionDoneMs", recognitionDoneMs ?: JSONObject.NULL)
+        .put("cleanupDoneMs", cleanupDoneMs ?: JSONObject.NULL)
+        .put("transportDoneMs", transportDoneMs ?: JSONObject.NULL)
+        .put("destinationChangedMs", destinationChangedMs ?: JSONObject.NULL)
+        .put("destinationPreDrawMs", destinationPreDrawMs ?: JSONObject.NULL)
+        .put("previewDwellMs", previewDwellMs ?: JSONObject.NULL)
+        .put("terminalMs", terminalMs ?: JSONObject.NULL)
+        .put("localModelReadyMs", localModelReadyMs ?: JSONObject.NULL)
+        .put("localModelLoadLockMs", localModelLoadLockMs ?: JSONObject.NULL)
+        .put("localRecognizerReadLockMs", localRecognizerReadLockMs ?: JSONObject.NULL)
+        .put("localVadSetupMs", localVadSetupMs ?: JSONObject.NULL)
+        .put("localPcmAndVadMs", localPcmAndVadMs ?: JSONObject.NULL)
+        .put("localDecodeMs", localDecodeMs ?: JSONObject.NULL)
+        .put("cleanupStartMs", cleanupStartMs ?: JSONObject.NULL)
 
     private fun CloudLiveStage.toJson(): JSONObject = JSONObject()
         .put("outcome", outcome)
@@ -309,7 +288,38 @@ object BenchmarkLogger {
         .put("setupMs", setupMs ?: JSONObject.NULL)
         .put("firstInterimMs", firstInterimMs ?: JSONObject.NULL)
         .put("endOfAudioToFinalMs", endOfAudioToFinalMs ?: JSONObject.NULL)
-        .put("error", error ?: JSONObject.NULL)
+        .put("error", JSONObject.NULL)
+
+    /** Leaves historical records in place and strips their free-form provider diagnostics on export. */
+    internal fun writeExport(input: BufferedReader, output: Writer) {
+        input.lineSequence().forEach { line ->
+            val row = try {
+                JSONObject(line)
+            } catch (_: JSONException) {
+                return@forEach
+            }
+            for (key in listOf("transcription", "cleanup", "cloudLive")) {
+                row.optJSONObject(key)?.let { if (it.has("error")) it.put("error", JSONObject.NULL) }
+            }
+            output.write(row.toString())
+            output.write("\n")
+        }
+    }
+
+    internal fun exportFile(context: Context): File {
+        val folder = File(context.filesDir, "benchmark_export").apply { mkdirs() }
+        val destination = File(folder, FILE_NAME)
+        val staging = File.createTempFile("benchmark-", ".tmp", folder)
+        try {
+            logFile(context).bufferedReader().use { input ->
+                staging.bufferedWriter().use { output -> writeExport(input, output) }
+            }
+            check(staging.renameTo(destination))
+            return destination
+        } finally {
+            staging.delete()
+        }
+    }
 
     /** If [file] is at/over [ROTATE_AT_BYTES], truncates it down to its newest
      *  [KEEP_BYTES_AFTER_ROTATION] bytes, dropping any partial first line left over from the

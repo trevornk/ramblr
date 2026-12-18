@@ -28,6 +28,9 @@ import kotlin.concurrent.thread
 /** Voice-only IME shell. It deliberately contains no conventional key rows or typing features. */
 class RamblrImeService : InputMethodService() {
     companion object {
+        internal var debugInstance: RamblrImeService? = null
+            private set
+
         private const val TAG = "RamblrImeService"
         private const val PICKER_HOST_TAG = "ime_style_picker_host"
         internal const val MIC_PROGRESS_TAG = "ime_mic_progress"
@@ -128,6 +131,7 @@ class RamblrImeService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        if (BuildConfig.DEBUG) debugInstance = this
         CustomPersonaStore.ensureLegacySeeded(this)
         ProviderChainMigration.runIfNeeded(this)
         ProviderAccountMigration.runIfNeeded(this)
@@ -325,6 +329,7 @@ class RamblrImeService : InputMethodService() {
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        OwnedDelivery.cancel(DeliveryRoute.IME)
         super.onStartInput(attribute, restarting)
         // Android may restart or replace an editor without first hiding the IME. Never let the
         // old capture continue merely because the window stayed visible; its destination is gone.
@@ -379,6 +384,7 @@ class RamblrImeService : InputMethodService() {
     }
 
     override fun onFinishInput() {
+        OwnedDelivery.cancel(DeliveryRoute.IME)
         backspaceRepeater.release()
         closeStylePicker()
         loseLifecycle(ImeLifecycleLoss.INPUT_FINISHED)
@@ -392,6 +398,7 @@ class RamblrImeService : InputMethodService() {
     }
 
     override fun onWindowHidden() {
+        OwnedDelivery.cancel(DeliveryRoute.IME)
         backspaceRepeater.release()
         closeStylePicker()
         loseLifecycle(ImeLifecycleLoss.HIDDEN)
@@ -436,11 +443,17 @@ class RamblrImeService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        OwnedDelivery.cancel(DeliveryRoute.IME)
+        if (debugInstance === this) debugInstance = null
         getSharedPreferences("ramblr", MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(stylePrefsListener)
         loseLifecycle(ImeLifecycleLoss.DESTROYED)
         unregisterNetworkCallback()
         super.onDestroy()
     }
+
+    internal fun replayOwnedDelivery(binding: OwnedEditorBinding, text: String, timing: PipelineMeasurement): Boolean =
+        BuildConfig.DEBUG && isInputViewShown && binding.matches(editorIdentity) && runtime?.currentState() == RecordingStateMachine.State.IDLE &&
+            panelController?.replayOwnedDelivery(binding, text, timing) == true
 
     private fun ensureRuntime() {
         if (!editorPolicy.allowsDictation) return
@@ -463,6 +476,12 @@ class RamblrImeService : InputMethodService() {
                 check(Looper.myLooper() == Looper.getMainLooper()) { "InputConnection commit must run on main" }
                 (connection as android.view.inputmethod.InputConnection).commitText(text, 1)
             },
+            commitOwnedText = if (android.os.Build.VERSION.SDK_INT >= 33) { connection, text, attempt ->
+                val attributes = android.view.inputmethod.TextAttribute.Builder().setExtras(
+                    android.os.PersistableBundle().apply { putString(OwnedDelivery.ATTEMPT_KEY, attempt.key) }
+                ).build()
+                (connection as android.view.inputmethod.InputConnection).commitText(text, 1, attributes)
+            } else null,
             renderPartial = ::renderPartial,
             userMessage = ::showMessage,
             recordHistory = ::recordImeHistory,

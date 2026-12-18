@@ -79,13 +79,19 @@ object BackupManager {
      *  as the zip entry name. Returns the set of entry names actually written -- a fresh install
      *  with, say, no quality log yet simply omits that entry, the same "nothing there yet" spirit
      *  as [DataLogsActivity]'s existing shareBenchmarkLog/shareQualityLog empty-file guard. */
-    fun zipFiles(destination: File, sources: Map<String, File>): Set<String> {
+    fun zipFiles(destination: File, sources: Map<String, File>, redactBenchmark: Boolean = false): Set<String> {
         val written = mutableSetOf<String>()
         ZipOutputStream(destination.outputStream().buffered()).use { zipOut ->
             sources.forEach { (entryName, file) ->
                 if (!file.exists() || file.length() == 0L) return@forEach
                 zipOut.putNextEntry(ZipEntry(entryName))
-                file.inputStream().use { it.copyTo(zipOut) }
+                if (redactBenchmark && entryName == ENTRY_BENCHMARK_LOG) {
+                    val output = zipOut.bufferedWriter()
+                    file.bufferedReader().use { BenchmarkLogger.writeExport(it, output) }
+                    output.flush()
+                } else {
+                    file.inputStream().use { it.copyTo(zipOut) }
+                }
                 zipOut.closeEntry()
                 written += entryName
             }
@@ -94,7 +100,7 @@ object BackupManager {
     }
 
     fun createBackup(context: Context, destination: File): Set<String> =
-        zipFiles(destination, targetFiles(context))
+        zipFiles(destination, targetFiles(context), redactBenchmark = true)
 
     /** How many of the most recent backup files to keep in a backups directory; see
      *  [pruneOldBackups]. GH #123: "Backup all data" wrote a fresh timestamped zip on every tap

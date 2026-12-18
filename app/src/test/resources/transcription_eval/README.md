@@ -5,8 +5,9 @@ This directory defines the fixture corpus for the **manual** Gemini transcriptio
 deliberately shipped **empty**: `manifest.json` contains a placeholder, zero-entry `fixtures`
 array, and **no audio files are checked into this repository**.
 
-Nothing in this directory runs during `make test`, `./gradlew testGithubDebugUnitTest`, or CI.
-The benchmark is a `main()` entry point, never a JUnit test.
+The manual audio benchmark is a `main()` entry point and JUnit does not run it.
+The [offline dictation quality replay](README-quality.md) uses the synthetic text fixtures
+in this directory and has its own host unit tests.
 
 ## Why no audio is checked in
 

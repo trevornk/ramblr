@@ -138,7 +138,7 @@ class DictationHistoryStore(private val file: File, private val maxEntries: Int 
         val json = JSONObject(line)
         return DictationHistoryEntry(
             timestamp = json.getLong("timestamp"),
-            rawText = json.getString("rawText"),
+            rawText = if (json.isNull("rawText")) "" else json.getString("rawText"),
             cleanedText = if (json.isNull("cleanedText")) null else json.getString("cleanedText"),
             // json.isNull returns true both for an explicit JSON null and for a missing key
             // (Android's org.json), so a pre-#33 history line with no "paidFallbackGroup" key at

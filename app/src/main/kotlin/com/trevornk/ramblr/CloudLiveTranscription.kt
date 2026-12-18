@@ -20,6 +20,8 @@ interface CloudLiveTranscriptionSession {
 }
 
 fun interface CloudLiveTranscriptionSessionFactory {
+    val spokenLanguage: String? get() = null
+
     fun create(listener: CloudLiveTranscriptionListener): CloudLiveTranscriptionSession
 }
 

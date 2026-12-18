@@ -44,15 +44,17 @@ import kotlin.system.exitProcess
  *  byte-for-byte, so they're already covered above under those names — only the tone-filter
  *  personas with genuinely distinct prompt text (GANGSTER/SMART/TEACHER) are registered
  *  separately. */
-private val PROMPT_REGISTRY: Map<String, String> = mapOf(
-    "SIMPLE_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.SIMPLE_PROMPT, VocabularyTerms.DEFAULTS),
-    "DEV_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.DEV_PROMPT, VocabularyTerms.DEFAULTS),
-    "NATURAL_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.NATURAL_PROMPT, VocabularyTerms.DEFAULTS),
-    "STRUCTURED_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.STRUCTURED_PROMPT, VocabularyTerms.DEFAULTS),
-    "GANGSTER_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.GANGSTER_PROMPT, VocabularyTerms.DEFAULTS),
-    "SMART_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.SMART_PROMPT, VocabularyTerms.DEFAULTS),
-    "TEACHER_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.TEACHER_PROMPT, VocabularyTerms.DEFAULTS),
-)
+private val PROMPT_REGISTRY: Map<String, String> by lazy {
+    mapOf(
+        "SIMPLE_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.SIMPLE_PROMPT, VocabularyTerms.DEFAULTS),
+        "DEV_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.DEV_PROMPT, VocabularyTerms.DEFAULTS),
+        "NATURAL_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.NATURAL_PROMPT, VocabularyTerms.DEFAULTS),
+        "STRUCTURED_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.STRUCTURED_PROMPT, VocabularyTerms.DEFAULTS),
+        "GANGSTER_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.GANGSTER_PROMPT, VocabularyTerms.DEFAULTS),
+        "SMART_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.SMART_PROMPT, VocabularyTerms.DEFAULTS),
+        "TEACHER_PROMPT" to PostProcessor.interpolateVocabulary(PostProcessor.TEACHER_PROMPT, VocabularyTerms.DEFAULTS),
+    )
+}
 
 private const val DEFAULT_SAMPLES_DIR = "app/src/test/resources/eval_samples"
 
@@ -179,6 +181,12 @@ private fun callProviderTimed(provider: Provider, apiKey: String, model: String,
 }
 
 fun main(args: Array<String>) {
+    if (args.firstOrNull() == "--offline-quality") {
+        val status = DictationQualityReplay.runCli(args.drop(1))
+        if (status != 0) exitProcess(status)
+        return
+    }
+
     val available = Provider.entries.mapNotNull { provider ->
         val key = System.getenv(provider.apiKeyEnv)
         if (key.isNullOrBlank()) null else provider to key

@@ -217,7 +217,7 @@ class CloudLiveBenchmarkTest {
         assertEquals(90L, live.getLong("setupMs"))
         assertTrue("no interim ever arrived", live.isNull("firstInterimMs"))
         assertTrue("no final ever arrived", live.isNull("endOfAudioToFinalMs"))
-        assertEquals("socket closed mid-stream", live.getString("error"))
+        assertEquals(JSONObject.NULL, live.get("error"))
     }
 
     @Test

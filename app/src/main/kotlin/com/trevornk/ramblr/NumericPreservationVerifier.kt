@@ -1,6 +1,6 @@
 package com.trevornk.ramblr
 
-/** Result of exact, ordered semantic numeric preservation after local-model cleanup. */
+/** Result of semantic numeric preservation after local-model cleanup. */
 sealed class NumericPreservation {
     object Valid : NumericPreservation()
     data class Rejected(val detail: String) : NumericPreservation()
@@ -10,27 +10,17 @@ sealed class NumericPreservation {
  * Verifies that local cleanup returned exactly the normalized numeric sequence it received (#155).
  * Formatting is not identity: a ten-digit phone value may gain parentheses, spaces, or hyphens,
  * and a number may come back spelled as a word when it reads as the same value (#325).
- * Values may not change, disappear, duplicate, or reorder. Diagnostics contain counts only, never
- * transcript or model output.
+ * Ordered quantities are preserved, with an allowance for explicit spoken self-corrections.
+ * Diagnostics are fixed strings.
  */
 object NumericPreservationVerifier {
     fun verify(
         normalization: SpokenNumberNormalization,
         modelOutput: String,
     ): NumericPreservation {
-        val actual = NumericValueExtractor.extract(modelOutput)
-        if (actual == normalization.semanticValues) return NumericPreservation.Valid
-        // The model may hand a small number back as a word ("3 times" -> "three times", "1st" ->
-        // "first"): same value, different spelling. Read the output through the same normalizer
-        // the input went through and require the identical ordered values. A changed, dropped,
-        // duplicated or reordered number still fails, because it changes the normalized values too.
-        if (SpokenNumberNormalizer.normalize(modelOutput).semanticValues == normalization.semanticValues) {
-            return NumericPreservation.Valid
-        }
-        return NumericPreservation.Rejected(
-            "numeric sequence diverged (expected ${normalization.semanticValues.size} value(s), " +
-                "found ${actual.size})",
-        )
+        val detail = CleanupSemanticFidelity.checkNumeric(normalization.text, modelOutput)
+            ?: return NumericPreservation.Valid
+        return NumericPreservation.Rejected(detail)
     }
 }
 
@@ -52,7 +42,7 @@ internal object NumericValueExtractor {
      * A single dot is far more likely a decimal point than a phone separator, so `3.1415926`
      * keeps its decimal meaning while `212.555.3476` is treated as formatting.
      */
-    private fun isPhone(value: String): Boolean {
+    fun isPhone(value: String): Boolean {
         if (!PHONE.matches(value)) return false
         return value.count { it == '.' } != 1
     }
@@ -63,7 +53,7 @@ internal object NumericValueExtractor {
      * punctuation-only reformat must never read as a value change.
      */
     private const val SEP = "[ .-]?"
-    private const val PHONE_BODY =
+    const val PHONE_BODY =
         "(?:\\+?\\d{1,3}$SEP)?(?:\\(\\d{3}\\)$SEP|\\d{3}$SEP)?\\d{3}$SEP\\d{4}"
 
     private val PHONE = Regex(PHONE_BODY)

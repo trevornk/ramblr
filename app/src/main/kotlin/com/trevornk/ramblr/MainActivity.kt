@@ -36,7 +36,6 @@ class MainActivity : BaseSettingsActivity() {
     private lateinit var setupRowSub: TextView
     private lateinit var transcriptionRowSub: TextView
     private lateinit var cleanupRowSub: TextView
-    private lateinit var dictationModeRowSub: TextView
     private lateinit var cloudRowSub: TextView
     private lateinit var vocabularyRowSub: TextView
     private lateinit var invocationRowSub: TextView
@@ -78,6 +77,7 @@ class MainActivity : BaseSettingsActivity() {
         // enabled (its shouldShow signal clears) and strands the wizard before the
         // transcription/cleanup/streaming steps (#80). Fold-posture change while in system
         // Settings is the *normal* way this happens on a Fold.
+        walkthroughForced = savedInstanceState?.getBoolean(STATE_WALKTHROUGH_FORCED) ?: false
         onboardingIntroShown = savedInstanceState?.getBoolean(STATE_ONBOARDING_INTRO_SHOWN) ?: false
         // The invocation choice is persisted before leaving for mic/system settings. A process
         // recreation must resume that chosen path rather than asking the user to choose again.
@@ -110,18 +110,25 @@ class MainActivity : BaseSettingsActivity() {
         statusSubtitle = statusRow.findViewWithTag("subtitle")
         root.addView(statusRow)
 
+        root.addView(settingsRow(
+            getString(R.string.dictation_advanced_title),
+            getString(R.string.dictation_advanced_subtitle),
+        ) {
+            startActivity(Intent(this, AdvancedSettingsActivity::class.java))
+        })
+
         sections = vertical(0, 0)
         root.addView(sections)
 
         sections.addView(sectionHeader("Speech and text"))
 
-        // The same three presets as the radio group on Cloud providers (DictationModePresets),
-        // one tap from the top so the most common choice isn't buried two screens down.
-        val dictationModeRow = settingsRow("Dictation mode", "Checking...", icon = R.drawable.ic_settings_tune) {
-            promptDictationMode()
-        }
-        dictationModeRowSub = dictationModeRow.findViewWithTag("subtitle")
-        sections.addView(dictationModeRow)
+        sections.addView(settingsRow(
+            "Dictation mode",
+            getString(R.string.dictation_guided_subtitle),
+            icon = R.drawable.ic_settings_tune,
+        ) {
+            startActivity(Intent(this, DictationPresetsActivity::class.java))
+        })
 
         val transcriptionRow = settingsRow("Speech recognition", "Checking...", icon = R.drawable.ic_settings_mic) {
             startActivity(Intent(this, TranscriptionActivity::class.java))
@@ -331,55 +338,6 @@ class MainActivity : BaseSettingsActivity() {
         }
     }
 
-    /** Single-choice dialog over the same presets as Cloud providers' radio group, each option a
-     *  bold name over a lighter one-line explanation. A custom mix (set under Mix and match) has
-     *  no preset to tick, so nothing is checked then and the dialog says what picking one does. */
-    private fun promptDictationMode() {
-        val current = DictationModePresets.current(this)
-        val secondary = attrColor(android.R.attr.textColorSecondary)
-        val span = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-        lateinit var dialog: android.app.AlertDialog
-        val group = android.widget.RadioGroup(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(24), dp(8))
-        }
-        for (mode in DictationModePresets.OPTIONS) {
-            val parts = DictationModePresets.label(mode).split(" — ", limit = 2)
-            group.addView(com.google.android.material.radiobutton.MaterialRadioButton(this).apply {
-                id = View.generateViewId()
-                text = android.text.SpannableStringBuilder().apply {
-                    append(parts[0], android.text.style.StyleSpan(android.graphics.Typeface.BOLD), span)
-                    parts.getOrNull(1)?.let { detail ->
-                        append("\n")
-                        val start = length
-                        append(detail.replaceFirstChar { it.uppercase() })
-                        setSpan(android.text.style.RelativeSizeSpan(0.85f), start, length, span)
-                        setSpan(android.text.style.ForegroundColorSpan(secondary), start, length, span)
-                    }
-                }
-                isChecked = mode == current
-                setLineSpacing(dp(2).toFloat(), 1f)
-                setPadding(paddingLeft + dp(4), dp(10), paddingRight, dp(10))
-                buttonTintList = android.content.res.ColorStateList.valueOf(attrColor(com.google.android.material.R.attr.colorPrimary))
-                setOnClickListener {
-                    DictationModePresets.apply(this@MainActivity, mode)
-                    dialog.dismiss()
-                    refresh()
-                }
-            })
-        }
-        val message = "Where your speech is recognized and where AI cleanup runs. Whether cleanup runs at all " +
-            "is set under AI cleanup." +
-            if (current == DictationMode.CUSTOM) "\n\nYou have a custom mix from Cloud providers › Mix and match; " +
-                "picking a mode here replaces it." else ""
-        dialog = android.app.AlertDialog.Builder(this)
-            .setTitle("Dictation mode")
-            .setMessage(message)
-            .setView(ScrollView(this).apply { addView(group) })
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
     private fun floatingIconSubtitle(): String {
         // The on/off switch for the ring itself moved onto this screen, so say when it's hidden.
         if (IconHiddenState.isHidden(this)) return "Off — the ring is hidden"
@@ -410,6 +368,7 @@ class MainActivity : BaseSettingsActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_ONBOARDING_INTRO_SHOWN, onboardingIntroShown)
+        outState.putBoolean(STATE_WALKTHROUGH_FORCED, walkthroughForced)
     }
 
     override fun onDestroy() {
@@ -449,10 +408,6 @@ class MainActivity : BaseSettingsActivity() {
         }
         transcriptionRowSub.text = TranscriptionActivity.subtitle(this)
         cleanupRowSub.text = CleanupActivity.subtitle(this)
-        dictationModeRowSub.text = DictationModePresets.summary(
-            DictationModePresets.current(this),
-            cleanupOn = PostProcessingToggle.isEnabled(this),
-        )
         cloudRowSub.text = CloudProviderActivity.subtitle(this)
         vocabularyRowSub.text = vocabularyMainRowSubtitleText(VocabularyEditor.terms(this).size)
         invocationRowSub.text = InvocationActivity.subtitle(this)
@@ -683,6 +638,8 @@ class MainActivity : BaseSettingsActivity() {
      *  as a fresh install, though steps already satisfied (permissions already granted) are
      *  skipped as usual by [advanceOnboardingStep]'s own `when`. */
     private fun startWalkthrough() {
+        onboardingDialog?.dismiss()
+        dismissOnboarding()
         walkthroughForced = true
         onboardingIntroShown = false
         prefs().edit().remove(KEY_ONBOARDING_SETUP_MODE).apply()
@@ -769,29 +726,41 @@ class MainActivity : BaseSettingsActivity() {
     }
 
     private fun showOnboardingIntro() {
-        onboardingDialog = android.app.AlertDialog.Builder(this)
-            .setTitle("Welcome to Ramblr")
-            .setMessage(
-                "Choose how you want to dictate:\n\n" +
-                    "• Floating button — dictate over any app. This path uses Android Accessibility " +
-                    "only to insert text after you tap Ramblr's overlay.\n\n" +
-                    "• Voice keyboard — explicitly enable Ramblr Voice as an Android input method " +
-                    "and dictate from its compact keyboard panel. This path does not require Accessibility.\n\n" +
-                    "Both paths need microphone access and use the same transcription settings."
-            )
-            .setCancelable(false)
-            .setPositiveButton("Floating button") { _, _ ->
-                selectOnboardingSetupMode(OnboardingSetupMode.FLOATING_BUTTON)
-                dismissOnboarding()
-                advanceOnboarding()
-            }
-            .setNegativeButton("Voice keyboard") { _, _ ->
-                selectOnboardingSetupMode(OnboardingSetupMode.VOICE_KEYBOARD)
-                dismissOnboarding()
-                advanceOnboarding()
-            }
-            .setNeutralButton("Not now") { _, _ -> abandonWalkthrough() }
-            .show()
+        val page = OnboardingPage(this, "Welcome to Ramblr")
+        page.paragraph(
+            "Choose how to start dictation. The floating button uses Android Accessibility. " +
+                "Ramblr Voice is a keyboard you enable in Android. Both need microphone access."
+        )
+        page.action("Guided example") {
+            page.dialog.dismiss()
+            showOnboardingExample(onReturn = ::showOnboardingIntro)
+        }
+        page.action("Set up floating button") {
+            page.dialog.dismiss()
+            selectOnboardingSetupMode(OnboardingSetupMode.FLOATING_BUTTON)
+            advanceOnboarding()
+        }
+        page.action("Set up voice keyboard") {
+            page.dialog.dismiss()
+            selectOnboardingSetupMode(OnboardingSetupMode.VOICE_KEYBOARD)
+            advanceOnboarding()
+        }
+        page.action("Advanced") { openOnboardingAdvanced(page) }
+        page.action("Not now") { page.dialog.dismiss(); abandonWalkthrough() }
+        onboardingDialog = page.show(onBack = ::abandonWalkthrough)
+    }
+
+    private fun openOnboardingAdvanced(page: OnboardingPage) {
+        page.dialog.dismiss()
+        abandonWalkthrough()
+        startActivity(Intent(this, AdvancedSettingsActivity::class.java))
+    }
+
+    private fun showOnboardingExample(
+        setupMode: OnboardingSetupMode? = null,
+        onReturn: () -> Unit,
+    ) {
+        onboardingDialog = OnboardingGuidedExample.show(this, setupMode, onReturn)
     }
 
     private fun showOnboardingMicStep() {
@@ -810,8 +779,8 @@ class MainActivity : BaseSettingsActivity() {
         onboardingDialog = android.app.AlertDialog.Builder(this)
             .setTitle("Step 1 of 5: Microphone access")
             .setMessage("Ramblr needs the microphone to record what you say before transcribing it.")
-            .setCancelable(false)
-            .setPositiveButton("Continue") { _, _ ->
+            .setOnCancelListener { showOnboardingIntro() }
+            .setPositiveButton("Allow microphone") { _, _ ->
                 dismissOnboarding()
                 micPermissionAsked = true
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1)
@@ -832,7 +801,7 @@ class MainActivity : BaseSettingsActivity() {
                     "Tap below to open Ramblr's App info, then choose Permissions → Microphone " +
                     "→ Allow, and come back here."
             )
-            .setCancelable(false)
+            .setOnCancelListener { showOnboardingIntro() }
             .setPositiveButton("Open App info") { _, _ ->
                 dismissOnboarding()
                 startActivity(
@@ -876,7 +845,7 @@ class MainActivity : BaseSettingsActivity() {
         onboardingDialog = android.app.AlertDialog.Builder(this)
             .setTitle("Step 2 of 5: Turn on Accessibility")
             .setMessage(message)
-            .setCancelable(false)
+            .setOnCancelListener { showOnboardingIntro() }
             .setPositiveButton(if (blocked) "Open App info" else "Open Accessibility Settings") { _, _ ->
                 dismissOnboarding()
                 if (blocked) {
@@ -902,7 +871,7 @@ class MainActivity : BaseSettingsActivity() {
                     "Ramblr Voice, then return here. Ramblr will not enable or select itself.\n\n" +
                     "When you want to dictate, select Ramblr Voice using Android's keyboard switch."
             )
-            .setCancelable(false)
+            .setOnCancelListener { showOnboardingIntro() }
             .setPositiveButton("Open Keyboard Settings") { _, _ ->
                 dismissOnboarding()
                 startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
@@ -911,62 +880,54 @@ class MainActivity : BaseSettingsActivity() {
             .show()
     }
 
-    /**
-     * Provisions the Silero VAD model as soon as on-device transcription is chosen (#169).
-     *
-     * Without this the model is only fetched by the first local dictation itself, and because
-     * that fetch is asynchronous the triggering take always decodes unsegmented — the single-shot
-     * native decode #132 exists to avoid, measured at 665 MB RSS on a 4 GB device. Enqueueing at
-     * selection time lets the ~644 KB download overlap the rest of setup so the first real
-     * dictation already has it.
-     *
-     * Best-effort by design: [ModelDownloadWorker.enqueue]'s network constraint means an offline
-     * user simply gets it later, and [VadModelProvisioning.shouldFetch] remains the backstop at
-     * transcription time. Nothing here can block or fail onboarding.
-     */
-    private fun prefetchVadModel() {
-        if (!VadModelProvisioning.shouldPrefetchForLocalMode(
-                localTranscriptionSelected = prefs().getBoolean("use_local", true),
-                modelInstalled = ModelDownloader.vadModelFile(this, SILERO_VAD_MODEL) != null,
-            )
-        ) {
-            return
-        }
-        android.util.Log.i(TAG, "Local mode selected — prefetching VAD model for segmented decode (#169)")
-        ModelDownloadWorker.enqueue(this, SILERO_VAD_MODEL)
-    }
-
     private fun showOnboardingModeStep() {
         markOnboardingStep(STEP_MODE)
-        val recommended = MODEL_CATALOG.firstOrNull { it.recommended } ?: MODEL_CATALOG.first()
-        onboardingDialog = android.app.AlertDialog.Builder(this)
-            .setTitle("Step 3 of 5: Choose transcription mode")
-            .setMessage(
-                "On-device (recommended): downloads \"${recommended.name}\" and keeps your audio on " +
-                    "this phone.\n\nCloud: uses OpenAI's API with your own key — no download, but audio " +
-                    "leaves your device and OpenAI usage is billed to you."
+        val recommended = OnboardingGuidedExample.recommendedModel()
+        val selected = prefs().getString("model_name", "").orEmpty()
+        val local = prefs().getBoolean("use_local", true)
+        val target = MODEL_CATALOG.firstOrNull { local && it.archive == selected } ?: recommended
+        val modelFiles = LocalTranscriber.modelFiles(this, target)
+        val ready = modelFiles == LocalTranscriber.ModelFiles.READY
+        val page = OnboardingPage(this, "Transcription setup")
+        if (ready) {
+            page.paragraph("${target.name} is installed.")
+        } else {
+            val modelStatus = if (modelFiles == LocalTranscriber.ModelFiles.INCOMPLETE) {
+                "${target.name} is missing required files."
+            } else "On-device dictation needs a model."
+            page.paragraph(
+                "$modelStatus You can queue ${target.name} " +
+                    "(${target.sizeMb} MB) now or download later from Transcription settings. " +
+                    "If you are offline, the download waits for a connection."
             )
-            .setCancelable(false)
-            .setPositiveButton("Use on-device (recommended)") { _, _ ->
-                dismissOnboarding()
-                prefs().edit().putBoolean("use_local", true).apply()
-                selectOnboardingModel(recommended.archive)
-                prefetchVadModel()
-                if (!ModelDownloader.isInstalled(this, recommended)) {
-                    ModelDownloadWorker.enqueue(this, recommended)
-                    toast("Downloading ${recommended.name}...")
-                }
-                refresh()
-                showOnboardingCleanupStep()
+            page.action("Download ${target.name}") {
+                downloadModelWithLicenseConsent(
+                    target,
+                    onStarted = {
+                        // An explicit download can fill the empty local slot. Preserve any
+                        // configured model or cloud selection, including on walkthrough replay.
+                        if (prefs().getBoolean("use_local", true) &&
+                            prefs().getString("model_name", "").isNullOrBlank() &&
+                            LocalTranscriber.availableModels(this).all { it == target.archive }
+                        ) {
+                            prefs().edit().putString("model_name", target.archive).apply()
+                        }
+                        toast("Download queued for ${target.name}")
+                        page.dialog.dismiss()
+                        showOnboardingTryStep()
+                    },
+                    onDeclined = { /* Keep the choices visible after the license dialog closes. */ },
+                )
             }
-            .setNegativeButton("Use cloud (needs API key)") { _, _ ->
-                dismissOnboarding()
-                prefs().edit().putBoolean("use_local", false).apply()
-                refresh()
-                promptOnboardingProviderKey(ProviderKind.OPENAI) { showOnboardingCleanupStep() }
-            }
-            .setNeutralButton("Not now") { _, _ -> abandonWalkthrough() }
-            .show()
+        }
+        page.action(if (ready) "Continue" else "Continue without downloading") {
+            page.dialog.dismiss()
+            showOnboardingTryStep()
+        }
+        page.action("Advanced") { openOnboardingAdvanced(page) }
+        page.action("Back") { page.dialog.dismiss(); showOnboardingIntro() }
+        page.action("Not now") { page.dialog.dismiss(); abandonWalkthrough() }
+        onboardingDialog = page.show(onBack = ::showOnboardingIntro)
     }
 
     /** Cloud-credential entry point for [showOnboardingCloudProviderChoiceStep] (#98 revision,
@@ -974,7 +935,7 @@ class MainActivity : BaseSettingsActivity() {
      *  OpenAI. Writes to [ProviderCredentialStore]'s legacy per-kind slot (#274: onboarding runs
      *  before any chain entry has a stable id, so there is no per-entry slot to write yet --
      *  [ProviderAccountMigration] copies this value onto the entry [enableOnboardingCleanupCloud]
-     *  / the mode step below seed once it gets an id on the next migration pass). Reads via
+     *  seeds once it gets an id on the next migration pass). Reads via
      *  [ProviderCredentialStore.isConfiguredLegacyByKind] for the same reason. */
     private fun promptOnboardingProviderKey(kind: ProviderKind, onDone: () -> Unit) {
         if (ProviderCredentialStore.isConfiguredLegacyByKind(this, kind)) {
@@ -1229,71 +1190,35 @@ class MainActivity : BaseSettingsActivity() {
         refresh()
     }
 
-    /**
-     * Whether the currently-selected transcription model is actually ready to use right now
-     * (#98 UX follow-up): true either when cloud transcription is selected (nothing to download)
-     * or the on-device model chosen during onboarding has genuinely finished downloading.
-     * [showOnboardingTryStep] uses this to avoid the false "Setup is done" claim that previously
-     * appeared even while a model download was still in progress -- silently misrouting a test
-     * dictation into the cloud path (see [WhisperAccessibilityService.continueTranscription]'s
-     * comment on the same issue), which then failed with a confusing "Set API key" error that had
-     * nothing to do with the real cause.
-     */
-    private fun transcriptionModelReady(): Boolean = OnboardingWizard.isTranscriptionModelReady(
-        transcriptionLocal = prefs().getBoolean("use_local", true),
-        selectedModel = prefs().getString("model_name", "") ?: "",
-        knownModels = MODEL_CATALOG.map { it.archive },
-        installedModels = LocalTranscriber.availableModels(this),
-    )
+    /** Whether the configured route has the model files it needs. */
+    private fun transcriptionModelReady(): Boolean {
+        if (!prefs().getBoolean("use_local", true)) return true
+        val selected = prefs().getString("model_name", "")
+        val model = MODEL_CATALOG.firstOrNull { it.archive == selected } ?: return false
+        return LocalTranscriber.modelFiles(this, model) == LocalTranscriber.ModelFiles.READY
+    }
 
     private fun showOnboardingTryStep() {
         markOnboardingStep(STEP_TRY)
-        val setupMode = onboardingSetupMode()
-        val testField = EditText(this).apply {
-            hint = if (setupMode == OnboardingSetupMode.VOICE_KEYBOARD) {
-                "Select Ramblr Voice, then tap its mic to dictate a test phrase"
-            } else {
-                "Tap here, then use the floating button to dictate a test phrase"
-            }
-            setPadding(dp(24), dp(16), dp(24), dp(16))
-        }
-        val modelReady = transcriptionModelReady()
-        val invocationInstructions = if (setupMode == OnboardingSetupMode.VOICE_KEYBOARD) {
-            "Tap the field below, select Ramblr Voice with Android's keyboard switch, then tap its mic."
-        } else {
-            "If the floating button is visible, tap it, speak a test phrase, and tap it again."
-        }
-        val message = if (modelReady) {
-            "Setup is done. $invocationInstructions Confirm the text lands in the field below."
-        } else {
-            "Setup is done, but your on-device model is still downloading in the background — " +
-                "dictation won't work until that finishes. Feel free to close this now; it will " +
-                "start working as soon as the download completes, with no need to wait here."
-        }
-        // #103: without this, the overlay stays hidden the whole time this dialog is up -- #35's
-        // "don't cover Settings switches while MainActivity is foregrounded" logic can't tell the
-        // difference between "user is configuring a setting" and "user is being asked to tap the
-        // icon this very dialog is testing", so the step was genuinely impossible to complete
-        // without backing out of onboarding first. Reset to false on every dismissal path
-        // (Finish setup, and the dialog's own onDismiss as a catch-all for back-press/outside-tap,
-        // even though setCancelable(false) below blocks the common ones) so the override never
-        // outlives this one step.
-        if (setupMode == OnboardingSetupMode.FLOATING_BUTTON) {
-            WhisperAccessibilityService.setOverlayForceVisibleOverride(true)
-        }
-        onboardingDialog = android.app.AlertDialog.Builder(this)
-            .setTitle("Try it out (optional)")
-            .setMessage(message)
-            .setView(testField)
-            .setCancelable(false)
-            .setPositiveButton("Finish setup") { _, _ -> finishOnboarding() }
-            .setOnDismissListener { WhisperAccessibilityService.setOverlayForceVisibleOverride(false) }
-            .show()
+        showOnboardingFinishPage()
     }
 
-    private fun selectOnboardingModel(archive: String) {
-        prefs().edit().putString("model_name", archive).apply()
-        WhisperAccessibilityService.instance?.reloadModel()
+    private fun showOnboardingFinishPage() {
+        val page = OnboardingPage(this, "Finish setup")
+        page.paragraph(OnboardingGuidedExample.routeInstructions(onboardingSetupMode()))
+        if (prefs().getBoolean("use_local", true) && !transcriptionModelReady()) {
+            page.paragraph(
+                "Your selected on-device model is unavailable. You can finish setup now and " +
+                    "manage model downloads in Transcription settings."
+            )
+        }
+        page.action("Guided example") {
+            page.dialog.dismiss()
+            showOnboardingExample(onboardingSetupMode(), ::showOnboardingFinishPage)
+        }
+        page.action("Finish setup") { page.dialog.dismiss(); finishOnboarding() }
+        page.action("Back") { page.dialog.dismiss(); showOnboardingModeStep() }
+        onboardingDialog = page.show(onBack = ::showOnboardingModeStep)
     }
 
     companion object {
@@ -1303,6 +1228,7 @@ class MainActivity : BaseSettingsActivity() {
         private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
         private const val KEY_ONBOARDING_SETUP_MODE = "onboarding_setup_mode"
         /** Instance-state key: whether the wizard already started this session (#80). */
+        private const val STATE_WALKTHROUGH_FORCED = "state_walkthrough_forced"
         private const val STATE_ONBOARDING_INTRO_SHOWN = "state_onboarding_intro_shown"
         private const val KEY_STREAMING_PREVIEW = "streaming_preview_enabled"
         private const val KEY_STREAMING_MODEL_NAME = "streaming_model_name"

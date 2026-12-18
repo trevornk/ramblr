@@ -10,6 +10,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -40,7 +41,11 @@ class SnippetRuntimeWiringTest {
 
     private class RecordingListener : RuntimeListener {
         val delivered = mutableListOf<Delivery>()
-        data class Delivery(val text: String, val rawText: String?)
+        data class Delivery(
+            val text: String,
+            val rawText: String?,
+            val editorText: ((String) -> String)? = null,
+        )
         override fun onRecordingStartRequested() {}
         override fun onRecordingStartFailed() {}
         override fun onRecordingStarted() {}
@@ -56,6 +61,17 @@ class SnippetRuntimeWiringTest {
             feedbackDurationMs: Long,
         ) {
             delivered += Delivery(text, rawText)
+        }
+        override fun deliverMeasuredText(
+            text: String,
+            rawText: String?,
+            paidFallbackGroup: CleanupStepGroup?,
+            cleanupError: String?,
+            feedbackDurationMs: Long,
+            timing: PipelineMeasurement?,
+            editorText: ((String) -> String)?,
+        ) {
+            delivered += Delivery(text, rawText, editorText)
         }
         override fun foregroundPackageName(): String? = null
     }
@@ -157,11 +173,62 @@ class SnippetRuntimeWiringTest {
     }
 
     @Test
+    fun `literal ASR periods survive delivery with no scoped rules`() {
+        PostProcessingToggle.setEnabled(app, false)
+        val text = "That sounds good to me."
+        val delivery = deliverTranscript(text).single()
+
+        assertEquals(text, delivery.text)
+        assertNull(delivery.rawText)
+        assertNull(delivery.editorText)
+    }
+
+    @Test
+    fun `final delivery preserves raw text and exact global and scoped snippet ordering`() {
+        val chat = "com.synthetic.chat"
+        val rules = CorrectionMemoryStore.forContext(app)
+        assertTrue(rules.confirm("notify", "message") is CorrectionSaveResult.Saved)
+        assertTrue(rules.confirm("notify", "ping", chat) is CorrectionSaveResult.Saved)
+        assertTrue(rules.confirm("my team", "everyone", chat) is CorrectionSaveResult.Saved)
+        SnippetsStore.save(app, listOf(SnippetEntry("team", "my team", "Core Team.")))
+        SnippetsToggle.setEnabled(app, true)
+        val raw = "please notify my team"
+
+        runtime.deliverFinalText(
+            "Please notify my team.  ", raw, paidFallbackGroup = null,
+            cleanupError = null, feedbackDurationMs = 2000,
+        )
+
+        val delivery = listener.delivered.single()
+        assertEquals(raw, delivery.rawText)
+        assertEquals("Please message Core Team..  ", delivery.text)
+        assertEquals("Please ping Core Team..  ", delivery.editorText?.invoke(chat))
+    }
+
+    @Test
+    fun `short punctuation removal preserves the authored snippet period`() {
+        SnippetsStore.save(app, listOf(SnippetEntry("sig", "my sig", "Best.")))
+        SnippetsToggle.setEnabled(app, true)
+        val raw = "my sig"
+        val text = "My sig.  "
+
+        runtime.deliverFinalText(
+            text, raw, paidFallbackGroup = null, cleanupError = null,
+            feedbackDurationMs = 2000,
+        )
+
+        val delivery = listener.delivered.single()
+        assertEquals("Best.  ", delivery.text)
+        assertEquals(raw, delivery.rawText)
+        assertNull(delivery.editorText)
+    }
+
+    @Test
     fun `junk transcript path also runs through expansion (single call site covers every branch)`() {
         SnippetsStore.save(app, listOf(SnippetEntry("k", "hi", "hello there")))
         SnippetsToggle.setEnabled(app, true)
         // A junk transcript ("." alone) can't contain the trigger, but this proves the junk-gate
-        // early-return branch still calls finalizeForDelivery rather than bypassing it -- the
+        // early-return branch still calls deliverFinalText rather than bypassing it -- the
         // no-op result confirms the call happened without crashing or otherwise diverging.
         val delivered = deliverTranscript(".")
         assertEquals(".", delivered.single().text)
@@ -211,8 +278,43 @@ class SnippetRuntimeWiringTest {
         val delivery = listener.delivered.single()
         assertEquals("Please send it to 123 Main St, Springfield.", delivery.text)
         // rawText carries the pre-cleanup transcript for the "tap to undo cleanup" bubble and
-        // must stay literal/unexpanded -- see finalizeForDelivery's kdoc.
+        // must stay literal/unexpanded -- see deliverFinalText's kdoc.
         assertEquals("please send it to my home address unclean", delivery.rawText)
+    }
+
+    @Test
+    fun `confirmed formatting precedes snippet expansion and raw undo stays literal`() {
+        val raw = "The draft is ready. New paragraph. Add my signature here."
+        val authored = "Keep this wording. New paragraph. Include insert emoji rocket."
+        cleanupServer.enqueue(MockResponse.Builder().body(
+            """{"choices":[{"message":{"content":${JSONObject.quote(raw)}}}]}""",
+        ).build())
+        val base = cleanupServer.url("/v1").toString().trimEnd('/')
+        ProviderChainStore.save(
+            app,
+            ProviderChain(listOf(ProviderChainEntry(ProviderKind.OPENAI, "fake", baseUrlOverride = base))),
+        )
+        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "test-key")
+        app.getSharedPreferences("ramblr", android.content.Context.MODE_PRIVATE).edit()
+            .putBoolean("use_post_processing", true)
+            .apply()
+        SnippetsStore.save(app, listOf(SnippetEntry("signature", "my signature", authored)))
+        SnippetsToggle.setEnabled(app, true)
+
+        runtime.onTap()
+        runtime.onTap()
+        runtime.handleTranscriptionResult(raw, token = 1, spokenLanguage = "en")
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && listener.delivered.isEmpty()) {
+            idleMainLooper(); Thread.sleep(10)
+        }
+
+        val delivery = listener.delivered.single()
+        val expected = "The draft is ready.\n\nAdd $authored here."
+        assertEquals(expected, delivery.text)
+        assertEquals(raw, delivery.rawText)
+        assertNull(delivery.editorText)
+        assertEquals("Sounds good.", runtime.finalizeForDelivery("Sounds good.", explicitTerminalPeriod = true))
     }
 
     @Test

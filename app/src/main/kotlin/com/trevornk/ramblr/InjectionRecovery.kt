@@ -156,13 +156,11 @@ class ClipboardStaging(private val copy: (String) -> Unit) {
 }
 
 /**
- * Whether the candidate loop in `finishInjection` may try the next candidate after [attempt] (#376).
- * A lossy rich-text candidate (Outlook's body) that failed must END the loop: the next candidate
- * could be a sibling field (Subject/To) that would accept a direct write, and the dictation would
- * land in the wrong field. The caller goes straight to the NONE clipboard fallback instead.
+ * A failed lossy write (#376) or unavailable merge snapshot ends the candidate loop. A sibling
+ * field could accept the write and receive dictation intended for the original destination.
  */
 fun shouldTryNextCandidate(attempt: TextCommitResult): Boolean =
-    attempt.method == InjectMethod.NONE && !attempt.lossyPathTaken
+    attempt.method == InjectMethod.NONE && !attempt.lossyPathTaken && !attempt.mergeSnapshotUnavailable
 
 /**
  * The once-per-recording decision behind the lossy streaming flag (#376): the first lossy partial

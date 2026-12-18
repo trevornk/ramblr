@@ -9,7 +9,15 @@ import java.io.File
  * Local on-device transcription via sherpa-onnx.
  * Models are loaded from the app's external files dir.
  */
-class LocalTranscriber private constructor(private val recognizer: OfflineRecognizer) {
+class LocalTranscriber private constructor(
+    private val recognizer: OfflineRecognizer,
+    private val canarySourceLanguage: String?,
+) {
+    internal enum class ModelFiles { MISSING, INCOMPLETE, READY }
+
+    // A loaded Canary model can override the current dictation-language preference.
+    internal fun spokenLanguage(dictationLanguage: String?): String? =
+        dictationLanguage?.takeIf { canarySourceLanguage == null || it == canarySourceLanguage }
 
     /** Transcribe raw PCM float samples. Blocking — call from background thread. */
     fun transcribe(samples: FloatArray, sampleRate: Int = 16000): String {
@@ -40,10 +48,20 @@ class LocalTranscriber private constructor(private val recognizer: OfflineRecogn
         vad: VadHandle,
         sampleRate: Int = 16000,
         chunkSamples: Int = SEGMENT_READ_CHUNK_SAMPLES,
+    ): String = transcribeSegmented(file, vad, sampleRate, chunkSamples, timing = null)
+
+    internal fun transcribeSegmented(
+        file: File,
+        vad: VadHandle,
+        sampleRate: Int,
+        chunkSamples: Int,
+        timing: PipelineMeasurement?,
     ): String {
         val results = mutableListOf<String>()
         val segmenter = SpeechSegmenter(vad)
-        val onSegment: (FloatArray) -> Unit = { segment -> results += transcribe(segment, sampleRate) }
+        val onSegment: (FloatArray) -> Unit = { segment ->
+            results += timing.measureLocal(LocalTimingStage.DECODE) { transcribe(segment, sampleRate) }
+        }
 
         PcmFileBuffer.forEachChunk(file, chunkSamples) { chunk -> segmenter.accept(chunk, onSegment) }
         segmenter.finish(onSegment)
@@ -75,6 +93,22 @@ class LocalTranscriber private constructor(private val recognizer: OfflineRecogn
                 ?: emptyList()
         }
 
+        /** Inspect the installed layout without starting native inference. */
+        internal fun modelFiles(ctx: Context, model: Model): ModelFiles {
+            val dir = ModelDownloader.modelDir(ctx, model)
+            if (!ModelDownloader.isInstalledDir(dir)) return ModelFiles.MISSING
+            val config = detectModelConfig(dir)?.modelConfig ?: return ModelFiles.INCOMPLETE
+            // Without its joiner, a Parakeet transducer can resemble a Whisper archive.
+            val graphs = when {
+                model.archive.startsWith("sherpa-onnx-nemo-parakeet-") ->
+                    with(config.transducer) { listOf(encoder, decoder, joiner) }
+                model.archive == "sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8" ->
+                    listOf(config.nemo.model)
+                else -> emptyList()
+            }
+            return if ((graphs + config.tokens).all { File(it).isFile }) ModelFiles.READY else ModelFiles.INCOMPLETE
+        }
+
         /** Create a LocalTranscriber for the given model directory name. Returns null on failure. */
         fun create(ctx: Context, modelName: String): LocalTranscriber? {
             val modelDir = File(ctx.filesDir, "models/$modelName")
@@ -93,7 +127,10 @@ class LocalTranscriber private constructor(private val recognizer: OfflineRecogn
             return try {
                 val recognizer = OfflineRecognizer(assetManager = null, config = config)
                 Log.i(TAG, "Loaded model: $modelName")
-                LocalTranscriber(recognizer)
+                LocalTranscriber(
+                    recognizer,
+                    config.modelConfig.canary.srcLang.takeIf { config.modelConfig.canary.encoder.isNotBlank() },
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load model: ${e.message}")
                 null

@@ -220,4 +220,8 @@
     <string name="ring_visibility_text_field">While a text field is selected</string>
     <string name="ring_visibility_text_field_summary">While a text field is selected, even after you close the keyboard</string>
     <string name="ring_visibility_summary">%1$s. Never hides while you\'re recording</string>
+    <string name="dictation_guided_title">Simple guided presets</string>
+    <string name="dictation_guided_subtitle">Review or change your dictation preset</string>
+    <string name="dictation_advanced_title">Advanced</string>
+    <string name="dictation_advanced_subtitle">Manual controls for dictation, providers, and tuning</string>
 </resources>

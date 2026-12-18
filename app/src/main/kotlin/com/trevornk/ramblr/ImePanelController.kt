@@ -167,10 +167,15 @@ internal class ImePanelController(
      *  generic "cleanup failed" notice does not hide that it was the translation. Shown only when
      *  nothing more specific was reported for the dictation. */
     private val translationFailedMessage: String = "Translation failed — inserted untranslated text",
+    private val commitOwnedText: ((Any, String, OwnedDeliveryAttempt) -> Boolean)? = null,
 ) {
     private var active = true
     private var deliveryTerminal = false
     private var deliveryTicket: ImeDestinationTicket? = null
+    // Only a continuously current, eligible ticket may use app-scoped rules at commit.
+    private var scopedCorrectionTicket: ImeDestinationTicket? = null
+    private var ownedEditor: OwnedEditorBinding? = null
+    private val pendingTimings = mutableSetOf<PipelineMeasurement>()
     private var latestUiTicket: ImeDestinationTicket? = null
     @Volatile private var cachedPackageName: String? = null
     @Volatile private var editorPolicy = ImeEditorPolicy(allowsDictation = true, allowsRetention = true)
@@ -200,23 +205,32 @@ internal class ImePanelController(
     val listener: RuntimeListener = object : RuntimeListener {
         override fun onRecordingStartRequested() {
             lastMessage = null
+            scopedCorrectionTicket = null
             if (!active || !editorPolicy.allowsDictation) return
             dictationTranslation = translationLanguage()
             editorSnapshot?.invoke()?.let { (generation, identity, connection) ->
                 onEditorChanged(generation, identity, connection)
             }
             deliveryTicket = destination.bindDictation()
+            ownedEditor = OwnedDelivery.bind()?.takeIf { matchesOwned(it, deliveryTicket) }
+            scopedCorrectionTicket = deliveryTicket?.takeIf { ticket ->
+                val pkg = ticket.identity.packageName
+                editorPolicy.allowsRetention && !pkg.isNullOrBlank() && !isPackageExcluded(pkg)
+            }
             latestUiTicket = deliveryTicket
             deliveryTerminal = false
             sessionAllowsRetention = editorPolicy.allowsRetention
             renderPartial("")
         }
 
-        override fun onRecordingStartFailed() = Unit
+        override fun onRecordingStartFailed() {
+            scopedCorrectionTicket = null
+        }
         override fun onRecordingStarted() { if (active) renderState(ImeUiState.RECORDING) }
         override fun onEnterTranscribingUi() { if (active) renderState(ImeUiState.TRANSCRIBING) }
         override fun onCleaningStarted() { if (active) renderState(ImeUiState.CLEANING) }
         override fun onIdleUi() {
+            if (!commitPending) scopedCorrectionTicket = null
             if (!active) return
             renderState(ImeUiState.IDLE)
             lastMessage?.let(userMessage)
@@ -232,19 +246,36 @@ internal class ImePanelController(
             notice(message)
         }
 
+        override fun deliveryRoute() = DeliveryRoute.IME
+
         override fun deliverText(
             text: String,
             rawText: String?,
             paidFallbackGroup: CleanupStepGroup?,
             cleanupError: String?,
             feedbackDurationMs: Long,
+        ) = deliverMeasuredText(text, rawText, paidFallbackGroup, cleanupError, feedbackDurationMs, null)
+
+        override fun deliverMeasuredText(
+            text: String,
+            rawText: String?,
+            paidFallbackGroup: CleanupStepGroup?,
+            cleanupError: String?,
+            feedbackDurationMs: Long,
+            timing: PipelineMeasurement?,
+            editorText: ((String) -> String)?,
         ) {
-            if (!active || deliveryTerminal) return
+            if (!active || deliveryTerminal) {
+                timing?.settle(DeliveryOutcome.CANCELLED)
+                return
+            }
             deliveryTerminal = true
             val ticket = deliveryTicket
+            val binding = ownedEditor
             val retention = sessionAllowsRetention
             // A failed cleanup whose fallback converted numbers did not insert the raw transcript.
             val numbersConverted = cleanupError != null && rawText != null && rawText != text
+            // History is saved before the guarded commit and is independently copyable.
             val entry = DictationHistoryEntry(
                 timestamp = nowMs(),
                 rawText = rawText ?: text,
@@ -257,6 +288,7 @@ internal class ImePanelController(
             // commit itself never reaches the field. Retention policy still wins: a no-retention
             // editor is never written to history, excluded or not.
             if (isPackageExcluded(cachedPackageName)) {
+                timing?.settle(DeliveryOutcome.CANCELLED)
                 val ownsUi = latestUiTicket === ticket
                 if (ownsUi) latestUiTicket = null
                 if (ownsUi && active) {
@@ -290,20 +322,21 @@ internal class ImePanelController(
             // File read/parse/rewrite is unbounded and must never run on the IME main thread. The
             // immutable ticket is revalidated only after the durable write returns to main.
             commitPending = true
+            if (timing != null) pendingTimings.add(timing)
             if (sessionAllowsRetention) {
                 val accepted = runCatching {
                     runHistoryWrite {
                         val historySaved = runCatching { recordHistory(entry) }.getOrDefault(false)
                         postToMain {
-                            completeDelivery(ticket, text, cleanupError, historySaved, retention, numbersConverted)
+                            completeDelivery(ticket, text, cleanupError, historySaved, retention, numbersConverted, timing, binding, editorText = editorText)
                         }
                     }
                 }.isSuccess
                 if (!accepted) {
-                    completeDelivery(ticket, text, cleanupError, historySaved = false, retention, numbersConverted)
+                    completeDelivery(ticket, text, cleanupError, historySaved = false, retention, numbersConverted, timing, binding, editorText = editorText)
                 }
             } else {
-                completeDelivery(ticket, text, cleanupError, historySaved = false, retention, numbersConverted)
+                completeDelivery(ticket, text, cleanupError, historySaved = false, retention, numbersConverted, timing, binding, editorText = editorText)
             }
         }
 
@@ -323,6 +356,17 @@ internal class ImePanelController(
         }
     }
 
+    private fun matchesOwned(binding: OwnedEditorBinding, ticket: ImeDestinationTicket?): Boolean =
+        ticket != null && binding.matches(ticket.identity)
+
+    fun replayOwnedDelivery(binding: OwnedEditorBinding, text: String, timing: PipelineMeasurement): Boolean {
+        if (!active || commitPending || !editorPolicy.allowsDictation || isPackageExcluded(cachedPackageName)) return false
+        val ticket = destination.bindDictation() ?: return false
+        if (!matchesOwned(binding, ticket)) return false
+        completeDelivery(ticket, text, null, false, false, false, timing, binding, replay = true)
+        return true
+    }
+
     private fun completeDelivery(
         ticket: ImeDestinationTicket?,
         text: String,
@@ -330,10 +374,19 @@ internal class ImePanelController(
         historySaved: Boolean,
         retentionAllowed: Boolean,
         numbersConverted: Boolean,
+        timing: PipelineMeasurement?,
+        binding: OwnedEditorBinding?,
+        replay: Boolean = false,
+        editorText: ((String) -> String)? = null,
     ) {
         try {
-            completeDeliveryGuarded(ticket, text, cleanupError, historySaved, retentionAllowed, numbersConverted)
+            completeDeliveryGuarded(ticket, text, cleanupError, historySaved, retentionAllowed, numbersConverted, timing, binding, replay, editorText)
+        } catch (failure: Exception) {
+            timing?.settle(DeliveryOutcome.FAILED)
+            throw failure
         } finally {
+            if (timing != null) pendingTimings.remove(timing)
+            if (scopedCorrectionTicket === ticket) scopedCorrectionTicket = null
             commitPending = false
             onCommitSettled()
         }
@@ -346,10 +399,32 @@ internal class ImePanelController(
         historySaved: Boolean,
         retentionAllowed: Boolean,
         numbersConverted: Boolean,
+        timing: PipelineMeasurement?,
+        binding: OwnedEditorBinding?,
+        replay: Boolean,
+        editorText: ((String) -> String)?,
     ) {
-        if (!active) return
+        if (!active || (replay && (binding == null || !matchesOwned(binding, ticket)))) {
+            timing?.settle(DeliveryOutcome.CANCELLED)
+            return
+        }
+        var proof: OwnedDeliveryAttempt? = null
         val result = if (commitText != null) {
-            destination.commitIfCurrent(ticket, text, commitText)
+            destination.commitIfCurrent(ticket, text) { connection, globalText ->
+                val value = editorText?.let { resolve -> scopedPackage(ticket)?.let(resolve) } ?: globalText
+                if (!destination.isCurrent(ticket)) return@commitIfCurrent false
+                timing?.dispatch()
+                val ownedCommit = commitOwnedText
+                if (ownedCommit != null && binding != null && matchesOwned(binding, ticket)) {
+                    proof = binding.arm(DeliveryRoute.IME, value, timing)
+                }
+                val attempt = proof
+                when {
+                    ownedCommit != null && attempt != null -> ownedCommit(connection, value, attempt)
+                    replay -> false
+                    else -> commitText.invoke(connection, value)
+                }
+            }
         } else {
             ImeCommitResult.STALE
         }
@@ -357,12 +432,20 @@ internal class ImePanelController(
         // #284: STALE means the editor this dictation was for is gone (the user switched apps or
         // fields). The text was never typed anywhere; make sure it isn't only in history.
         val sink = backgroundSink
-        if (result == ImeCommitResult.STALE && sink != null) {
+        if (result == ImeCommitResult.STALE && sink != null && !replay) {
+            var copied: Boolean? = null
             sink.deliverTargetGone(
                 text, historySaved = historySaved, cleanupFailed = cleanupError != null,
                 excluded = isPackageExcluded(cachedPackageName), retentionAllowed = retentionAllowed,
                 numbersConverted = numbersConverted,
+                onClipboardAttempt = { timing?.dispatch() },
+                onClipboardCopy = { copied = it },
             )
+            when (copied) {
+                true -> timing?.transport("NONE", DeliveryOutcome.CLIPBOARD)
+                false -> timing?.transport("NONE", DeliveryOutcome.FAILED)
+                null -> timing?.settle(DeliveryOutcome.CANCELLED)
+            }
             // The notification is the message; an ERROR state painted on whatever editor the panel
             // is bound to now would just be noise about a field the user already left.
             if (latestUiTicket === ticket) {
@@ -371,6 +454,16 @@ internal class ImePanelController(
             }
             return
         }
+        OwnedDelivery.resolveTransport(
+            timing,
+            "DIRECT".takeUnless { result == ImeCommitResult.STALE },
+            when (result) {
+                ImeCommitResult.SUCCESS -> DeliveryOutcome.UNKNOWN
+                ImeCommitResult.REJECTED -> DeliveryOutcome.FAILED
+                else -> DeliveryOutcome.CANCELLED
+            },
+            proof,
+        )
         val ownsUi = latestUiTicket === ticket
         if (ownsUi) latestUiTicket = null
         if (!ownsUi) return
@@ -393,6 +486,18 @@ internal class ImePanelController(
         }
     }
 
+    private fun scopedPackage(ticket: ImeDestinationTicket?): String? {
+        if (ticket == null || scopedCorrectionTicket !== ticket || !destination.isCurrent(ticket)) return null
+        val pkg = ticket.identity.packageName ?: return null
+        if (!editorPolicy.allowsRetention || isPackageExcluded(pkg)) return null
+        val snapshot = editorSnapshot?.invoke()
+        if (snapshot != null) {
+            val (generation, identity, connection) = snapshot
+            if (generation != ticket.generation || identity != ticket.identity || connection !== ticket.connection) return null
+        }
+        return pkg
+    }
+
     fun onEditorChanged(generation: Long, identity: ImeEditorIdentity, connection: Any?) {
         // A message about the last field's dictation means nothing in a different field; the
         // keyboard repaints its idle text on such a change, so forget it here too.
@@ -402,6 +507,7 @@ internal class ImePanelController(
         editorPolicy = imeEditorPolicy(identity.inputType, identity.imeOptions)
         if (editorPolicy.allowsDictation) destination.editorChanged(generation, identity, connection)
         else destination.invalidate()
+        if (!destination.isCurrent(scopedCorrectionTicket)) scopedCorrectionTicket = null
     }
 
     fun currentEditorPolicy(): ImeEditorPolicy = editorPolicy
@@ -428,7 +534,11 @@ internal class ImePanelController(
         commitPending = false
         lastMessage = null
         sessionAllowsRetention = false
+        pendingTimings.forEach { it.settle(DeliveryOutcome.CANCELLED) }
+        pendingTimings.clear()
+        ownedEditor = null
         deliveryTicket = null
+        scopedCorrectionTicket = null
         latestUiTicket = null
         destination.invalidate()
         runtime.invalidate()

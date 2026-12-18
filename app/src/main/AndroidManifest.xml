@@ -88,6 +88,9 @@
              just like they'd survive backgrounding the app. -->
         <activity android:name=".SetupActivity" android:exported="false"
             android:configChanges="screenLayout|smallestScreenSize|screenSize|orientation|keyboardHidden|uiMode" />
+        <!-- Guided previews are discarded on recreation. The restore point lives in a ViewModel. -->
+        <activity android:name=".DictationPresetsActivity" android:exported="false" />
+        <activity android:name=".AdvancedSettingsActivity" android:exported="false" />
         <activity android:name=".TranscriptionActivity" android:exported="false"
             android:configChanges="screenLayout|smallestScreenSize|screenSize|orientation|keyboardHidden|uiMode" />
         <activity android:name=".CleanupActivity" android:exported="false"
@@ -108,6 +111,8 @@
             android:configChanges="screenLayout|smallestScreenSize|screenSize|orientation|keyboardHidden|uiMode" />
         <activity android:name=".BehaviorActivity" android:exported="false"
             android:configChanges="screenLayout|smallestScreenSize|screenSize|orientation|keyboardHidden|uiMode" />
+        <activity android:name=".VocabularyTransferActivity" android:exported="false"
+            android:label="@string/vocab_transfer_title" />
         <activity android:name=".DataLogsActivity" android:exported="false"
             android:configChanges="screenLayout|smallestScreenSize|screenSize|orientation|keyboardHidden|uiMode" />
         <!-- Snippets manager (#248): same internal-only + fold/unfold handling as every other

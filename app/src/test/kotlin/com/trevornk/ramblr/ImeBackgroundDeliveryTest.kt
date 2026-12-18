@@ -3,6 +3,7 @@ package com.trevornk.ramblr
 import android.text.InputType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,6 +25,7 @@ class ImeBackgroundDeliveryTest {
         excluded: Set<String> = emptySet(),
         retention: Boolean = true,
         historyOk: Boolean = true,
+        clipboardOk: Boolean = true,
     ) {
         val clipboard = mutableListOf<String>()
         val notices = mutableListOf<BackgroundNotice>()
@@ -42,7 +44,10 @@ class ImeBackgroundDeliveryTest {
             recordHistory = { histories += it; historyOk },
             userMessage = { messages += it },
             isPackageExcluded = { it in excluded },
-            backgroundSink = BackgroundResultSink({ clipboard += it }, { notices += it }),
+            backgroundSink = BackgroundResultSink(
+                { if (clipboardOk) clipboard += it else error("denied") },
+                { notices += it },
+            ),
         )
 
         init {
@@ -60,6 +65,99 @@ class ImeBackgroundDeliveryTest {
 
         fun deliver(text: String = "dictated text", cleanupError: String? = null) =
             controller.listener.deliverText(text, null, null, cleanupError, 2000)
+    }
+
+    @Test fun `an acknowledged uninstrumented IME commit has no destination proof`() {
+        val h = Harness()
+        val rows = mutableListOf<PipelineStage>()
+        val timing = PipelineMeasurement(DeliveryRoute.IME, StopOrigin.USER, 20_000, { 20_520 }, { rows += it })
+        h.controller.listener.deliverMeasuredText("hello", null, null, null, 2000, timing)
+        assertEquals(listOf("hello"), h.commits)
+        val row = rows.single()
+        assertEquals(DeliveryOutcome.UNKNOWN, row.outcome)
+        assertEquals(520L, row.transportDoneMs)
+        assertNull(row.destinationChangedMs)
+        assertNull(row.destinationPreDrawMs)
+    }
+
+    @Test fun `owned proof arms with the scoped payload and the same payload is written once`() {
+        val armed = mutableListOf<String>()
+        val writes = mutableListOf<String>()
+        val rows = mutableListOf<PipelineStage>()
+        val history = mutableListOf<DictationHistoryEntry>()
+        val clipboard = mutableListOf<String>()
+        val identity = ImeEditorIdentity("com.synthetic.notes", 7, InputType.TYPE_CLASS_TEXT, privateImeOptions = "owner")
+        val connection = Any()
+        val timing = PipelineMeasurement(DeliveryRoute.IME, StopOrigin.USER, 100L, { 130L }, { rows += it })
+        val editor = object : OwnedDeliveryEditor {
+            override val packageName = "com.synthetic.notes"
+            override val fieldId = 7
+            override val qualifiedFieldId = "com.synthetic.notes:id/editor"
+            override val editorKey = "owner"
+            override fun activeEpoch() = 9L
+            override fun cancel(route: DeliveryRoute) = Unit
+            override fun arm(epoch: Long, route: DeliveryRoute, payload: String, timing: PipelineMeasurement): OwnedDeliveryAttempt {
+                assertEquals(9L, epoch)
+                assertEquals(DeliveryRoute.IME, route)
+                armed += payload
+                return object : OwnedDeliveryAttempt {
+                    override val key = "synthetic-attempt"
+                    override fun accepted() {
+                        if (writes.single() == payload) timing.visible(this, 130L, 130L)
+                    }
+                    override fun discard() = Unit
+                }
+            }
+        }
+        val previous = OwnedDelivery.editor
+        OwnedDelivery.editor = editor
+        try {
+            val controller = ImePanelController(
+                runtime = Runtime(),
+                renderState = {},
+                editorSnapshot = { Triple(1L, identity, connection) },
+                commitText = { _, _ -> error("The owned commit must carry the armed proof") },
+                commitOwnedText = { actual, text, attempt ->
+                    assertTrue(actual === connection)
+                    assertEquals("synthetic-attempt", attempt.key)
+                    writes += text
+                    true
+                },
+                recordHistory = { history += it; true },
+                backgroundSink = BackgroundResultSink({ clipboard += it }, {}),
+            )
+            controller.listener.onRecordingStartRequested()
+            controller.listener.deliverMeasuredText("global result", "raw text", null, null, 2000, timing) { pkg ->
+                assertEquals("com.synthetic.notes", pkg)
+                "scoped result"
+            }
+        } finally {
+            OwnedDelivery.editor = previous
+        }
+        assertEquals(listOf("scoped result"), armed)
+        assertEquals(armed, writes)
+        assertEquals(DeliveryOutcome.DELIVERED, rows.single().outcome)
+        assertEquals("raw text", history.single().rawText)
+        assertEquals("global result", history.single().cleanedText)
+        assertTrue(clipboard.isEmpty())
+    }
+
+    @Test fun `stale editor timing distinguishes successful copy, denied copy and private suppression`() {
+        val cases = listOf(
+            Harness() to DeliveryOutcome.CLIPBOARD,
+            Harness(clipboardOk = false) to DeliveryOutcome.FAILED,
+            Harness(retention = false) to DeliveryOutcome.CANCELLED,
+        )
+        for ((h, expected) in cases) {
+            val rows = mutableListOf<PipelineStage>()
+            val timing = PipelineMeasurement(DeliveryRoute.IME, StopOrigin.USER, 30_000, { 30_235 }, { rows += it })
+            h.switchApps()
+            h.controller.listener.deliverMeasuredText("hello", null, null, null, 2000, timing)
+            assertTrue(h.commits.isEmpty())
+            assertEquals(expected, rows.single().outcome)
+            assertNull(rows.single().destinationChangedMs)
+            assertEquals(if (expected == DeliveryOutcome.CANCELLED) null else 235L, rows.single().transportDoneMs)
+        }
     }
 
     // --- daily-driver path: nothing new ---

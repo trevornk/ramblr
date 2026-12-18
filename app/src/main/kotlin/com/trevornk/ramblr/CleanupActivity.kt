@@ -166,7 +166,7 @@ class CleanupActivity : BaseSettingsActivity() {
 
         // Outside cleanupDetailContainer, moved here from Recording and text: both only act once
         // cleanup runs, but stay adjustable while it's off so turning it on keeps your choice.
-        root.addView(sectionHeader("Cleanup options"))
+        val optionsHeading = sectionHeader("Cleanup options").also { root.addView(it) }
 
         perAppPersonaSwitch = MaterialSwitch(this).apply {
             isChecked = PerAppPersonaToggle.isEnabled(this@CleanupActivity)
@@ -224,6 +224,9 @@ class CleanupActivity : BaseSettingsActivity() {
         setContentView(ScrollView(this).apply {
             setBackgroundColor(attrColor(android.R.attr.colorBackground))
             addView(root)
+            if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_SHOW_PER_APP_STYLES, false)) {
+                post { scrollTo(0, optionsHeading.top) }
+            }
         })
 
         refresh()
@@ -671,6 +674,11 @@ class CleanupActivity : BaseSettingsActivity() {
     }
 
     companion object {
+        private const val EXTRA_SHOW_PER_APP_STYLES = "show_per_app_styles"
+
+        internal fun perAppStylesIntent(context: android.content.Context) =
+            Intent(context, CleanupActivity::class.java).putExtra(EXTRA_SHOW_PER_APP_STYLES, true)
+
         private const val LP_MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         private const val KEY_LOCAL_CLEANUP_CONSENT = "local_cleanup_consent_seen"
         private const val KEY_LOCAL_CLEANUP_MODEL_NAME = "local_cleanup_model_name"

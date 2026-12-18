@@ -5,7 +5,7 @@ package com.trevornk.ramblr
  *
  * "Okay." / "Sounds good." / "On my way." read as typed fragments or chat replies, where a trailing
  * full stop looks stiff. Pure and stateless so every dictation host (accessibility service, IME)
- * gets identical behaviour through [DictationRuntime.finalizeForDelivery].
+ * gets identical behaviour through [DictationRuntime.deliverFinalText].
  *
  * Strips exactly one final `.` when ALL of these hold:
  *  - the text has at most [MAX_WORDS] whitespace-separated words,

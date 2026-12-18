@@ -1,0 +1,109 @@
+id	spoken	reference
+r434-001	Let us move the Monday standup to nine fifteen	Let us move the Monday standup to 9:15.
+r434-002	Can we push our budget check to Thursday afternoon	Can we push our budget check to Thursday afternoon?
+r434-003	Book the north conference room from two to three thirty	Book the north conference room from 2:00 to 3:30.
+r434-004	Remind me to send the agenda before ten tomorrow	Remind me to send the agenda before 10:00 tomorrow.
+r434-005	I will be ten minutes late to the kickoff call	I will be 10 minutes late to the kickoff call.
+r434-006	Does Friday morning work for the quarterly review	Does Friday morning work for the quarterly review?
+r434-007	Cancel the three o'clock sync and free up the room	Cancel the 3:00 sync and free up the room.
+r434-008	Add a fifteen minute buffer after the noon demo	Add a 15-minute buffer after the noon demo.
+r434-009	We should invite the support lead to Wednesday's huddle	We should invite the support lead to Wednesday's huddle.
+r434-010	Keep Tuesday clear for deep work until lunch	Keep Tuesday clear for deep work until lunch.
+r434-011	Please share the dial-in link five minutes early	Please share the dial-in link five minutes early.
+r434-012	Move the retrospective from Friday to next Monday morning	Move the retrospective from Friday to next Monday morning.
+r434-013	Pick up oat milk whole wheat bread and two avocados	Pick up oat milk, whole wheat bread, and two avocados.
+r434-014	We are out of dish soap and paper towels	We are out of dish soap and paper towels.
+r434-015	Grab a bag of dark roast beans on the way home	Grab a bag of dark roast beans on the way home.
+r434-016	Stop by the hardware store for wood glue and sandpaper	Stop by the hardware store for wood glue and sandpaper.
+r434-017	Drop the winter coats at the dry cleaner before six	Drop the winter coats at the dry cleaner before 6:00.
+r434-018	Return the library books before the late fee starts	Return the library books before the late fee starts.
+r434-019	Buy three green apples a bunch of cilantro and limes	Buy three green apples, a bunch of cilantro, and limes.
+r434-020	Check if the pharmacy has the refill ready today	Check if the pharmacy has the refill ready today.
+r434-021	We need AA batteries and a pack of sticky notes	We need AA batteries and a pack of sticky notes.
+r434-022	Pick up two cartons of vegetable broth for soup night	Pick up two cartons of vegetable broth for soup night.
+r434-023	Mail the signed form at the post office after lunch	Mail the signed form at the post office after lunch.
+r434-024	Get a spare bike tube and a small patch kit	Get a spare bike tube and a small patch kit.
+r434-025	The draft proposal is ready for a quick second pass	The draft proposal is ready for a quick second pass.
+r434-026	We finished the vendor comparison and trimmed two options	We finished the vendor comparison and trimmed two options.
+r434-027	Waiting on legal sign-off before we publish the FAQ	Waiting on legal sign-off before we publish the FAQ.
+r434-028	Slide six needs a cleaner chart with larger labels	Slide 6 needs a cleaner chart with larger labels.
+r434-029	Can you double-check the totals on the second tab	Can you double-check the totals on the second tab?
+r434-030	I archived the old templates in the shared folder	I archived the old templates in the shared folder.
+r434-031	Let us keep the summary under half a page	Let us keep the summary under half a page.
+r434-032	The onboarding checklist now includes the security walkthrough	The onboarding checklist now includes the security walkthrough.
+r434-033	Please flag any open blockers before end of day	Please flag any open blockers before end of day.
+r434-034	We rolled the training session into next week's workshop	We rolled the training session into next week's workshop.
+r434-035	The pilot group reported fewer login timeouts this week	The pilot group reported fewer login timeouts this week.
+r434-036	Send the updated timeline once the milestone dates settle	Send the updated timeline once the milestone dates settle.
+r434-037	The unit tests pass locally after clearing the build cache	The unit tests pass locally after clearing the build cache.
+r434-038	Reproduce the crash with airplane mode turned on	Reproduce the crash with airplane mode turned on.
+r434-039	Pin the dependency version so offline builds stay repeatable	Pin the dependency version so offline builds stay repeatable.
+r434-040	Check why the worker thread stalls on empty audio buffers	Check why the worker thread stalls on empty audio buffers.
+r434-041	Split the parser refactor into a smaller pull request	Split the parser refactor into a smaller pull request.
+r434-042	Log the exit code whenever the background job fails	Log the exit code whenever the background job fails.
+r434-043	Verify that dark mode keeps enough contrast on disabled buttons	Verify that dark mode keeps enough contrast on disabled buttons.
+r434-044	Add a regression test for trailing spaces in route names	Add a regression test for trailing spaces in route names.
+r434-045	The memory profile looks flat after fifty back-to-back runs	The memory profile looks flat after 50 back-to-back runs.
+r434-046	Trim the debug logs before cutting the release candidate	Trim the debug logs before cutting the release candidate.
+r434-047	Keep the fallback path intact when permissions are revoked	Keep the fallback path intact when permissions are revoked.
+r434-048	Compare cold start timing against yesterday's baseline build	Compare cold start timing against yesterday's baseline build.
+r434-049	Replace the furnace filter on the first of the month	Replace the furnace filter on the first of the month.
+r434-050	Tighten the loose hinge on the pantry cabinet door	Tighten the loose hinge on the pantry cabinet door.
+r434-051	Water the porch ferns before the afternoon heat hits	Water the porch ferns before the afternoon heat hits.
+r434-052	Set the recycling bin by the curb tonight	Set the recycling bin by the curb tonight.
+r434-053	Check the tire pressure before the weekend drive	Check the tire pressure before the weekend drive.
+r434-054	Run a cleaning cycle on the washing machine this Sunday	Run a cleaning cycle on the washing machine this Sunday.
+r434-055	Label the storage totes in the hall closet	Label the storage totes in the hall closet.
+r434-056	Swap the flickering bulb in the basement stairwell	Swap the flickering bulb in the basement stairwell.
+r434-057	Defrost the freezer drawer before groceries arrive	Defrost the freezer drawer before groceries arrive.
+r434-058	Test the smoke detector battery in the guest room	Test the smoke detector battery in the guest room.
+r434-059	Sweep the leaves off the back steps after the wind stops	Sweep the leaves off the back steps after the wind stops.
+r434-060	Unplug the space heater before heading upstairs	Unplug the space heater before heading upstairs.
+r434-061	Sounds good to me see you at noon	Sounds good to me, see you at noon.
+r434-062	Thanks for catching that typo before it went out	Thanks for catching that typo before it went out.
+r434-063	I just stepped out for coffee and will reply shortly	I just stepped out for coffee and will reply shortly.
+r434-064	No rush on that file whenever you have a moment	No rush on that file, whenever you have a moment.
+r434-065	Got it I will update the sheet right away	Got it, I will update the sheet right away.
+r434-066	Could you resend the link it did not load here	Could you resend the link? It did not load here.
+r434-067	Happy to cover the afternoon shift if you need a hand	Happy to cover the afternoon shift if you need a hand.
+r434-068	Let me know once you have had a chance to look	Let me know once you have had a chance to look.
+r434-069	Sorry I missed your call I was in a noisy hallway	Sorry I missed your call, I was in a noisy hallway.
+r434-070	That plan works for us thanks for organizing	That plan works for us, thanks for organizing.
+r434-071	I am wrapping up now and should be free in ten	I am wrapping up now and should be free in ten.
+r434-072	Feel free to merge it once the checks turn green	Feel free to merge it once the checks turn green.
+r434-073	The express train leaves platform four at seven forty	The express train leaves platform 4 at 7:40.
+r434-074	Pack a rain jacket and an extra charging cable	Pack a rain jacket and an extra charging cable.
+r434-075	Download the offline city map before boarding the flight	Download the offline city map before boarding the flight.
+r434-076	Check-in opens at three and checkout is at eleven	Check-in opens at 3:00 and checkout is at 11:00.
+r434-077	Leave twenty extra minutes for bridge traffic on Friday	Leave 20 extra minutes for bridge traffic on Friday.
+r434-078	Save the boarding pass to the wallet app tonight	Save the boarding pass to the wallet app tonight.
+r434-079	The shuttle runs every fifteen minutes from the east terminal	The shuttle runs every 15 minutes from the east terminal.
+r434-080	Remember to bring a reusable water bottle through security	Remember to bring a reusable water bottle through security.
+r434-081	Park on level three near the elevator if it is open	Park on level 3 near the elevator if it is open.
+r434-082	Confirm the rental car return hours before we leave	Confirm the rental car return hours before we leave.
+r434-083	Put the luggage tags on both bags before bed	Put the luggage tags on both bags before bed.
+r434-084	Take the local bus if the rail line is delayed	Take the local bus if the rail line is delayed.
+r434-085	Preheat the oven to four hundred degrees for twenty minutes	Preheat the oven to 400 degrees for 20 minutes.
+r434-086	Simmer the tomato sauce on low heat with fresh basil	Simmer the tomato sauce on low heat with fresh basil.
+r434-087	Soak the dried chickpeas overnight in a large bowl	Soak the dried chickpeas overnight in a large bowl.
+r434-088	Toast the pine nuts in a dry skillet for two minutes	Toast the pine nuts in a dry skillet for two minutes.
+r434-089	Chop two carrots three celery stalks and a yellow onion	Chop two carrots, three celery stalks, and a yellow onion.
+r434-090	Whisk the olive oil lemon juice and a pinch of salt	Whisk the olive oil, lemon juice, and a pinch of salt.
+r434-091	Let the sourdough loaf cool completely before slicing	Let the sourdough loaf cool completely before slicing.
+r434-092	Double the marinade recipe if we grill extra tofu	Double the marinade recipe if we grill extra tofu.
+r434-093	Keep the leftover curry in a glass container for lunch	Keep the leftover curry in a glass container for lunch.
+r434-094	Rinse the jasmine rice twice until the water runs clear	Rinse the jasmine rice twice until the water runs clear.
+r434-095	Set a kitchen timer for twelve minutes once the pasta boils	Set a kitchen timer for 12 minutes once the pasta boils.
+r434-096	Grate a little fresh ginger into the stir-fry at the end	Grate a little fresh ginger into the stir-fry at the end.
+r434-097	Read two chapters before turning off the bedside lamp	Read two chapters before turning off the bedside lamp.
+r434-098	Go for a thirty minute brisk walk after breakfast	Go for a 30-minute brisk walk after breakfast.
+r434-099	Write down three priorities before opening email tomorrow	Write down three priorities before opening email tomorrow.
+r434-100	Stretch my shoulders for five minutes between afternoon blocks	Stretch my shoulders for five minutes between afternoon blocks.
+r434-101	Back up the photo archive to the external drive tonight	Back up the photo archive to the external drive tonight.
+r434-102	Sort the paper receipts into the monthly folder	Sort the paper receipts into the monthly folder.
+r434-103	Practice the guitar chord transitions at a slower tempo	Practice the guitar chord transitions at a slower tempo.
+r434-104	Sketch the garden bed layout before buying seed packets	Sketch the garden bed layout before buying seed packets.
+r434-105	Compare two notebook sizes before ordering refills	Compare two notebook sizes before ordering refills.
+r434-106	Review the weekly budget on Sunday evening after dinner	Review the weekly budget on Sunday evening after dinner.
+r434-107	Clean the camera lens and charge the spare battery	Clean the camera lens and charge the spare battery.
+r434-108	Plan a quiet Saturday morning with coffee and a crossword	Plan a quiet Saturday morning with coffee and a crossword.

@@ -19,6 +19,7 @@ enum class FidelityViolation {
     NUMERIC_DIVERGENCE,
     ENTITY_LOST,
     WORDS_INSERTED,
+    SEMANTIC_DIVERGENCE,
 }
 
 /**
@@ -77,6 +78,13 @@ object CloudCleanupFidelityGuard {
         "please paste", "could you provide", "could you please provide",
     )
 
+    private val META_CONTRACTIONS = listOf(
+        Regex("\\bi am sorry\\b") to "i'm sorry",
+        Regex("\\bi can ?not\\b") to "i can't",
+        Regex("\\bi am unable\\b") to "i'm unable",
+        Regex("\\bhere is\\b") to "here's",
+    )
+
     // Words that carry no content for the insertion check: grammatical glue, pronouns, fillers, and
     // contraction fragments. Mirrors the list the research harness tuned this rule against.
     private val FILLERS = setOf(
@@ -122,53 +130,75 @@ object CloudCleanupFidelityGuard {
             if (ratio > MAX_LENGTH_RATIO) return FidelityVerdict.Rejected(FidelityViolation.LENGTH_EXPANSION)
         }
 
-        if (numbersChanged(rawText, outText)) return FidelityVerdict.Rejected(FidelityViolation.NUMERIC_DIVERGENCE)
+        if (CleanupSemanticFidelity.checkNumeric(rawText, outText) != null) {
+            return FidelityVerdict.Rejected(FidelityViolation.NUMERIC_DIVERGENCE)
+        }
         if (entityLost(rawText, outText)) return FidelityVerdict.Rejected(FidelityViolation.ENTITY_LOST)
         if (tooManyInsertedWords(rawText, outText)) return FidelityVerdict.Rejected(FidelityViolation.WORDS_INSERTED)
+        if (CleanupSemanticFidelity.checkSemantics(rawText, outText) != null) {
+            return FidelityVerdict.Rejected(FidelityViolation.SEMANTIC_DIVERGENCE)
+        }
         return FidelityVerdict.Ok
+    }
+
+    /** Structured can rephrase sentences, while quantities and negation still carry meaning. */
+    internal fun checkStructured(raw: String, output: String): FidelityVerdict {
+        if (COMMAND_REQUEST.containsMatchIn(raw)) return FidelityVerdict.Ok
+        val (rawContent, outputContent) = orderedListContent(raw, output) ?: (raw to output)
+        if (CleanupSemanticFidelity.checkNumeric(rawContent, outputContent) != null) {
+            return FidelityVerdict.Rejected(FidelityViolation.NUMERIC_DIVERGENCE)
+        }
+        if (CleanupSemanticFidelity.changesNegation(rawContent, outputContent)) {
+            return FidelityVerdict.Rejected(FidelityViolation.SEMANTIC_DIVERGENCE)
+        }
+        return FidelityVerdict.Ok
+    }
+
+    private val stepOrdinals = listOf("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
+    private val spokenStep = Regex(
+        "(?<![\\w-])(${stepOrdinals.joinToString("|")})[, :]*[ \\t]+(?=(\\p{L}+))",
+        RegexOption.IGNORE_CASE,
+    )
+    private val numberedStep = Regex("(?m)^[ \\t]*([1-9]\\d*)[.)][ \\t]+(?=(\\p{L}+))")
+    private val precedingWord = Regex("([\\p{L}\\d]+)[ \\t]+$")
+    private val ordinalModifiers = setOf("a", "the", "my", "your", "his", "her", "its", "our", "their", "this", "that")
+
+    /** Ignore labels only when the transcript supplies the same ordinal sequence and item openings. */
+    private fun orderedListContent(raw: String, output: String): Pair<String, String>? {
+        val numbered = numberedStep.findAll(output).toList()
+        if (numbered.size !in 2..stepOrdinals.size) return null
+        val spoken = spokenStep.findAll(raw).toList()
+        if (spoken.size != numbered.size) return null
+        for ((index, cue) in spoken.withIndex()) {
+            val item = numbered[index]
+            if (item.groupValues[1] != (index + 1).toString() ||
+                !cue.groupValues[1].equals(stepOrdinals[index], ignoreCase = true) ||
+                !cue.groupValues[2].equals(item.groupValues[2], ignoreCase = true)
+            ) return null
+            val previous = precedingWord.find(raw.substring(0, cue.range.first))?.groupValues?.get(1)?.lowercase()
+            if (previous != null && (previous in ordinalModifiers ||
+                    previous in SpokenNumberNormalizer.NUMBER_OR_ORDINAL_WORDS || previous.any(Char::isDigit))
+            ) return null
+        }
+        // Keep a clause boundary for the scope check. The delivered output retains its numbering.
+        return spokenStep.replace(raw, ". ") to numberedStep.replace(output, ". ")
     }
 
     private fun normalizeApostrophes(s: String) = s.replace('\u2019', '\'').replace('\u2018', '\'')
 
-    private fun leadingText(s: String): String =
-        normalizeApostrophes(s).trimStart { !it.isLetterOrDigit() }.lowercase()
+    private fun normalizeMetaPhrases(s: String): String =
+        META_CONTRACTIONS.fold(normalizeApostrophes(s).lowercase()) { text, (pattern, replacement) ->
+            pattern.replace(text, replacement)
+        }
 
     private fun isMetaReply(raw: String, out: String): Boolean {
-        val rawLower = normalizeApostrophes(raw).lowercase()
-        val outHead = leadingText(out)
+        val rawLower = normalizeMetaPhrases(raw)
+        val outHead = normalizeMetaPhrases(out).trimStart { !it.isLetterOrDigit() }
         return META_PREFIXES.any { phrase ->
             outHead.startsWith(phrase) &&
                 !outHead.getOrElse(phrase.length) { ' ' }.isLetterOrDigit() &&
                 !rawLower.contains(phrase)
         }
-    }
-
-    // --- numbers ---------------------------------------------------------------------------------
-
-    /**
-     * A number is *changed* when a numeric value the speaker said is missing from the output while
-     * the output carries a value they did not say (5 -> 6), or when every number vanished. Values
-     * only in the output are fine on their own (spelled-out numbers rendered as digits), and values
-     * only in the transcript are fine as long as something numeric remains (a self-correction
-     * "5 pm, no, 6 pm" resolves to 6). Spelled-out numbers in the output are normalized first, so
-     * "5" -> "five" is formatting, not a change.
-     */
-    private fun numbersChanged(raw: String, out: String): Boolean {
-        val rawValues = NumericValueExtractor.extract(raw)
-        if (rawValues.isEmpty()) return false
-        val outValues = NumericValueExtractor.extract(out) + SpokenNumberNormalizer.normalize(out).semanticValues
-        val outCounts = outValues.groupingBy { it }.eachCount().toMutableMap()
-        val missing = mutableListOf<String>()
-        for (v in rawValues) {
-            val c = outCounts[v] ?: 0
-            if (c > 0) outCounts[v] = c - 1 else missing += v
-        }
-        if (missing.isEmpty()) return false
-        if (outValues.isEmpty()) return true
-        // Anything the output has that the transcript did not say (counting the transcript's own
-        // spelled-out numbers as said).
-        val said = (rawValues + SpokenNumberNormalizer.normalize(raw).semanticValues).toSet()
-        return outValues.any { it !in said }
     }
 
     // --- capitalized terms -----------------------------------------------------------------------

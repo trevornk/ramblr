@@ -17,6 +17,21 @@ class PipelineTimingSlotTest {
     private fun timing(stopTapAtMs: Long = 1_000L, correlationId: String = "tok-1") =
         PipelineTiming(stopTapAtMs = stopTapAtMs, correlationId = correlationId)
 
+    @Test fun `a drain from a previous correlation cannot mark the current slot`() {
+        val slot = PipelineTimingSlot()
+        slot.start(timing(correlationId = "tok-2"))
+        slot.markDrained(9_999, correlationId = "tok-1")
+        assertNull(slot.consume()?.drainAtMs)
+    }
+
+    @Test fun `the first drain mark survives duplicate callbacks`() {
+        val slot = PipelineTimingSlot()
+        slot.start(timing(stopTapAtMs = 30_000))
+        slot.markDrained(30_030)
+        slot.markDrained(30_090)
+        assertEquals(30_030L, slot.consume()?.drainAtMs)
+    }
+
     @Test fun `consume returns the started timing exactly once`() {
         val slot = PipelineTimingSlot()
         val t = timing()

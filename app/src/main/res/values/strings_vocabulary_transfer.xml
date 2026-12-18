@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <string name="vocab_transfer_title">Import &amp; export vocabulary</string>
+    <string name="vocab_transfer_explainer">Transfer personal vocabulary and confirmed corrections using a file. Import adds entries and keeps existing terms and rules.</string>
+
+    <string name="vocab_transfer_import_title">Import from file</string>
+    <string name="vocab_transfer_import_subtitle">Choose a vocabulary file to preview additions before applying</string>
+    <string name="vocab_transfer_export_title">Export to file</string>
+    <string name="vocab_transfer_export_subtitle">Save your current vocabulary terms and correction rules</string>
+
+    <string name="vocab_transfer_preview_header">Import preview</string>
+    <string name="vocab_transfer_preview_counts_add">Will add %1$s and %2$s.</string>
+    <string name="vocab_transfer_preview_counts_skipped">Skipped duplicates: %1$s and %2$s. Skipped %3$s (%4$s and %5$s).</string>
+    <plurals name="vocab_transfer_count_terms">
+        <item quantity="one">%1$d term</item>
+        <item quantity="other">%1$d terms</item>
+    </plurals>
+    <plurals name="vocab_transfer_count_correction_rules">
+        <item quantity="one">%1$d correction rule</item>
+        <item quantity="other">%1$d correction rules</item>
+    </plurals>
+    <plurals name="vocab_transfer_count_rules">
+        <item quantity="one">%1$d rule</item>
+        <item quantity="other">%1$d rules</item>
+    </plurals>
+    <plurals name="vocab_transfer_count_conflicting_rules">
+        <item quantity="one">%1$d conflicting rule</item>
+        <item quantity="other">%1$d conflicting rules</item>
+    </plurals>
+    <plurals name="vocab_transfer_count_existing_conflict_groups">
+        <item quantity="one">%1$d group with an existing rule</item>
+        <item quantity="other">%1$d groups with an existing rule</item>
+    </plurals>
+    <plurals name="vocab_transfer_count_inbound_conflict_groups">
+        <item quantity="one">%1$d group with multiple incoming replacements</item>
+        <item quantity="other">%1$d groups with multiple incoming replacements</item>
+    </plurals>
+    <string name="vocab_transfer_preview_terms_heading">Added terms (%1$d)</string>
+    <string name="vocab_transfer_preview_rules_heading">Added heard → intended rules (%1$d)</string>
+    <string name="vocab_transfer_preview_skipped_heading">Skipped details</string>
+    <string name="vocab_transfer_preview_none">(none)</string>
+    <string name="vocab_transfer_preview_nothing_new">Everything in this file is already present or skipped. No changes to apply.</string>
+
+    <string name="vocab_transfer_skip_existing_protected">existing rule kept</string>
+    <string name="vocab_transfer_skip_ambiguous_key">multiple incoming replacements</string>
+
+    <string name="vocab_transfer_apply">Apply import</string>
+    <string name="vocab_transfer_cancel">Cancel</string>
+    <string name="vocab_transfer_undo">Undo</string>
+
+    <string name="vocab_transfer_applied_summary">Imported %1$s and %2$s.</string>
+    <string name="vocab_transfer_import_cancelled">Import cancelled. No changes were made.</string>
+    <string name="vocab_transfer_undone">Import undone. Previous vocabulary restored.</string>
+    <string name="vocab_transfer_export_success">Exported %1$s and %2$s.</string>
+
+    <string name="vocab_transfer_error_picker_unavailable">No file picker is available on this device.</string>
+    <string name="vocab_transfer_error_read_failed">Could not read the selected file. Check that it is still available and try again.</string>
+    <string name="vocab_transfer_error_invalid_file">This file is not a valid Ramblr vocabulary export.</string>
+    <string name="vocab_transfer_error_unsupported_version">This version of Ramblr does not support the vocabulary file’s format version.</string>
+    <string name="vocab_transfer_error_invalid_entries">This vocabulary file contains unsupported or malformed entries.</string>
+    <string name="vocab_transfer_error_limit_file_size">This file exceeds the maximum vocabulary import size.</string>
+    <string name="vocab_transfer_error_stale_preview">Your vocabulary changed while reviewing this preview. Choose the file again to refresh before applying.</string>
+    <string name="vocab_transfer_error_apply_failed">Could not apply the vocabulary import. No changes were saved.</string>
+    <string name="vocab_transfer_error_stale_undo">Your vocabulary has changed since the import, so it can no longer be undone automatically.</string>
+    <string name="vocab_transfer_error_undo_failed">Could not undo the last import. No changes from this undo were saved.</string>
+    <string name="vocab_transfer_error_export_failed">Could not write the vocabulary export file.</string>
+    <string name="vocab_transfer_settings_subtitle">Preview an import or save your vocabulary and corrections to a file</string>
+    <string name="vocab_editor_stale">Your vocabulary changed while this editor was open. Copy any edits you want to keep, then reopen the editor to see the current terms.</string>
+    <string name="vocab_transfer_rule">%1$s → %2$s [%3$s]</string>
+    <string name="vocab_transfer_scope_global">All apps</string>
+    <string name="vocab_transfer_alternative_separator">" / "</string>
+    <string name="vocab_transfer_skipped_rule">%1$s (%2$s, %3$d incoming)</string>
+    <string name="vocab_transfer_keep_rule">Kept replacement: %1$s</string>
+    <string name="vocab_transfer_error_read_local">Could not read the vocabulary or confirmed corrections stored on this device.</string>
+    <string name="vocab_transfer_error_limit_entries">The file exceeds the limits for vocabulary terms or correction rules.</string>
+    <string name="vocab_transfer_error_invalid_result">The vocabulary and corrections would exceed the transfer limits or contain entries that cannot be transferred. Review your vocabulary and correction rules before trying again.</string>
+    <string name="vocab_transfer_error_uncertain">Ramblr could not confirm that all changes were rolled back. Check your vocabulary and correction rules before trying again.</string>
+</resources>

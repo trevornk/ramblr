@@ -34,13 +34,29 @@ class MainActivityOnboardingWiringTest {
         error("Function $name has an unbalanced body")
     }
 
-    @Test fun `local onboarding selects recommended model before checking or starting download`() {
-        val body = functionBody("showOnboardingModeStep")
-        val selection = body.indexOf("selectOnboardingModel(recommended.archive)")
-        val installationCheck = body.indexOf("ModelDownloader.isInstalled(this, recommended)")
+    @Test fun `intro offers guided example before either host requests permissions`() {
+        val intro = functionBody("showOnboardingIntro")
 
-        assertTrue("recommended model selection must be present", selection >= 0)
-        assertTrue("selection must happen before the installed-or-download branch", selection < installationCheck)
+        assertTrue(intro.contains("showOnboardingExample("))
+        assertFalse(intro.contains("requestPermissions("))
+    }
+
+    @Test fun `final preview cannot invoke the live input route`() {
+        val body = functionBody("showOnboardingFinishPage")
+
+        assertTrue(body.contains("showOnboardingExample("))
+        assertFalse(body.contains("EditText("))
+        assertFalse(body.contains("setOverlayForceVisibleOverride("))
+    }
+
+    @Test fun `guided download is explicit and leaves selected transcription untouched`() {
+        val body = functionBody("showOnboardingModeStep")
+
+        assertTrue(body.contains("downloadModelWithLicenseConsent("))
+        assertTrue(body.contains("Continue without downloading"))
+        assertFalse(body.contains("selectOnboardingModel("))
+        assertFalse(body.contains("prefetchVadModel("))
+        assertFalse(body.contains("promptOnboardingProviderKey("))
     }
 
     @Test fun `status display and tap action share selected model readiness`() {

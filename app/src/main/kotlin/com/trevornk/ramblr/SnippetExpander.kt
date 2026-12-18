@@ -67,13 +67,17 @@ object SnippetExpander {
      * over [text]. Returns [text] unchanged (same instance) when [entries] is empty or nothing
      * matched. Pure function of its inputs.
      */
-    fun expand(text: String, entries: List<SnippetEntry>): String {
-        if (entries.isEmpty() || text.isBlank()) return text
+    fun expand(text: String, entries: List<SnippetEntry>): String =
+        render(text, replacements(text, entries))
+
+    /** Original-text spans used by the correction and snippet delivery helper. */
+    internal fun replacements(text: String, entries: List<SnippetEntry>): List<Replacement> {
+        if (entries.isEmpty() || text.isBlank()) return emptyList()
         val specs = entries.mapNotNull(::specFor)
-        if (specs.isEmpty()) return text
+        if (specs.isEmpty()) return emptyList()
         val maxWords = specs.maxOf { it.words.size }
         val tokens = tokenize(text)
-        if (tokens.isEmpty()) return text
+        if (tokens.isEmpty()) return emptyList()
 
         val consumed = BooleanArray(tokens.size)
         val replacements = ArrayList<Replacement>()
@@ -101,6 +105,11 @@ object SnippetExpander {
             i = if (advancedTo >= 0) advancedTo else i + 1
         }
 
+        return replacements
+    }
+
+    /** Renders non-overlapping replacements in source order. */
+    internal fun render(text: String, replacements: List<Replacement>): String {
         if (replacements.isEmpty()) return text
         val out = StringBuilder(text.length + 64)
         var cursor = 0
@@ -133,7 +142,7 @@ object SnippetExpander {
         return Spec(words, entry.expansion)
     }
 
-    private data class Replacement(val start: Int, val end: Int, val replacement: String)
+    internal data class Replacement(val start: Int, val end: Int, val replacement: String)
 
     /** One word token of the text being scanned. [normalized] is fully punctuation-stripped and
      *  lowercased (see [normalizeWords]); [coreStart]/[coreEnd] index the ORIGINAL (punctuated,

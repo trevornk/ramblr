@@ -28,6 +28,9 @@ sealed class LocalCleanupValidation {
 
         /** The speaker dictated a question and the model replied to it instead of cleaning it. */
         QUESTION_ANSWERED,
+
+        /** The output changed negation or dropped uncertainty or alternatives. */
+        SEMANTIC_DIVERGENCE,
     }
 }
 
@@ -190,7 +193,7 @@ object LocalCleanupOutputValidator {
     const val LENGTH_EXPANSION_MIN_INPUT_CHARS = 24
 
     /**
-     * Runs the four checks in severity order and returns the first rejection, or [Valid].
+     * Runs the checks in severity order and returns the first rejection, or [Valid].
      *
      * A blank [modelOutput] is NOT this function's business: the caller already treats empty
      * output as its own failure, and reporting it here as a length collapse would be a
@@ -205,9 +208,11 @@ object LocalCleanupOutputValidator {
 
         checkPromptEcho(rawInput, systemPrompt, modelOutput)?.let { return it }
         checkQuestionAnswered(rawInput, modelOutput)?.let { return it }
+        checkLengthExpansion(rawInput, modelOutput)?.let { return it }
         checkNumericDivergence(rawInput, modelOutput)?.let { return it }
         checkLengthCollapse(rawInput, modelOutput)?.let { return it }
-        checkLengthExpansion(rawInput, modelOutput)?.let { return it }
+        val detail = CleanupSemanticFidelity.checkSemantics(rawInput, modelOutput)
+        if (detail != null) return LocalCleanupValidation.Rejected(LocalCleanupValidation.Reason.SEMANTIC_DIVERGENCE, detail)
         return LocalCleanupValidation.Valid
     }
 
@@ -376,92 +381,13 @@ object LocalCleanupOutputValidator {
 
     // --- (b) numeric divergence ------------------------------------------------------------
 
-    /**
-     * Rejects output where a number the speaker said has vanished or changed value.
-     *
-     * The hard part is that spoken-to-digit conversion is *correct* cleanup: "four hundred and
-     * fifty" -> "$450" and "twelve thousand five hundred" -> "$12,500" must both pass, while
-     * 450 -> 150 must not. So both sides are reduced to numeric VALUES rather than compared as
-     * text: each run of number words in the input yields the set of values it could legitimately
-     * be written as, and the output yields every value it contains (digits and words alike). A
-     * run is satisfied if the output still contains any one of its candidate values.
-     *
-     * "Any one of" is the bias-toward-accepting choice: a run like "nine three seven two" is
-     * legitimately renderable as 9372 or as the digits 9, 3, 7, 2, and guessing wrong in the
-     * strict direction would reject good output.
-     */
     private fun checkNumericDivergence(
         rawInput: String,
         modelOutput: String,
     ): LocalCleanupValidation.Rejected? {
-        val inputRuns = numericRuns(rawInput)
-        if (inputRuns.isEmpty()) return null
-
-        // The normalizer's reading widens what counts as present: a model that spells a digit
-        // string back out ("2026" -> "twenty twenty six") still carries the value. Order is
-        // enforced downstream by NumericPreservationVerifier.
-        val outputValues = (
-            numericRuns(modelOutput).flatten() + NumericValueExtractor.extract(modelOutput) +
-                SpokenNumberNormalizer.normalize(modelOutput).semanticValues.map { canonicalize(it) }
-        ).toSet()
-        val missing = inputRuns.firstOrNull { candidates -> candidates.none { it in outputValues } }
+        val detail = CleanupSemanticFidelity.checkNumeric(rawInput, modelOutput, allowDigitGrouping = true)
             ?: return null
-
-        return LocalCleanupValidation.Rejected(
-            LocalCleanupValidation.Reason.NUMERIC_DIVERGENCE,
-            "a spoken number is missing or altered in the output " +
-                "(${missing.size} accepted rendering(s), none present)",
-        )
-    }
-
-    /**
-     * Every numeric run in [text], each as the set of canonical values it may legitimately be
-     * written as. Canonical values are digit strings (leading zeros stripped) rather than Longs,
-     * so a 20-digit account number can't overflow and a decimal keeps its exact form.
-     */
-    private fun numericRuns(text: String): List<Set<String>> {
-        val tokens = text.lowercase().split(WHITESPACE_RUN).filter { it.isNotEmpty() }
-        val runs = mutableListOf<Set<String>>()
-        var index = 0
-        while (index < tokens.size) {
-            val literal = literalNumberValue(tokens[index])
-            if (literal != null) {
-                runs += setOf(literal)
-                index++
-                continue
-            }
-            val words = mutableListOf<String>()
-            var cursor = index
-            while (cursor < tokens.size) {
-                val word = stripPunctuation(tokens[cursor])
-                val isNumberWord = word in NUMBER_WORDS
-                // "and" only continues a run ("four hundred and fifty"); it never starts or
-                // ends one, so a trailing "and" isn't swallowed into the numeric span.
-                val isConnector = word == "and" && words.isNotEmpty() &&
-                    cursor + 1 < tokens.size && stripPunctuation(tokens[cursor + 1]) in NUMBER_WORDS
-                if (!isNumberWord && !isConnector) break
-                if (isNumberWord) words += word
-                cursor++
-            }
-            if (words.isEmpty()) {
-                index++
-                continue
-            }
-            wordRunCandidates(words)?.let { runs += it }
-            index = cursor
-        }
-        return runs
-    }
-
-    /**
-     * Canonical value of a token that is already written numerically -- plain digits, comma
-     * grouping, a currency symbol, or trailing punctuation ("$12,500." -> "12500").
-     */
-    private fun literalNumberValue(token: String): String? {
-        val stripped = token.trim { it in CURRENCY_AND_PUNCTUATION }.replace(",", "")
-        if (stripped.isEmpty() || stripped.none { it.isDigit() }) return null
-        if (!stripped.all { it.isDigit() || it == '.' }) return null
-        return canonicalize(stripped)
+        return LocalCleanupValidation.Rejected(LocalCleanupValidation.Reason.NUMERIC_DIVERGENCE, detail)
     }
 
     /**
@@ -639,9 +565,6 @@ object LocalCleanupOutputValidator {
 
     private val NON_ALPHANUMERIC = Regex("[^a-z0-9]+")
     private val WHITESPACE_RUN = Regex("\\s+")
-    private val CURRENCY_AND_PUNCTUATION = charArrayOf(
-        '$', '€', '£', '¥', '.', ',', '!', '?', ':', ';', '"', '\'', '(', ')', '-',
-    ).toSet()
 
     /** Disfluencies a correct cleanup is expected to delete, so they are removed from the length
      *  baseline rather than counted as content the model lost. Generous on purpose: every entry

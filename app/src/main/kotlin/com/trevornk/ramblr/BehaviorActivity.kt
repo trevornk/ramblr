@@ -343,6 +343,10 @@ class BehaviorActivity : BaseSettingsActivity() {
         }
         vocabularyRowSub = vocabularyRow.findViewWithTag("subtitle")
         place(Section.WORDS, 10, vocabularyRow)
+        place(Section.WORDS, 11, settingsRow(
+            getString(R.string.vocab_transfer_title),
+            getString(R.string.vocab_transfer_settings_subtitle),
+        ) { VocabularyTransferActivity.start(this) })
 
         // Smart vocabulary suggestions (#216): master toggle plus the dynamic Suggested-terms
         // section and the Dismissed-suggestions review row. Turning the toggle off clears all

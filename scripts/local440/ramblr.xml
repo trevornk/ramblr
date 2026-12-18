@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Synthetic local baseline for the isolated com.trevornk.ramblr.w3440 package only. -->
+<map>
+    <boolean name="use_local" value="true" />
+    <string name="model_name">sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8</string>
+    <boolean name="allow_cloud_fallback" value="false" />
+    <boolean name="allow_local_fallback" value="false" />
+    <boolean name="provider_chain_cloud_cleanup_enabled" value="false" />
+    <boolean name="use_post_processing" value="false" />
+    <boolean name="cloud_live_transcription_enabled" value="false" />
+    <boolean name="streaming_preview_enabled" value="false" />
+    <boolean name="preview_before_inject_enabled" value="false" />
+    <boolean name="silence_auto_stop_enabled" value="false" />
+    <boolean name="haptics_enabled" value="false" />
+    <boolean name="dictation_history_enabled" value="false" />
+    <boolean name="quality_log_enabled" value="false" />
+    <boolean name="self_update_notify_enabled" value="false" />
+    <boolean name="self_update_auto_install_enabled" value="false" />
+    <boolean name="icon_hidden_by_user" value="false" />
+    <string name="ring_visibility_mode">ALWAYS</string>
+</map>

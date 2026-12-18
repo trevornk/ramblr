@@ -4,32 +4,23 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup
 import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.TextView
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/**
- * Drives the Cloud screen's "Dictation mode" presets the way a user does: pick a preset, flip one
- * per-feature override (the mode becomes Custom, so no preset is checked), then tap the preset
- * again. Regression for the preset un-checking itself under the user's finger: the radios were
- * cleared one by one with `isChecked = false`, which left [RadioGroup]'s own checked id pointing
- * at the cleared button, so re-checking that same button made the group immediately uncheck it.
- */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class CloudProviderModeSelectionTest {
 
-    private fun startInCloudMode() {
-        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("ramblr", Context.MODE_PRIVATE)
-        prefs.edit().putBoolean("use_local", false).apply()
-        CloudFeatureToggle.setCleanupEnabled(RuntimeEnvironment.getApplication(), true)
-    }
+    private fun prefs() = RuntimeEnvironment.getApplication().getSharedPreferences("ramblr", Context.MODE_PRIVATE)
 
     private fun View.allDescendants(): Sequence<View> = sequence {
         yield(this@allDescendants)
@@ -41,33 +32,32 @@ class CloudProviderModeSelectionTest {
     private fun View.rowTitled(title: String): View =
         allDescendants().first { (it.findViewWithTag<TextView>("title")?.text?.toString() == title) && it.isClickable }
 
-    @Test fun `re-tapping the previous preset after a per-feature override keeps it checked`() {
-        startInCloudMode()
+    @Test fun `cloud providers opens guided presets without applying a change`() {
+        prefs().edit().putBoolean("use_local", false).putBoolean("allow_local_fallback", false).apply()
         val activity = Robolectric.buildActivity(CloudProviderActivity::class.java).setup().get()
         val root = activity.window.decorView
-        val group = root.allDescendants().filterIsInstance<RadioGroup>().first()
-        val cloudPreset = group.allDescendants().filterIsInstance<RadioButton>().first()
-        assertTrue("Cloud preset starts checked", cloudPreset.isChecked)
+        val before = prefs().all.toMap()
 
-        // Flip cloud cleanup off: transcription stays cloud, cleanup goes local -> Custom.
-        root.rowTitled("Cleanup").performClick()
+        assertFalse(root.allDescendants().any { it is RadioButton })
+        root.rowTitled("Simple guided presets").performClick()
 
-        cloudPreset.performClick()
-
-        assertTrue("Cloud preset must stay checked after the user taps it", cloudPreset.isChecked)
+        assertEquals(DictationPresetsActivity::class.java.name, shadowOf(activity).nextStartedActivity?.component?.className)
+        assertEquals(before, prefs().all)
     }
 
-    @Test fun `picking a different preset after a per-feature override checks exactly that preset`() {
-        startInCloudMode()
+    @Test fun `manual routing switches remain independently editable`() {
+        val app = RuntimeEnvironment.getApplication()
+        prefs().edit().putBoolean("use_local", false).apply()
+        CloudFeatureToggle.setCleanupEnabled(app, true)
         val activity = Robolectric.buildActivity(CloudProviderActivity::class.java).setup().get()
         val root = activity.window.decorView
-        val group = root.allDescendants().filterIsInstance<RadioGroup>().first()
-        val presets = group.allDescendants().filterIsInstance<RadioButton>().toList()
 
         root.rowTitled("Cleanup").performClick()
-        presets[2].performClick() // Fastest
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+        assertFalse(prefs().getBoolean("use_local", true))
 
-        assertTrue("Fastest preset is checked", presets[2].isChecked)
-        assertTrue("only one preset is checked", presets.count { it.isChecked } == 1)
+        root.rowTitled("Transcription").performClick()
+        assertTrue(prefs().getBoolean("use_local", false))
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
     }
 }

@@ -3,6 +3,39 @@ package com.trevornk.ramblr
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Explicit semantic intent of a cleanup request, preserved from the unrendered persona/selection
+ * state so route compatibility never has to guess from rendered prompt prefixes.
+ */
+enum class CleanupStyleIntent {
+    NATURAL,
+    CASUAL,
+    STYLED,
+    VERBATIM,
+    TRANSLATION,
+    STRUCTURED,
+}
+
+/** Actual processing profile executed to produce a [PostProcessor.Result]. */
+enum class CleanupProcessingProfile {
+    /** Explicit verbatim bypass: raw transcript returned with zero provider or credential work. */
+    VERBATIM_BYPASS,
+    /** Cloud cleanup step executing the requested cloud prompt (style or translation). */
+    CLOUD_PROMPT,
+    /** On-device generic local model running the safe SIMPLE_PROMPT profile (not cloud Natural). */
+    LOCAL_GENERIC_SIMPLE,
+    /** On-device fine-tuned local model running its exact required training prompt as natural-only. */
+    LOCAL_TUNED_NATURAL,
+}
+
+data class CleanupProcessing(
+    val profile: CleanupProcessingProfile,
+    val stepGroup: CleanupStepGroup? = null,
+    val partial: PartialCleanup? = null,
+    val sections: PartialCleanup? = null,
+    val stepIndex: Int? = null,
+)
+
 object PostProcessor {
     /**
      * [partial] is non-null only for a successful chunked on-device cleanup (#325) in which some
@@ -17,7 +50,18 @@ object PostProcessor {
          *  cleaned; null for any other provider. Lets a caller that stitches several runs together
          *  (the audio-files job) report an honest "N of M sections". Counts only. */
         val sections: PartialCleanup? = null,
-    )
+        val processing: CleanupProcessing? = null,
+        val explicitTerminalPeriod: Boolean = false,
+    ) {
+        val isStyleUnavailable: Boolean
+            get() = error == STYLE_UNAVAILABLE
+    }
+
+    /** Fixed error token returned when no configured cleanup route supports the requested style. */
+    const val STYLE_UNAVAILABLE = "STYLE_UNAVAILABLE"
+
+    const val VERBATIM_STYLE_KEY = "verbatim"
+    const val VERBATIM_TRANSLATION_UNAVAILABLE = "VERBATIM_TRANSLATION_UNAVAILABLE"
 
     /** Default OpenAI-compatible base URL, used when the user hasn't configured a custom one (see #4). */
     const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -359,6 +403,22 @@ Output: The meeting has been moved to Thursday at 2 PM. Please confirm whether y
         return WORDING_PRESERVING_HEADS.any { head.startsWith(it) }
     }
 
+    /**
+     * Classifies an unrendered style selection into its [CleanupStyleIntent].
+     * Natural, Casual, and Structured require the exact unrendered built-in prompt and a matching
+     * or absent legacy key. Other rewrites and key/prompt mismatches map to [CleanupStyleIntent.STYLED].
+     */
+    fun styleIntent(styleKey: String?, rawPrompt: String): CleanupStyleIntent = when {
+        styleKey == VERBATIM_STYLE_KEY -> CleanupStyleIntent.VERBATIM
+        rawPrompt == NATURAL_PROMPT && (styleKey == null || styleKey == CleanupPersonas.NATURAL.key) ->
+            CleanupStyleIntent.NATURAL
+        rawPrompt == SIMPLE_PROMPT && (styleKey == null || styleKey == CleanupPersonas.CASUAL.key) ->
+            CleanupStyleIntent.CASUAL
+        rawPrompt == STRUCTURED_PROMPT && (styleKey == null || styleKey == CleanupPersonas.NOTES.key) ->
+            CleanupStyleIntent.STRUCTURED
+        else -> CleanupStyleIntent.STYLED
+    }
+
     fun parseResponse(json: String): Result {
         return try {
             val obj = JSONObject(json)
@@ -462,8 +522,24 @@ Output: The meeting has been moved to Thursday at 2 PM. Please confirm whether y
         // Ceiling on a chunked on-device cleanup of `text`; see [CleanupWaterfallExecutor.execute].
         // Live dictation keeps the default, the audio-file path passes its own larger one.
         localStepBudgetMs: Long = LOCAL_CHUNKED_TOTAL_BUDGET_MS,
+        // Explicit unrendered intent from production callers; null is retained only for legacy
+        // callers/tests that predate route-level style compatibility gating.
+        styleIntent: CleanupStyleIntent? = null,
+        localInference: LocalInferenceEngine = RealLocalInferenceEngine,
+        spokenLanguage: String? = null,
         callback: (Result) -> Unit,
     ) {
+        if (styleIntent == CleanupStyleIntent.VERBATIM) {
+            callback(
+                Result(
+                    text = text,
+                    error = null,
+                    processing = CleanupProcessing(profile = CleanupProcessingProfile.VERBATIM_BYPASS),
+                )
+            )
+            return
+        }
+
         val waterfall = ProviderChainRuntime.cleanupWaterfallFor(chain)
         if (waterfall.steps.isEmpty()) {
             callback(Result(null, "No cleanup steps configured"))
@@ -479,6 +555,7 @@ Output: The meeting has been moved to Thursday at 2 PM. Please confirm whether y
             credentialLookup = { slot -> credentialLookup(ProviderChainRuntime.providerKindForCleanupSlot(slot)) },
             entryCredentialLookup = entryCredentialLookup,
             transport = transport,
+            localInference = localInference,
             localModelPath = localModelPath,
             localPrompt = localPrompt,
             localVocabulary = localVocabulary,
@@ -487,6 +564,8 @@ Output: The meeting has been moved to Thursday at 2 PM. Please confirm whether y
             benchmarkCorrelationId = benchmarkCorrelationId,
             fidelityGuard = fidelityGuard,
             localStepBudgetMs = localStepBudgetMs,
+            styleIntent = styleIntent,
+            spokenLanguage = spokenLanguage,
             callback = callback,
         )
     }

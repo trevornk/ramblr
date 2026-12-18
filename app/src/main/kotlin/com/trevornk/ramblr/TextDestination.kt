@@ -183,6 +183,8 @@ data class TextCommitResult(
     val priorText: String? = null,
     /** True when [DictationTextWriter.commit] took the lossy paste-only path (#376), success or not. */
     val lossyPathTaken: Boolean = false,
+    /** The bound destination could not supply a current snapshot for its direct merge. */
+    val mergeSnapshotUnavailable: Boolean = false,
 )
 
 /**
@@ -360,14 +362,24 @@ object DictationTextWriter {
      * disagree about where the caret really is (#140) or about the separator before dictated text
      * (#144).
      */
-    fun commit(destination: TextDestination, text: String, pause: WritePause = WritePause.REAL): TextCommitResult {
+    fun commit(destination: TextDestination, text: String, pause: WritePause = WritePause.REAL): TextCommitResult =
+        commit(destination, text, refreshMergeSnapshot = null, pause = pause)
+
+    internal fun commit(
+        destination: TextDestination,
+        text: String,
+        refreshMergeSnapshot: (() -> Boolean)?,
+        pause: WritePause = WritePause.REAL,
+    ): TextCommitResult {
         destination.prepareForWrite()
 
-        if (destination.acceptsDirectWrite() && destination.wholeFieldWriteIsLossy()) {
-            return commitByPasteOnly(destination, text, pause)
+        if (refreshMergeSnapshot != null && !refreshMergeSnapshot()) {
+            return TextCommitResult(InjectMethod.NONE, mergeSnapshotUnavailable = true)
         }
 
         if (destination.acceptsDirectWrite()) {
+            // Use the same snapshot for the lossy decision and the direct merge.
+            if (destination.wholeFieldWriteIsLossy()) return commitByPasteOnly(destination, text, pause)
             val current = destination.readText()
             val selStart = destination.selectionStart()
             val selEnd = destination.selectionEnd()

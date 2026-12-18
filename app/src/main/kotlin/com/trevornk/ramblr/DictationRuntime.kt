@@ -97,6 +97,21 @@ interface RuntimeListener {
         feedbackDurationMs: Long,
     )
 
+    fun deliveryRoute(): DeliveryRoute? = null
+
+    fun deliverMeasuredText(
+        text: String,
+        rawText: String?,
+        paidFallbackGroup: CleanupStepGroup?,
+        cleanupError: String?,
+        feedbackDurationMs: Long,
+        timing: PipelineMeasurement?,
+        editorText: ((String) -> String)? = null,
+    ) {
+        deliverText(text, rawText, paidFallbackGroup, cleanupError, feedbackDurationMs)
+        timing?.settle(DeliveryOutcome.UNKNOWN)
+    }
+
     /** Best-effort package name of the foreground app, for per-app persona resolution (#103).
      *  May be called from background threads. An IME host may return null. */
     fun foregroundPackageName(): String?
@@ -249,7 +264,7 @@ class DictationRuntime internal constructor(
     @Volatile private var shuttingDown = false
     @Volatile private var shutdownLeaseAwaitingReader: DictationSessionLease? = null
 
-    private class CloudLiveAttempt(val lease: DictationSessionLease) {
+    private class CloudLiveAttempt(val lease: DictationSessionLease, val spokenLanguage: String?) {
         var session: CloudLiveTranscriptionSession? = null
         var terminal: CloudLiveTerminal? = null
         var recordingResult: RecordingEngine.Result? = null
@@ -368,19 +383,8 @@ class DictationRuntime internal constructor(
             .onFailure { Log.w(TAG, "onDictationFailed threw", it) }
     }
 
-    /** Per-process-launch unique prefix for [correlationIdFor] (real bug fix, 2026-07-17):
-     *  [guard]'s underlying token is an in-process [java.util.concurrent.atomic.AtomicInteger]
-     *  that always restarts at 1 on a fresh accessibility-service process (app update, OS memory
-     *  pressure eviction, device reboot, or the user toggling the service off/on) -- all of which
-     *  happen routinely on Android, not edge cases. Benchmark log analysis confirmed this
-     *  collides real, unrelated dictations recorded hours or days apart under the identical
-     *  "tok-1"/"tok-3"/etc correlationId, silently corrupting any per-dictation grouping done
-     *  against [BenchmarkLogger]'s data. This value is captured once when the runtime is
-     *  actually created and folded into every correlationId it mints, so IDs are unique across
-     *  restarts while [guard]/[TranscriptionGuard] itself is untouched -- its only real job is
-     *  same-process staleness detection via [TranscriptionGuard.isCurrent], which needs no
-     *  cross-process uniqueness at all. */
-    private val processLaunchId = System.currentTimeMillis()
+    // A fresh namespace per runtime prevents token collisions across routes and service restarts.
+    private val processLaunchId = java.util.UUID.randomUUID()
     private fun correlationIdFor(token: Int) = "tok-$processLaunchId-$token"
 
     private val inFlightCall = InFlightCall()
@@ -397,17 +401,39 @@ class DictationRuntime internal constructor(
 
     @Volatile private var activeToken: Int = 0
 
-    /** #115: wall-clock markers for the current dictation's user-perceived, stop-tap-to-injection
-     *  timeline. Started the instant [activeToken] is minted (stop tap, or the max-duration
-     *  auto-stop path's synthetic "stop") and consumed once in the host's `finishInjection` to
-     *  write the end-to-end [PipelineStage] benchmark line. Every non-happy-path exit -- no
-     *  speech detected, long-press cancel, watchdog timeout, transcription-chain failure --
-     *  abandons the timeline instead of leaving it populated (H2, #192), so a later, unrelated
-     *  injectText() call (e.g. the feedback bubble's raw-text retry) can never attribute stale
-     *  timing to itself. A single slot (not a per-token map) is safe here because exactly one
-     *  dictation is ever in flight at a time -- [guard]/[activeToken] already enforce that
-     *  invariant everywhere else. Internal so the host's injection funnel can consume it. */
     internal val pipelineTiming = PipelineTimingSlot()
+
+    private fun startTiming(token: Int, stop: Long, origin: StopOrigin) {
+        val route = listener.deliveryRoute() ?: return
+        val id = correlationIdFor(token)
+        val outputId = if (token == 0) "recorder-${java.util.UUID.randomUUID()}" else id
+        val measurement = PipelineMeasurement(route, origin, stop, android.os.SystemClock::elapsedRealtime) {
+            BenchmarkLogger.log(context, outputId, pipeline = it)
+        }
+        pipelineTiming.start(PipelineTiming(stop, id, measurement = measurement))
+    }
+
+    private fun settleTiming(token: Int, outcome: DeliveryOutcome) {
+        pipelineTiming.take(correlationIdFor(token))?.settle(outcome)
+    }
+
+    private fun deliverMeasuredText(
+        token: Int?,
+        text: String,
+        rawText: String?,
+        paidFallbackGroup: CleanupStepGroup?,
+        cleanupError: String?,
+        feedbackDurationMs: Long,
+        editorText: ((String) -> String)? = null,
+    ) {
+        val timing = token?.let { pipelineTiming.take(correlationIdFor(it)) }
+        try {
+            listener.deliverMeasuredText(text, rawText, paidFallbackGroup, cleanupError, feedbackDurationMs, timing, editorText)
+        } catch (failure: Exception) {
+            timing?.settle(DeliveryOutcome.FAILED)
+            throw failure
+        }
+    }
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -711,16 +737,17 @@ class DictationRuntime internal constructor(
                 toast("Grant audio permission in Ramblr app"); return
             }
 
-            warmUpLocalCleanupModelIfNeeded()
-            warmUpTranscribersIfTrimmed()
-            warmUpCloudConnectionsIfNeeded()
-
         // Host-owned pre-recording teardown: resolve a still-pending preview (#40), end the
         // previous streaming session, flush the pending handoff, and reset the live-preview
         // bubble throttle -- verbatim the pre-extraction startRecording prologue, now behind the
         // listener seam because every one of those pieces is host delivery state.
             recordingSerial++
             listener.onRecordingStartRequested()
+            val (styleKey, rawPrompt) = selectedCleanupStyle()
+            val styleIntent = PostProcessor.styleIntent(styleKey, rawPrompt)
+            warmUpLocalCleanupModelIfNeeded(styleIntent)
+            warmUpTranscribersIfTrimmed()
+            warmUpCloudConnectionsIfNeeded(styleIntent)
             liveAttempt = beginCloudLiveAttempt(lease)
             val streamingActive = streamingTranscriberSlot.get() != null
             if (streamingActive) streamingTranscriberSlot.use { it.beginSession() }
@@ -735,7 +762,9 @@ class DictationRuntime internal constructor(
                     SilenceAutoStopSession(
                         modelFile = modelFile,
                         thresholdMs = SilenceAutoStopThreshold.millisOrDefault(context),
-                        onSilenceThresholdExceeded = { handler.post { stopAndTranscribe() } },
+                        onSilenceThresholdExceeded = {
+                            handler.post { if (sessionLease === lease) stopAndTranscribe(StopOrigin.SILENCE) }
+                        },
                     )
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to start silence auto-stop VAD session", e)
@@ -801,9 +830,12 @@ class DictationRuntime internal constructor(
                 }
             }
 
+            // Reader-owned marks captured by this recording's callbacks only.
+            var lastAudioAt: Long? = null
             val engine = engineFactory(context.cacheDir, stateMachine)
             val started = engine.start(
             onFinished = { result ->
+                val drainedAt = android.os.SystemClock.elapsedRealtime()
                 // H1 (#193): release the per-recording LOCALS captured by this closure, never the
                 // fields. A reader stalled in AudioRecord.read() can outlive a rapid
                 // cancel->restart; by the time its onFinished runs, the fields already hold the
@@ -817,9 +849,12 @@ class DictationRuntime internal constructor(
                 aacSession?.release()
                 if (aacEncoderSession === aacSession) aacEncoderSession = null
                 val finalResult = if (compressedFile != null) result.copy(compressedFile = compressedFile) else result
-                onRecordingFinished(engine, finalResult, lease)
+                onRecordingFinished(engine, finalResult, lease, lastAudioAt, drainedAt)
             },
-            onChunk = meteredOnChunk
+            onChunk = { buffer, size ->
+                if (size > 0) lastAudioAt = android.os.SystemClock.elapsedRealtime()
+                meteredOnChunk(buffer, size)
+            }
         )
             if (!started) {
             // End the streaming session so a failed recorder start doesn't leak the OnlineStream
@@ -857,7 +892,7 @@ class DictationRuntime internal constructor(
 
     private fun beginCloudLiveAttempt(lease: DictationSessionLease): CloudLiveAttempt? {
         val factory = cloudLiveFactory() ?: return null
-        val attempt = CloudLiveAttempt(lease)
+        val attempt = CloudLiveAttempt(lease, factory.spokenLanguage)
         return try {
             attempt.session = factory.create(object : CloudLiveTranscriptionListener {
                 override fun onInterim(text: String, timing: CloudLiveTiming) {
@@ -908,18 +943,20 @@ class DictationRuntime internal constructor(
     }
 
     /** Flips shared state; the reader thread notices, drains, tears down and hands off via [onRecordingFinished]. */
-    internal fun stopAndTranscribe() {
+    internal fun stopAndTranscribe(origin: StopOrigin = StopOrigin.USER) {
         val lease = sessionLease ?: return
+        val stop = android.os.SystemClock.elapsedRealtime()
         if (!stateMachine.tryStartTranscribing()) return
         // #385: the one stop path for the ring/IME/tile/automation taps AND silence auto-stop
         // (which posts here). There is no cancel-while-recording: a long-press while recording is
         // just a stop tap. Shutdown / keyboard dismissal mid-recording deliberately gives no tick.
         haptics.onRecordingStopped()
-        activeToken = guard.start()
+        val token = guard.start()
+        startTiming(token, stop, origin)
+        activeToken = token
         cloudLiveAttempt?.takeIf { it.lease === lease }?.let { attempt ->
             runCatching { attempt.session?.endActivity() }
         }
-        pipelineTiming.start(PipelineTiming(stopTapAtMs = System.currentTimeMillis(), correlationId = correlationIdFor(activeToken)))
         armWatchdog(activeToken, lease)
         listener.onEnterTranscribingUi()
     }
@@ -940,12 +977,15 @@ class DictationRuntime internal constructor(
      * this would resident-load a multi-hundred-MB model into memory for a dictation that will
      * never touch it (e.g. cleanup off, or an all-cloud waterfall).
      */
-    private fun warmUpLocalCleanupModelIfNeeded() {
+    private fun warmUpLocalCleanupModelIfNeeded(styleIntent: CleanupStyleIntent) {
         if (!LocalCleanupPrewarmDecision.shouldWarmUp(deviceMemoryTier)) return
         if (!PostProcessingToggle.shouldRunCleanup(PostProcessingToggle.isEnabled(context))) return
+        if (!LocalCleanupProvider.supportsStyleIntent(styleIntent, LocalCleanupProvider.RENDERED_SIMPLE_PROMPT)) return
         val providerChain = ProviderChainStore.load(context)
         if (!providerChain.usesLocalLlm()) return
-        val modelPath = ModelDownloader.localCleanupModelFile(context, LocalCleanupProvider.selectedModel(context))?.absolutePath
+        val model = LocalCleanupProvider.selectedModel(context)
+        if (!LocalCleanupProvider.supportsStyleIntent(styleIntent, LocalCleanupProvider.systemPromptFor(model))) return
+        val modelPath = ModelDownloader.localCleanupModelFile(context, model)?.absolutePath
             ?: return
         LocalCleanupModelHolder.warmUpAsync(modelPath)
     }
@@ -980,10 +1020,14 @@ class DictationRuntime internal constructor(
      * contact, so a Local-mode user with cleanup off and no key still opened a TLS connection to
      * api.openai.com on every dictation.
      */
-    private fun warmUpCloudConnectionsIfNeeded() {
+    private fun warmUpCloudConnectionsIfNeeded(styleIntent: CleanupStyleIntent) {
         val chain = ProviderChainStore.load(context)
         val transcriptionCandidates = ProviderChainRuntime.transcriptionCandidates(chain)
-        val cleanupChain = ProviderChainRuntime.effectiveChainForCleanup(chain, CloudFeatureToggle.cleanupEnabled(context))
+        val cleanupChain = if (styleIntent == CleanupStyleIntent.VERBATIM) {
+            ProviderChain(emptyList())
+        } else {
+            ProviderChainRuntime.effectiveChainForCleanup(chain, CloudFeatureToggle.cleanupEnabled(context))
+        }
         val hosts = NetworkWarmup.hostsToWarm(transcriptionCandidates, cleanupChain) { entry ->
             ProviderCredentialStore.isConfiguredOrLegacy(context, entry)
         }
@@ -997,9 +1041,7 @@ class DictationRuntime internal constructor(
         // #408: an explicit cancel is the one stale-callback cause whose audio may be discarded.
         userCancelledToken = activeToken
         inFlightCall.cancel()
-        // H2 (#192): this dictation will never reach finishInjection, so drop its timeline now --
-        // otherwise the next unrelated injection would consume it as its own.
-        pipelineTiming.abandon()
+        settleTiming(activeToken, DeliveryOutcome.CANCELLED)
         resetToIdle(lease)
         toast("Transcription cancelled")
     }
@@ -1031,7 +1073,6 @@ class DictationRuntime internal constructor(
         if (stateMachine.current() != RecordingStateMachine.State.RECORDING) return false
         val lease = sessionLease ?: return false
         if (expectedRecordingId != null && lease.generation != expectedRecordingId) return false
-        pipelineTiming.abandon()
         resetToIdle(lease)
         toast("Recording discarded")
         return true
@@ -1112,9 +1153,7 @@ class DictationRuntime internal constructor(
             watchdogRunnable = null
             if (guard.isCurrent(token)) {
                 inFlightCall.cancel()
-                // H2 (#192): a timed-out dictation never reaches finishInjection; drop its
-                // timeline so a later unrelated injection can't consume it.
-                pipelineTiming.abandon()
+                settleTiming(token, DeliveryOutcome.TIMEOUT)
                 reportFailure(BackgroundFailure.TIMED_OUT)
                 val rec = inFlightRec?.takeIf { it.first == token }?.second
                 val serial = recordingSerial
@@ -1148,6 +1187,7 @@ class DictationRuntime internal constructor(
             haptics.reset()
             cancelCloudLiveAttempt()
             cancelWatchdog()
+            settleTiming(activeToken, DeliveryOutcome.CANCELLED)
             guard.cancel()
             activeToken = 0
             // M6: the pipeline is terminal here -- injection finished, cancel, watchdog, or error
@@ -1158,12 +1198,6 @@ class DictationRuntime internal constructor(
             releaseTranscriptionWakeLock()
             // #284: the pipeline is terminal, so the foreground-service hold ends with the wakelock.
             endBackgroundHold()
-            // #115: deliberately NOT abandoned here. resetToIdle runs immediately after beginPreview()
-            // too (preview-before-inject, #40) -- well before the real injectText() call that resolves
-            // the preview, possibly seconds later on a timeout. Abandoning here would silently drop
-            // pipeline timing for every previewed dictation. Instead each non-happy-path exit
-            // (cancel, watchdog, no-speech, reset(msg)) calls pipelineTiming.abandon() itself (H2,
-            // #192), and the happy path consumes exactly once in the host's finishInjection().
             inFlightRec = null
             stateMachine.reset()
             listener.onIdleUi()
@@ -1199,6 +1233,8 @@ class DictationRuntime internal constructor(
         engine: RecordingEngine,
         result: RecordingEngine.Result,
         lease: DictationSessionLease,
+        lastAudioAt: Long?,
+        drainedAt: Long,
     ) {
         // Clear the reference only if it still points at THIS engine (H2): a late old-session
         // handoff must not null out the *new* engine's reference, or shutdown would skip its
@@ -1222,16 +1258,17 @@ class DictationRuntime internal constructor(
             return // service destroyed / recording forced off — nothing to transcribe
         }
 
-        // #115: mark stop-tap -> reader-drain/PCM-handoff the instant it actually happens, on
-        // this reader thread, rather than waiting for the main-thread token resolution below --
-        // resolveLateRecordingOnMain's hop can add a real, variable delay that would otherwise be
-        // silently folded into this measurement.
-        pipelineTiming.markDrained(System.currentTimeMillis())
-
+        val candidateToken = activeToken
+        if (sessionLease !== lease) {
+            cancelCloudLiveAttemptForLeaseOnMain(lease)
+            result.pcmFile?.delete()
+            result.compressedFile?.delete()
+            return
+        }
         val token = when {
-            activeToken != 0 && guard.isCurrent(activeToken) -> activeToken
+            candidateToken != 0 && guard.isCurrent(candidateToken) -> candidateToken
             result.stopReason == RecordingEngine.StopReason.MAX_DURATION -> {
-                startMaxDurationTranscription(result, lease)
+                startMaxDurationTranscription(result, lease, lastAudioAt, drainedAt)
                 return
             }
             else -> {
@@ -1240,10 +1277,11 @@ class DictationRuntime internal constructor(
                 // CAS this reader thread reacted to, so deciding to discard here could silently
                 // drop a real dictation. Resolve on the main thread instead, where token/state
                 // are authoritative — mirroring startMaxDurationTranscription's pattern.
-                handler.post { resolveLateRecordingOnMain(result, lease) }
+                handler.post { resolveLateRecordingOnMain(result, lease, lastAudioAt, drainedAt) }
                 return
             }
         }
+        pipelineTiming.markDrained(drainedAt, correlationIdFor(token), lastAudioAt)
         continueWithCloudLiveOrBatch(result, token, lease)
     }
 
@@ -1252,10 +1290,20 @@ class DictationRuntime internal constructor(
     private fun resolveLateRecordingOnMain(
         result: RecordingEngine.Result,
         lease: DictationSessionLease,
+        lastAudioAt: Long?,
+        drainedAt: Long,
     ) {
         val token = activeToken
-        when (resolveLateRecording(token, guard.isCurrent(token), stateMachine.current())) {
-            LateRecordingResolution.CONTINUE_TRANSCRIPTION -> thread { continueWithCloudLiveOrBatch(result, token, lease) }
+        val resolution = if (sessionLease !== lease) {
+            LateRecordingResolution.DISCARD
+        } else {
+            resolveLateRecording(token, guard.isCurrent(token), stateMachine.current())
+        }
+        when (resolution) {
+            LateRecordingResolution.CONTINUE_TRANSCRIPTION -> {
+                pipelineTiming.markDrained(drainedAt, correlationIdFor(token), lastAudioAt)
+                thread { continueWithCloudLiveOrBatch(result, token, lease) }
+            }
             LateRecordingResolution.DISCARD -> {
                 // Abandoned without reaching resetToIdle: the attempt would otherwise keep an
                 // authenticated, un-timed-out microphone socket open with no owner.
@@ -1270,6 +1318,8 @@ class DictationRuntime internal constructor(
                 // overlay stays stuck in TRANSCRIBING with taps as no-ops forever.
                 result.pcmFile?.delete()
                 result.compressedFile?.delete()
+                startTiming(token, drainedAt, StopOrigin.RECORDER_ERROR)
+                pipelineTiming.markDrained(drainedAt, correlationIdFor(token), lastAudioAt)
                 resetRecordingError(
                     result.errorMessage?.let { "Recording error: $it" } ?: "Recording stopped unexpectedly",
                     lease,
@@ -1286,9 +1336,11 @@ class DictationRuntime internal constructor(
     private fun startMaxDurationTranscription(
         result: RecordingEngine.Result,
         lease: DictationSessionLease,
+        lastAudioAt: Long?,
+        drainedAt: Long,
     ) {
         handler.post {
-            if (stateMachine.current() != RecordingStateMachine.State.TRANSCRIBING || activeToken != 0) {
+            if (sessionLease !== lease || stateMachine.current() != RecordingStateMachine.State.TRANSCRIBING || activeToken != 0) {
                 // Same abandon-without-resetToIdle shape as the other discard paths.
                 cloudLiveAttempt?.takeIf { it.lease === lease }?.let(::cancelCloudLiveAttempt)
                 result.pcmFile?.delete()
@@ -1303,13 +1355,8 @@ class DictationRuntime internal constructor(
             cloudLiveAttempt?.takeIf { it.lease === lease }?.let { attempt ->
                 runCatching { attempt.session?.endActivity() }
             }
-            // #115: max-duration auto-stop has no real user "stop tap" -- the cap itself is the
-            // trigger -- so anchor the timeline here instead, at the moment this app-side decided
-            // the dictation is over. drainAtMs is set to the same instant since the drain already
-            // happened (this whole branch runs after onRecordingFinished already returned) before
-            // any pipelineTiming existed to record it against.
-            val nowMs = System.currentTimeMillis()
-            pipelineTiming.start(PipelineTiming(stopTapAtMs = nowMs, correlationId = correlationIdFor(token), drainAtMs = nowMs))
+            startTiming(token, drainedAt, StopOrigin.DURATION_CAP_DRAIN)
+            pipelineTiming.markDrained(drainedAt, correlationIdFor(token), lastAudioAt)
             armWatchdog(token, lease)
             listener.onEnterTranscribingUi()
             toast("Recording limit reached (10 min) — transcribing…")
@@ -1377,6 +1424,7 @@ class DictationRuntime internal constructor(
                     startCloudLiveBatchFallback(attempt, CloudLiveOutcome.BATCH_SERVED_UNUSABLE_FINAL)
                     return
                 }
+                pipelineTiming.get(correlationIdFor(attempt.token))?.recognitionDone()
                 attempt.claimed = true
                 attempt.finalWait?.let(handler::removeCallbacks)
                 attempt.finalWait = null
@@ -1385,7 +1433,7 @@ class DictationRuntime internal constructor(
                 result.pcmFile.delete()
                 result.compressedFile?.delete()
                 logCloudLiveAttempt(attempt, CloudLiveOutcome.LIVE_DELIVERED)
-                thread { handleTranscriptionResult(terminal.text, attempt.token, attempt.lease) }
+                thread { handleTranscriptionResult(terminal.text, attempt.token, attempt.lease, attempt.spokenLanguage) }
             }
             is CloudLiveTerminal.Failure -> startCloudLiveBatchFallback(attempt, CloudLiveOutcome.BATCH_SERVED_LIVE_FAILED)
         }
@@ -1488,12 +1536,15 @@ class DictationRuntime internal constructor(
         // #280: wait for an in-progress (or needed) load of an installed model before deciding
         // the local model is unavailable. Safe to block: continueTranscription always runs on
         // a background thread.
-        val localReady = useLocal && awaitLocalTranscriber()
+        val timing = pipelineTiming.get(correlationIdFor(token))
+        val localReady = useLocal && timing.measureLocal(LocalTimingStage.MODEL_READY) {
+            awaitLocalTranscriber(timing)
+        }
 
         when {
             localReady -> {
                 compressedFile?.delete()
-                transcribeLocal(file, token, lease)
+                transcribeLocal(file, token, lease, timing = timing)
             }
             // #98 UX follow-up: previously this fell straight through to transcribeApi() whenever
             // the local model wasn't loaded yet, regardless of *why* -- including the real-world
@@ -1525,9 +1576,11 @@ class DictationRuntime internal constructor(
      * in which case this blocks on [localModelLoadLock] until that load finishes). Never call
      * from the main thread: a cold load of a 0.6B model takes seconds.
      */
-    private fun awaitLocalTranscriber(): Boolean {
+    private fun awaitLocalTranscriber(timing: PipelineMeasurement? = null): Boolean {
         if (transcriberSlot.get() != null) return true
+        val waitStarted = timing?.now()
         synchronized(localModelLoadLock) {
+            if (waitStarted != null) timing.addLocalTime(LocalTimingStage.MODEL_LOAD_LOCK, waitStarted)
             if (transcriberSlot.get() != null) return true
             if (LocalTranscriber.availableModels(context).isEmpty()) return false
             initLocalModelLocked()
@@ -1599,6 +1652,7 @@ class DictationRuntime internal constructor(
         file: File,
         token: Int,
         lease: DictationSessionLease,
+        timing: PipelineMeasurement? = null,
         onChainFailure: ((String) -> Unit)? = null,
     ) {
         // #414: the direct path's recording is registered up front so a watchdog timeout and this
@@ -1610,6 +1664,7 @@ class DictationRuntime internal constructor(
             // of one measured from a t0 that never ran (GH #100 benchmark logger).
             val benchmarkStartMs = System.currentTimeMillis()
             try {
+                val vadStarted = timing?.now()
                 val vadModelFile = ModelDownloader.vadModelFile(context, SILERO_VAD_MODEL)
                 // #139: provision the VAD model for local transcription itself, rather than
                 // leaving it to the unrelated silence-auto-stop toggle (#108). Without this the
@@ -1628,17 +1683,27 @@ class DictationRuntime internal constructor(
                     ModelDownloadWorker.enqueue(context, SILERO_VAD_MODEL)
                 }
                 val vad = vadModelFile?.let { SherpaVadHandle.create(it) }
+                if (vadStarted != null) timing.addLocalTime(LocalTimingStage.VAD_SETUP, vadStarted)
 
                 val t0 = System.currentTimeMillis()
                 val durationSeconds = (file.length() / 2 / SAMPLE_RATE).toInt()
-                val text = try {
+                val dictationLanguage = DictationLanguage.languageOrNull(context)
+                val (text, spokenLanguage) = try {
+                    val lockStarted = timing?.now()
                     transcriberSlot.use { transcriber ->
-                        if (vad != null) {
-                            transcriber.transcribeSegmented(file, vad, SAMPLE_RATE)
+                        if (lockStarted != null) timing.addLocalTime(LocalTimingStage.RECOGNIZER_READ_LOCK, lockStarted)
+                        val transcript = if (vad != null) {
+                            timing.measureLocal(LocalTimingStage.SEGMENTED_PASS) {
+                                transcriber.transcribeSegmented(file, vad, SAMPLE_RATE, LocalTranscriber.SEGMENT_READ_CHUNK_SAMPLES, timing)
+                            }
                         } else {
                             Log.i(TAG, "VAD model unavailable — decoding unsegmented (#132)")
-                            transcriberHooks.decodeLocal(transcriber, PcmFileBuffer.readAsFloatArray(file), SAMPLE_RATE)
+                            val samples = timing.measureLocal(LocalTimingStage.PCM_READ) { PcmFileBuffer.readAsFloatArray(file) }
+                            timing.measureLocal(LocalTimingStage.DECODE) {
+                                transcriberHooks.decodeLocal(transcriber, samples, SAMPLE_RATE)
+                            }
                         }
+                        transcript to transcriber.spokenLanguage(dictationLanguage)
                     } ?: throw IllegalStateException("Local model was unloaded during transcription")
                 } finally {
                     vad?.close()
@@ -1669,7 +1734,7 @@ class DictationRuntime internal constructor(
                     rawText = text,
                 )
 
-                handleTranscriptionResult(text, token, lease)
+                handleTranscriptionResult(text, token, lease, spokenLanguage)
             } catch (e: Exception) {
                 Log.e(TAG, "Local transcription failed", e)
                 BenchmarkLogger.log(
@@ -1732,29 +1797,37 @@ class DictationRuntime internal constructor(
     private fun vocabularyTerms(): List<String> =
         VocabularyTerms.parse(prefs().getString("custom_vocabulary_terms", VocabularyTerms.DEFAULT_SERIALIZED))
 
+    internal fun finalizeForDelivery(text: String, explicitTerminalPeriod: Boolean = false): String =
+        if (explicitTerminalPeriod) text else ShortUtterancePunctuation.stripTrailingPeriod(text)
+
     /**
-     * The last step before [RuntimeListener.deliverText] on every code path in
-     * [handleTranscriptionResult] (#248): applies Snippets to whatever text is about to be
-     * delivered. Runs after cleanup and after [VocabularyPostCorrector] (which already executed
-     * inside [PostProcessor.processProviderChain]'s LOCAL step before this text reached here),
-     * so a configured expansion is guaranteed verbatim against whatever the cleanup waterfall
-     * actually produced -- see [SnippetExpander]'s kdoc for the explicit, tested limitation this
-     * implies when cleanup rewrites a trigger phrase beyond case/punctuation.
-     *
-     * Before expansion, [ShortUtterancePunctuation] drops the trailing period of a <=3-word
-     * transcript. It runs on the transcript only, never on a snippet's expansion: expanded text
-     * is the user's own authored content (an email address, a sign-off ending in a period) and
-     * must arrive verbatim. A snippet trigger still matches, since [SnippetExpander] already
-     * ignores trailing punctuation. History records the delivered (post-strip) text.
-     *
-     * Deliberately NOT applied to `rawText` (the raw-transcript "tap to undo cleanup" side
-     * channel) or to the no-speech/junk-gate early returns before this point -- those already
-     * skip this call entirely by construction. Every dictation host funnels through this single
-     * runtime method, so this one call site is the entire production integration; no per-host
-     * duplication is possible.
+     * Freeze phrase rules and authored snippets before the host may wait on history. The scoped
+     * variant is available only to the bound editor. Undo travels as the original transcript.
      */
-    internal fun finalizeForDelivery(text: String): String =
-        SnippetRuntimeSupport.expand(context, ShortUtterancePunctuation.stripTrailingPeriod(text))
+    internal fun deliverFinalText(
+        candidate: String,
+        rawText: String?,
+        paidFallbackGroup: CleanupStepGroup?,
+        cleanupError: String?,
+        feedbackDurationMs: Long,
+        token: Int? = null,
+        explicitTerminalPeriod: Boolean = false,
+    ) {
+        val text = finalizeForDelivery(candidate, explicitTerminalPeriod)
+        val snippets = SnippetRuntimeSupport.activeSnippets(context)
+        val mappings = try {
+            CorrectionMemoryStore.forContext(context).all()
+        } catch (_: java.io.IOException) {
+            emptyList()
+        }
+        val globalText = CorrectionDelivery.apply(text, mappings, boundPackage = null, activeSnippets = snippets)
+        val editorText: ((String) -> String)? = if (mappings.any { it.targetPackage != null }) {
+            { pkg -> CorrectionDelivery.apply(text, mappings, boundPackage = pkg, activeSnippets = snippets) }
+        } else {
+            null
+        }
+        deliverMeasuredText(token, globalText, rawText, paidFallbackGroup, cleanupError, feedbackDurationMs, editorText)
+    }
 
     private fun transcribeApi(
         file: File,
@@ -1891,6 +1964,7 @@ class DictationRuntime internal constructor(
                     // (the #193 locals-capture pattern) -- remainingCompressedFile can be nulled
                     // by a LOCAL candidate, and this callback must report/delete what IT sent.
                     val uploadCompressedFile = remainingCompressedFile
+                    val spokenLanguage = DictationLanguage.languageOrNull(context)
                     TranscriberClient.transcribe(
                         file, apiKey, inFlightCall,
                         baseUrl = entry.baseUrlOverride ?: PostProcessor.DEFAULT_BASE_URL,
@@ -1898,7 +1972,7 @@ class DictationRuntime internal constructor(
                         vocabularyTerms = vocabularyTerms(),
                         compressedFile = uploadCompressedFile,
                         // #290: skip auto-detection when the user set their dictation language.
-                        language = DictationLanguage.languageOrNull(context),
+                        language = spokenLanguage,
                     ) { result ->
                         val roundTripMs = System.currentTimeMillis() - transcribeStartMs
                         Log.i(TAG, "OpenAI transcription HTTP round-trip took ${roundTripMs}ms")
@@ -1931,7 +2005,7 @@ class DictationRuntime internal constructor(
                         if (success) {
                             file.delete()
                             uploadCompressedFile?.delete()
-                            handleTranscriptionResult(result.text, token, lease)
+                            handleTranscriptionResult(result.text, token, lease, spokenLanguage)
                         } else if (isNoSpeechTranscript(result.text, result.error)) {
                             // #306: an empty transcript is "no speech", not a provider failure --
                             // the next candidate would be handed the same silence.
@@ -1976,11 +2050,12 @@ class DictationRuntime internal constructor(
                         val geminiStartMs = System.currentTimeMillis()
                         // M5: same locals-capture as the OpenAI branch above.
                         val uploadCompressedFile = remainingCompressedFile
+                        val spokenLanguage = DictationLanguage.languageOrNull(context)
                         GeminiTranscriberClient.transcribe(
                             file, apiKey, geminiModel, inFlightCall,
                             vocabularyTerms = vocabularyTerms(),
                             compressedFile = uploadCompressedFile,
-                            language = DictationLanguage.languageOrNull(context),
+                            language = spokenLanguage,
                         ) { result ->
                             val success = result.text != null && result.text.isNotBlank()
                             BenchmarkLogger.log(
@@ -2010,7 +2085,7 @@ class DictationRuntime internal constructor(
                             if (success) {
                                 file.delete()
                                 uploadCompressedFile?.delete()
-                                handleTranscriptionResult(result.text, token, lease)
+                                handleTranscriptionResult(result.text, token, lease, spokenLanguage)
                             } else if (isNoSpeechTranscript(result.text, result.error)) {
                                 // #306: see the OpenAI branch above.
                                 file.delete()
@@ -2038,12 +2113,12 @@ class DictationRuntime internal constructor(
      * preserving its generation-gated initialization behavior for the recording-start reload.
      */
     private fun releaseBatchTranscriberBeforeLocalCleanupIfNeeded(
-        cleanupWaterfall: CleanupWaterfall,
+        localEligible: Boolean,
         afterRelease: () -> Unit,
     ) {
         if (!LocalCleanupPrewarmDecision.shouldReleaseBatchTranscriberBeforeCleanup(
                 tier = deviceMemoryTier,
-                cleanupUsesLocalLlm = cleanupWaterfall.usesLocalLlm(),
+                cleanupUsesLocalLlm = localEligible,
             )
         ) {
             afterRelease()
@@ -2056,27 +2131,60 @@ class DictationRuntime internal constructor(
         }
     }
 
-    /** Test seam retaining the existing token-only API; stale tokens never borrow a newer lease. */
-    internal fun handleTranscriptionResult(text: String?, token: Int) {
+    private fun perAppCleanupStyleKey(): String? =
+        if (PerAppPersonaToggle.isEnabled(context)) {
+            PerAppPersonaStore.personaKeyFor(context, listener.foregroundPackageName())
+        } else {
+            null
+        }
+
+    private fun selectedCleanupStyle(): Pair<String?, String> {
+        val perAppKey = perAppCleanupStyleKey()
+        val styleKey = perAppKey ?: prefs().getString("cleanup_style", null)
+        val rawPrompt = if (perAppKey != null) {
+            CleanupPersonas.promptForExplicitSelection(PersonaRegistry.resolve(context, perAppKey))
+        } else {
+            PostProcessor.effectiveSavedPrompt(prefs().getString("post_processing_prompt", null), styleKey)
+        }
+        return styleKey to rawPrompt
+    }
+
+    /** Test seam for a completed transcript; stale tokens never borrow a newer lease. */
+    internal fun handleTranscriptionResult(text: String?, token: Int, spokenLanguage: String? = null) {
         val lease = sessionLease ?: return
         if (activeToken != token || !guard.isCurrent(token)) return
-        handleTranscriptionResult(text, token, lease)
+        handleTranscriptionResult(text, token, lease, spokenLanguage)
     }
 
     private fun handleTranscriptionResult(
         text: String?,
         token: Int,
         lease: DictationSessionLease,
+        spokenLanguage: String? = null,
     ) {
+        if (!guard.isCurrent(token) || sessionLease !== lease) return
         if (text.isNullOrBlank()) {
-            // H2 (#192): a no-speech dictation never reaches finishInjection -- abandon its
-            // timing so a later unrelated injection (e.g. feedback-bubble raw-text retry) can't
-            // consume it and write a garbage benchmark line.
-            pipelineTiming.abandon()
             handler.post {
                 if (!guard.isCurrent(token)) return@post
+                settleTiming(token, DeliveryOutcome.FAILED)
                 toast("No speech detected")
                 reportFailure(BackgroundFailure.NO_SPEECH)
+                resetToIdle(lease)
+            }
+            return
+        }
+        pipelineTiming.get(correlationIdFor(token))?.recognitionDone()
+
+        val (styleKey, rawPrompt) = selectedCleanupStyle()
+        val baseStyleIntent = PostProcessor.styleIntent(styleKey, rawPrompt)
+        if (baseStyleIntent == CleanupStyleIntent.VERBATIM) {
+            handler.post {
+                if (!guard.isCurrent(token)) return@post
+                val translationSkipped = listener.translationTarget() != null
+                val reason = PostProcessor.VERBATIM_TRANSLATION_UNAVAILABLE.takeIf { translationSkipped }
+                if (reason != null) toast("Not translated: ${CleanupFailureNotice.summarize(reason)}")
+                Log.i(TAG, "Dictation processing profile=${CleanupProcessingProfile.VERBATIM_BYPASS}")
+                deliverMeasuredText(token, text, rawText = null, paidFallbackGroup = null, cleanupError = reason, feedbackDurationMs = if (translationSkipped) 4000 else 2000)
                 resetToIdle(lease)
             }
             return
@@ -2089,13 +2197,14 @@ class DictationRuntime internal constructor(
             Log.i(TAG, "Transcript is content-free (len=${text.length}); skipping cleanup waterfall")
             handler.post {
                 if (!guard.isCurrent(token)) return@post
-                listener.deliverText(finalizeForDelivery(text), rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2000)
+                deliverFinalText(text, rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2000, token = token)
                 resetToIdle(lease)
             }
             return
         }
 
         val cleanupEnabled = PostProcessingToggle.shouldRunCleanup(PostProcessingToggle.isEnabled(context))
+        val formattingAutoSelected = DictationLanguage.languageOrNull(context) == null
         // Dictation translation, keyboard and floating icon (see KeyboardTranslationRouting): done by the first cloud cleanup step
         // that has a key -- never by an on-device step, which ignores the prompt -- and when nothing
         // can translate the dictation goes in untranslated with the reason shown in the panel.
@@ -2148,7 +2257,7 @@ class DictationRuntime internal constructor(
             if (cleanupWaterfall.steps.isEmpty()) {
                 handler.post {
                     if (!guard.isCurrent(token)) return@post
-                    listener.deliverText(finalizeForDelivery(text), rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2000)
+                    deliverFinalText(text, rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2000, token = token)
                     resetToIdle(lease)
                 }
                 return
@@ -2167,21 +2276,17 @@ class DictationRuntime internal constructor(
                 handler.post {
                     if (!guard.isCurrent(token)) return@post
                     toast("Post-processing needs API key. Using raw text.")
-                    listener.deliverText(finalizeForDelivery(text), rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2000)
+                    deliverFinalText(text, rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2000, token = token)
                     resetToIdle(lease)
                 }
                 return
             }
 
-            val savedPrompt = PostProcessor.effectiveSavedPrompt(prefs().getString("post_processing_prompt", null), prefs().getString("cleanup_style", null))
-            val perAppPersonaKey = if (PerAppPersonaToggle.isEnabled(context)) {
-                PerAppPersonaStore.personaKeyFor(context, listener.foregroundPackageName())
+            val styleIntent = if (translation != null && requestedTranslation != null) {
+                CleanupStyleIntent.TRANSLATION
             } else {
-                null
+                baseStyleIntent
             }
-            val rawPrompt = perAppPersonaKey
-                ?.let { CleanupPersonas.promptForExplicitSelection(PersonaRegistry.resolve(context, it)) }
-                ?: savedPrompt
             val vocabulary = vocabularyTerms()
             val prompt = if (translation != null && requestedTranslation != null) {
                 // The keyboard asked for a translation: the language clause replaces the
@@ -2195,7 +2300,15 @@ class DictationRuntime internal constructor(
             if (!guard.isCurrent(token)) return
             handler.post { if (guard.isCurrent(token)) listener.onCleaningStarted() }
             Log.i(TAG, "Cleanup via ProviderChain entries=${providerChain.entries.map { it.kind }} executableSteps=${cleanupWaterfall.steps.map { it.group }}")
-            releaseBatchTranscriberBeforeLocalCleanupIfNeeded(cleanupWaterfall) {
+            val hasLocalRoute = cleanupWaterfall.usesLocalLlm()
+            val localModel = if (hasLocalRoute &&
+                LocalCleanupProvider.supportsStyleIntent(styleIntent, LocalCleanupProvider.RENDERED_SIMPLE_PROMPT)
+            ) LocalCleanupProvider.selectedModel(context) else null
+            val localPrompt = localModel?.let(LocalCleanupProvider::systemPromptFor)
+                ?: LocalCleanupProvider.RENDERED_SIMPLE_PROMPT
+            val localEligible = localModel != null && LocalCleanupProvider.supportsStyleIntent(styleIntent, localPrompt)
+            pipelineTiming.get(correlationIdFor(token))?.cleanupStarted()
+            releaseBatchTranscriberBeforeLocalCleanupIfNeeded(localEligible) {
                 PostProcessor.processProviderChain(
                     text = text,
                     prompt = prompt,
@@ -2204,8 +2317,8 @@ class DictationRuntime internal constructor(
                     cancelHolder = inFlightCall,
                     credentialLookup = { kind -> ProviderCredentialStore.getLegacyByKind(context, kind) },
                     entryCredentialLookup = { entryId -> ProviderCredentialStore.get(context, entryId) },
-                    localModelPath = { ModelDownloader.localCleanupModelFile(context, LocalCleanupProvider.selectedModel(context))?.absolutePath },
-                    localPrompt = LocalCleanupProvider.selectedSystemPrompt(context),
+                    localModelPath = { localModel?.let { ModelDownloader.localCleanupModelFile(context, it)?.absolutePath } },
+                    localPrompt = localPrompt,
                     // #182 option 2: local cleanup applies the same terms as a deterministic
                     // post-pass over its output instead of in its prompt (which broke LFM2.5).
                     localVocabulary = vocabulary,
@@ -2215,22 +2328,44 @@ class DictationRuntime internal constructor(
                     // Translated output shares no words with the transcript, so the wording guard
                     // would reject every translation.
                     fidelityGuard = translation == null && PostProcessor.preservesWording(prompt),
+                    styleIntent = styleIntent,
+                    // Interactive dictation formats once at delivery, where even an unavailable
+                    // translation request is known. Other callers keep the executor's legacy pass.
+                    spokenLanguage = null,
                 ) { result ->
+                    pipelineTiming.get(correlationIdFor(token))?.cleanupDone()
                     handler.post {
                         if (!guard.isCurrent(token)) return@post // cancelled or watchdog already reset the UI
                         if (result.text != null && result.text.isNotBlank()) {
-                            // #325: a chunked on-device cleanup that left some chunks raw still counts
-                            // as success (the cleaned text is delivered); note it in the log so the
-                            // mixed result is diagnosable. Counts only, never text.
-                            result.partial?.let { Log.w(TAG, "Local cleanup was partial: ${it.cleanedChunks}/${it.totalChunks} chunks cleaned, the rest delivered raw") }
-                            val servingGroup = recordProviderChainCleanupSuccess(cleanupWaterfall, activeCursor)
+                            val processing = result.processing
+                            val servingGroup = processing?.stepGroup
+                            val servingStep = processing?.stepIndex?.let(cleanupWaterfall.steps::getOrNull)
+                            if (servingStep != null && servingStep.group == servingGroup) {
+                                CleanupStepStatusStore.record(context, servingStep, CleanupStepHealth.SUCCESS)
+                            }
                             val paidFallbackGroup = servingGroup?.takeIf { it.isPaidFallback() }
+                            Log.i(TAG, "Dictation cleanup profile=${processing?.profile} group=$servingGroup partial=${processing?.partial}")
                             // #248: Snippets expand AFTER cleanup and AFTER vocabulary correction
                             // (VocabularyPostCorrector already ran inside processProviderChain's
                             // LOCAL step), on the text actually about to be delivered -- never on
                             // rawText, which exists only as the "tap to undo cleanup" raw transcript
                             // and must stay the literal, unexpanded ASR output.
-                            listener.deliverText(finalizeForDelivery(result.text), rawText = text, paidFallbackGroup = paidFallbackGroup, cleanupError = null, feedbackDurationMs = 2000)
+                            val formatting = SpokenFormattingDelivery.apply(
+                                text, result, styleIntent, spokenLanguage, formattingAutoSelected, requestedTranslation,
+                            )
+                            deliverFinalText(
+                                formatting?.text ?: result.text,
+                                rawText = text,
+                                paidFallbackGroup = paidFallbackGroup,
+                                cleanupError = null,
+                                feedbackDurationMs = 2000,
+                                token = token,
+                                explicitTerminalPeriod = formatting?.explicitTerminalPeriod ?: result.explicitTerminalPeriod,
+                            )
+                        } else if (result.isStyleUnavailable) {
+                            val reason = PostProcessor.STYLE_UNAVAILABLE
+                            Log.w(TAG, "Cleanup style unavailable, injecting raw text: $reason")
+                            deliverMeasuredText(token, text, rawText = null, paidFallbackGroup = null, cleanupError = reason, feedbackDurationMs = 4000)
                         } else {
                             // Log + surface the real failure reason (bad/missing key, HTTP status,
                             // network error, etc.) instead of a generic "cleanup failed" that gives
@@ -2248,8 +2383,16 @@ class DictationRuntime internal constructor(
                             // With a local step, the fallback has spoken numbers as digits. When that
                             // changed anything, pass the spoken transcript as rawText so the user can
                             // undo the conversion the same way they undo a cleanup.
-                            val fallback = CleanupWaterfallExecutor.failureFallbackText(cleanupWaterfall, text)
-                            listener.deliverText(finalizeForDelivery(fallback), rawText = text.takeIf { fallback != text }, paidFallbackGroup = null, cleanupError = reason, feedbackDurationMs = 4000)
+                            val fallback = if (localEligible) {
+                                CleanupWaterfallExecutor.failureFallbackText(cleanupWaterfall, text)
+                            } else {
+                                text
+                            }
+                            if (hasLocalRoute && !localEligible) {
+                                deliverMeasuredText(token, text, rawText = null, paidFallbackGroup = null, cleanupError = reason, feedbackDurationMs = 4000)
+                            } else {
+                                deliverFinalText(fallback, rawText = text.takeIf { fallback != text }, paidFallbackGroup = null, cleanupError = reason, feedbackDurationMs = 4000, token = token)
+                            }
                         }
                         resetToIdle(lease)
                     }
@@ -2259,27 +2402,10 @@ class DictationRuntime internal constructor(
         } else {
             handler.post {
                 if (!guard.isCurrent(token)) return@post
-                listener.deliverText(finalizeForDelivery(text), rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2000)
+                deliverFinalText(text, rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2000, token = token)
                 resetToIdle(lease)
             }
         }
-    }
-
-    /** Marks whichever provider-chain cleanup step just served this cleanup call as healthy (#32), so the
-     *  Settings status dot reflects real usage, not just a Test-button press, and returns that
-     *  step's group so callers can attribute the result for dictation history's "paid fallback"
-     *  badge (#33). Which step that was isn't threaded through [PostProcessor.processProviderChain]'s
-     *  callback, so it's inferred from [cleanupCursor]'s last-known-good index instead -- safe to
-     *  read immediately after a success since [CleanupWaterfallCursor.recordSuccess] was just
-     *  called with "now", well inside the idle-expiry window [CleanupWaterfallCursor.startIndex]
-     *  checks. A total-waterfall failure is deliberately not attributed to any one step here,
-     *  since several steps may have failed for different reasons -- the Settings "Test" button is
-     *  the deterministic way to pin down which. */
-    private fun recordProviderChainCleanupSuccess(executableWaterfall: CleanupWaterfall, cursor: CleanupWaterfallCursor = cleanupCursor): CleanupStepGroup? {
-        val succeededIndex = cursor.startIndex(System.currentTimeMillis())
-        val step = executableWaterfall.steps.getOrNull(succeededIndex) ?: return null
-        CleanupStepStatusStore.record(context, step, CleanupStepHealth.SUCCESS)
-        return step.group
     }
 
     /** Safe to call from any thread; both token and lease bind the reset to its originating session. */
@@ -2288,12 +2414,9 @@ class DictationRuntime internal constructor(
     ) {
         if (!guard.isCurrent(token) || sessionLease !== expectedLease) return
         toast(msg)
-        // H2 (#192): every reset(msg) call site is a terminal error/give-up exit (no audio, chain
-        // exhausted, recording error, ...) after which no finishInjection will run for this
-        // dictation -- abandon its timing so it can't be misattributed to a later injection.
-        pipelineTiming.abandon()
         handler.post {
             if (!guard.isCurrent(token) || sessionLease !== expectedLease) return@post
+            settleTiming(token, if (failure?.reason == FailureReason.TIMEOUT) DeliveryOutcome.TIMEOUT else DeliveryOutcome.FAILED)
             reportFailure(if (msg == NO_SPEECH_MESSAGE) BackgroundFailure.NO_SPEECH else BackgroundFailure.FAILED)
             resetToIdle(expectedLease)
             // #414: same main-thread block as the validated reset, so a newer recording cannot
@@ -2306,9 +2429,9 @@ class DictationRuntime internal constructor(
     private fun resetRecordingError(msg: String, expectedLease: DictationSessionLease) {
         if (sessionLease !== expectedLease) return
         toast(msg)
-        pipelineTiming.abandon()
         handler.post {
             if (sessionLease !== expectedLease) return@post
+            settleTiming(activeToken, DeliveryOutcome.FAILED)
             reportFailure(BackgroundFailure.FAILED)
             resetToIdle(expectedLease)
         }
@@ -2354,8 +2477,8 @@ class DictationRuntime internal constructor(
         stateMachine.reset()
         cancelWatchdog()
         guard.cancel()
+        settleTiming(activeToken, DeliveryOutcome.CANCELLED)
         activeToken = 0
-        pipelineTiming.abandon()
         endBackgroundHold()
     }
 

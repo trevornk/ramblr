@@ -12,6 +12,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import java.io.IOException
 
 /**
  * The Personal Vocabulary editor dialog and its row summary, shared by both Settings entry
@@ -33,12 +35,10 @@ object VocabularyEditor {
      *  suggestion UI's Add action) — same prefs key, same parse/serialize normalization, so a
      *  duplicate (case-insensitive) is a no-op just as it would be in the dialog. */
     fun addTerm(context: Context, term: String) {
-        val updated = VocabularyTerms.parse(
-            VocabularyTerms.serialize(terms(context) + term)
-        )
-        prefs(context).edit()
-            .putString(PREF_KEY, VocabularyTerms.serialize(updated))
-            .apply()
+        transferTermStore(context).withLock {
+            val updated = VocabularyTerms.parse(VocabularyTerms.serialize(terms(context) + term))
+            prefs(context).edit().putString(PREF_KEY, VocabularyTerms.serialize(updated)).apply()
+        }
     }
 
     /** The Behavior row's subtitle: the term list itself, prefixed with the #185 inert-setting
@@ -74,12 +74,19 @@ object VocabularyEditor {
      *  row subtitle -- each entry point words that subtitle differently (term count on the main
      *  screen, term list on Behavior), which is why the dialog doesn't refresh anything itself. */
     fun prompt(activity: Activity, onSaved: () -> Unit) {
+        val store = transferTermStore(activity)
+        val original = try {
+            store.withLock { store.readRaw() }
+        } catch (_: IOException) {
+            Toast.makeText(activity, R.string.vocab_transfer_error_read_local, Toast.LENGTH_SHORT).show()
+            return
+        }
         val input = BoundedEditText(activity).apply {
             hint = "One term per line, e.g. FastHTML"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 3
             gravity = Gravity.TOP or Gravity.START
-            setText(VocabularyTerms.serialize(terms(activity)))
+            setText(VocabularyTerms.serialize(VocabularyTerms.parse(original ?: VocabularyTerms.DEFAULT_SERIALIZED)))
             // Height is capped in BoundedEditText, so a long list scrolls inside the field.
             isVerticalScrollBarEnabled = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
@@ -117,24 +124,41 @@ object VocabularyEditor {
                 }
             )
         }
-        android.app.AlertDialog.Builder(activity)
+        val dialog = android.app.AlertDialog.Builder(activity)
             .setTitle("Personal vocabulary")
             .setView(content)
-            .setPositiveButton("Save") { _, _ ->
-                val terms = VocabularyTerms.parse(input.text.toString())
-                prefs(activity).edit()
-                    .putString(PREF_KEY, VocabularyTerms.serialize(terms))
-                    .apply()
-                onSaved()
-            }
+            .setPositiveButton("Save", null)
             .setNegativeButton("Cancel", null)
             .show()
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val saved = try {
+                store.withLock {
+                    if (store.readRaw() != original) return@withLock false
+                    val terms = VocabularyTerms.parse(input.text.toString())
+                    prefs(activity).edit().putString(PREF_KEY, VocabularyTerms.serialize(terms)).apply()
+                    true
+                }
+            } catch (_: IOException) {
+                false
+            }
+            if (saved) {
+                dialog.dismiss()
+                onSaved()
+            } else {
+                android.app.AlertDialog.Builder(activity)
+                    .setMessage(R.string.vocab_editor_stale)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show()
+            }
+        }
     }
 
     /** Same "custom_vocabulary_terms" key every reader uses ([WhisperAccessibilityService],
      *  [ProcessTextActivity], [BackupManager]'s backup set) -- literal here because
      *  ProcessTextActivity's mirror constant lives in its private companion. */
     private const val PREF_KEY = "custom_vocabulary_terms"
+
+    internal fun transferTermStore(context: Context) = SharedPrefsVocabularyTermStore(prefs(context), PREF_KEY)
 
     private fun prefs(context: Context) = context.getSharedPreferences("ramblr", Context.MODE_PRIVATE)
 

@@ -1,11 +1,15 @@
 package com.trevornk.ramblr
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.WindowManager
 import android.widget.Toast
 import java.util.concurrent.Executors
 
@@ -52,8 +56,12 @@ class ProcessTextActivity : Activity() {
      *  recorded for a different chain by a previous invocation. */
     private val cursor = CleanupWaterfallCursor()
 
-    private var pickerDialog: android.app.AlertDialog? = null
+    private var pickerDialog: AlertDialog? = null
     private var progressDialog: android.app.AlertDialog? = null
+
+    private var voice: SelectionVoiceDialog? = null
+    private var voiceEntered = false
+    private var resumed = false
 
     /** Set once the user backs out or the Activity is destroyed: a callback that arrives after
      *  this must not touch the window, or it leaks/crashes on a dead Activity. */
@@ -62,14 +70,20 @@ class ProcessTextActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        if (savedInstanceState?.getBoolean(STATE_VOICE_ENTERED) == true) {
+            stripSelection()
+            return cancelAndFinish()
+        }
+
         if (intent?.action != Intent.ACTION_PROCESS_TEXT) {
             Log.w(TAG, "Started with unexpected action=${intent?.action}; finishing")
             finish()
             return
         }
 
+        val rawText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
         val parse = ProcessTextIntent.parse(
-            rawText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT),
+            rawText = rawText,
             readOnly = intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false),
         )
         val request = when (parse) {
@@ -84,6 +98,19 @@ class ProcessTextActivity : Activity() {
             is ProcessTextParse.Accepted -> parse.request
         }
 
+        // The platform excludes password fields from its selection menu. A result caller and
+        // explicit editable flag permit a preview, but cannot identify a live editor or range.
+        val voiceSelection = rawText?.takeIf {
+            SelectionVoiceEdit.isEligible(
+                hasResultCaller = callingActivity != null,
+                readOnly = if (intent.hasExtra(Intent.EXTRA_PROCESS_TEXT_READONLY)) {
+                    intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+                } else null,
+                locked = deviceLocked(),
+                length = it.length,
+            )
+        }?.toString()
+
         val plan = ProcessTextCleanupPlanner.plan(
             chain = ProviderChainStore.load(this),
             cloudCleanupEnabled = CloudFeatureToggle.cleanupEnabled(this),
@@ -93,12 +120,21 @@ class ProcessTextActivity : Activity() {
         val ready = when (plan) {
             is ProcessTextCleanupPlan.Unavailable -> {
                 Log.i(TAG, "Cleanup unavailable for selection: ${plan.reason}")
-                return failAndFinish(messageFor(plan.reason))
+                val message = messageFor(plan.reason)
+                if (voiceSelection == null) return failAndFinish(message)
+                pickerDialog = AlertDialog.Builder(this)
+                    .setTitle(R.string.selection_voice_selection_actions)
+                    .setMessage(message)
+                    .setPositiveButton(R.string.selection_voice_action) { _, _ -> enterVoice(voiceSelection) }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> cancelAndFinish() }
+                    .setOnCancelListener { cancelAndFinish() }
+                    .show()
+                return
             }
             is ProcessTextCleanupPlan.Ready -> plan
         }
 
-        showPicker(request, ready)
+        showPicker(request, ready, voiceSelection)
     }
 
     private fun messageFor(reason: ProcessTextUnavailableReason): String = when (reason) {
@@ -110,7 +146,11 @@ class ProcessTextActivity : Activity() {
             "Cleanup needs an OpenAI API key"
     }
 
-    private fun showPicker(request: ProcessTextRequest, plan: ProcessTextCleanupPlan.Ready) {
+    private fun showPicker(
+        request: ProcessTextRequest,
+        plan: ProcessTextCleanupPlan.Ready,
+        voiceSelection: String?,
+    ) {
         val personas = PersonaRegistry.all(this)
         if (personas.isEmpty()) {
             // Defensive only: BUILT_IN is non-empty by construction, so this cannot happen today.
@@ -135,9 +175,57 @@ class ProcessTextActivity : Activity() {
                     is ProcessTextChoice.Translate -> startTranslation(request, choice.language)
                 }
             }
+            .apply {
+                if (voiceSelection != null) {
+                    setNeutralButton(R.string.selection_voice_action) { _, _ -> enterVoice(voiceSelection) }
+                }
+            }
             .setNegativeButton("Cancel") { _, _ -> cancelAndFinish() }
             .setOnCancelListener { cancelAndFinish() }
             .show()
+    }
+
+    private fun deviceLocked(): Boolean = getSystemService(KeyguardManager::class.java).let {
+        it.isKeyguardLocked || it.isDeviceLocked
+    }
+
+    private fun canUseVoice(): Boolean =
+        resumed && !abandoned && !isFinishing && !isDestroyed && !deviceLocked()
+
+    private fun enterVoice(selection: String) {
+        if (!canUseVoice()) return cancelAndFinish()
+        voiceEntered = true
+        setResult(RESULT_CANCELED)
+        stripSelection()
+        dismissDialogs()
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        voice = SelectionVoiceDialog(this, selection, ::canUseVoice, ::cancelAndFinish).also { it.show() }
+    }
+
+    private fun stripSelection() {
+        intent.removeExtra(Intent.EXTRA_PROCESS_TEXT)
+        intent.removeExtra(Intent.EXTRA_PROCESS_TEXT_READONLY)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
+    override fun onPause() {
+        resumed = false
+        if (voiceEntered && !abandoned) cancelAndFinish()
+        super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (voiceEntered && !abandoned) cancelAndFinish()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (voiceEntered) outState.putBoolean(STATE_VOICE_ENTERED, true)
     }
 
     private fun vocabularyTerms() = VocabularyTerms.parse(
@@ -152,15 +240,18 @@ class ProcessTextActivity : Activity() {
         val vocabulary = vocabularyTerms()
         // An explicit pick in the dialog above is an explicit selection, so the persona's own
         // prompt is used verbatim -- the same contract as the overlay's quick style menu.
+        val rawPrompt = CleanupPersonas.promptForExplicitSelection(persona)
+        val styleIntent = PostProcessor.styleIntent(persona.key, rawPrompt)
         val prompt = PostProcessor.withKeepLanguage(
             PostProcessor.interpolateVocabulary(
-                CleanupPersonas.promptForExplicitSelection(persona),
+                rawPrompt,
                 vocabulary,
             )
         )
         runProcessing(
             request, plan.chain, plan.waterfall, prompt, vocabulary,
             fidelityGuard = PostProcessor.preservesWording(prompt),
+            styleIntent = styleIntent,
             kind = ProcessingKind.CLEANUP, what = "persona=${persona.key}",
         )
     }
@@ -191,6 +282,7 @@ class ProcessTextActivity : Activity() {
             is ProcessTextTranslationPlan.Ready -> runProcessing(
                 request, translation.chain, translation.waterfall, translation.prompt, vocabulary,
                 fidelityGuard = translation.fidelityGuard,
+                styleIntent = CleanupStyleIntent.TRANSLATION,
                 kind = ProcessingKind.TRANSLATION, what = "language=${language.code}",
             )
         }
@@ -222,12 +314,20 @@ class ProcessTextActivity : Activity() {
         prompt: String,
         vocabulary: List<String>,
         fidelityGuard: Boolean,
+        styleIntent: CleanupStyleIntent,
         kind: ProcessingKind,
         what: String,
     ) {
-        val localModel = LocalCleanupProvider.selectedModel(this)
-        val localPrompt = LocalCleanupProvider.selectedSystemPrompt(this)
-        val localModelPath = ModelDownloader.localCleanupModelFile(this, localModel)?.absolutePath
+        if (styleIntent == CleanupStyleIntent.VERBATIM) {
+            Log.i(TAG, "Selection cleanup profile=${CleanupProcessingProfile.VERBATIM_BYPASS}")
+            deliver(request, kind, ProcessTextOutcome.Cleaned(request.text), verbatim = true)
+            return
+        }
+        val localModel = if (waterfall.usesLocalLlm() &&
+            LocalCleanupProvider.supportsStyleIntent(styleIntent, LocalCleanupProvider.RENDERED_SIMPLE_PROMPT)
+        ) LocalCleanupProvider.selectedModel(this) else null
+        val localPrompt = localModel?.let(LocalCleanupProvider::systemPromptFor)
+            ?: LocalCleanupProvider.RENDERED_SIMPLE_PROMPT
 
         progressDialog = android.app.AlertDialog.Builder(this)
             .setTitle(kind.progressTitle)
@@ -252,7 +352,7 @@ class ProcessTextActivity : Activity() {
                     cancelHolder = inFlightCall,
                     credentialLookup = { kind -> ProviderCredentialStore.getLegacyByKind(this, kind) },
                     entryCredentialLookup = { entryId -> ProviderCredentialStore.get(this, entryId) },
-                    localModelPath = { localModelPath },
+                    localModelPath = { localModel?.let { ModelDownloader.localCleanupModelFile(this, it)?.absolutePath } },
                     localPrompt = localPrompt,
                     // #182 option 2: local cleanup applies the same terms as a deterministic
                     // post-pass over its output instead of in its prompt (which broke LFM2.5).
@@ -262,31 +362,37 @@ class ProcessTextActivity : Activity() {
                     // output shares no words with the selection. Otherwise the default the
                     // prompt implies.
                     fidelityGuard = fidelityGuard,
+                    styleIntent = styleIntent,
                     // Deliberately no benchmarkContext/correlationId: BenchmarkLogger and
                     // QualityLogger exist to correlate a cleanup stage with the transcription
                     // stage of the same dictation (#100/#105), and a selection-menu cleanup has
                     // no transcription stage. QualityLogger additionally persists the actual text,
                     // and text selected out of some other app is not this app's to record.
                 ) { result ->
-                    // #248: Snippets expand after cleanup and vocabulary correction, exactly as
-                    // in DictationRuntime.finalizeForDelivery -- this Activity has no
-                    // accessibility involvement at all (see class kdoc), so it must apply the
-                    // same shared-store, same-toggle expansion itself rather than relying on any
-                    // service that isn't even guaranteed to be running.
+                    result.processing?.let {
+                        Log.i(TAG, "Selection cleanup profile=${it.profile} group=${it.stepGroup} partial=${it.partial}")
+                    }
+                    // #248: expand snippets on the accepted cleanup, as in dictation.
                     val expandedText = result.text?.let { SnippetRuntimeSupport.expand(this, it) }
-                    deliver(request, kind, processTextOutcome(expandedText, result.error))
+                    val reason = if (expandedText.isNullOrBlank()) CleanupFailureNotice.summarize(result.error) else null
+                    deliver(request, kind, processTextOutcome(expandedText, reason))
                 }
             } catch (t: Throwable) {
                 // processProviderChain's own steps report failures through the callback; anything
                 // escaping here is a programming/native error that would otherwise leave the
                 // Activity showing a spinner forever.
                 Log.e(TAG, "Selection cleanup threw", t)
-                deliver(request, kind, ProcessTextOutcome.Failed(t.message ?: t.javaClass.simpleName))
+                deliver(request, kind, ProcessTextOutcome.Failed(CleanupFailureNotice.UNKNOWN_REASON))
             }
         }
     }
 
-    private fun deliver(request: ProcessTextRequest, kind: ProcessingKind, outcome: ProcessTextOutcome) {
+    private fun deliver(
+        request: ProcessTextRequest,
+        kind: ProcessingKind,
+        outcome: ProcessTextOutcome,
+        verbatim: Boolean = false,
+    ) {
         handler.post {
             if (abandoned || isFinishing || isDestroyed) {
                 Log.i(TAG, "Dropping cleanup result: activity already gone")
@@ -310,11 +416,12 @@ class ProcessTextActivity : Activity() {
                     when (deliveryFor(request.readOnly)) {
                         ProcessTextDelivery.CLIPBOARD_ONLY -> {
                             Log.i(TAG, "Read-only host: returning no replacement, ${outcome.text.length} chars copied")
-                            toast("Read-only field — cleaned text copied to clipboard")
+                            val copied = if (verbatim) "original text" else "cleaned text"
+                            toast("Read-only field — $copied copied to clipboard")
                             setResult(RESULT_CANCELED)
                         }
                         ProcessTextDelivery.REPLACE_IN_HOST -> {
-                            Log.i(TAG, "Returning cleaned selection: ${outcome.text.length} chars")
+                            Log.i(TAG, "Returning selection: ${outcome.text.length} chars")
                             setResult(
                                 RESULT_OK,
                                 Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, outcome.text),
@@ -331,6 +438,8 @@ class ProcessTextActivity : Activity() {
      *  must never keep running after a cancel, #63) and return nothing to the host. */
     private fun cancelAndFinish() {
         abandoned = true
+        voice?.close()
+        voice = null
         inFlightCall.cancel()
         dismissDialogs()
         setResult(RESULT_CANCELED)
@@ -352,6 +461,8 @@ class ProcessTextActivity : Activity() {
 
     override fun onDestroy() {
         abandoned = true
+        voice?.close()
+        voice = null
         inFlightCall.cancel()
         dismissDialogs()
         handler.removeCallbacksAndMessages(null)
@@ -366,6 +477,7 @@ class ProcessTextActivity : Activity() {
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     private companion object {
+        const val STATE_VOICE_ENTERED = "selection_voice_entered"
         const val TAG = "ProcessTextActivity"
         const val PREFS_NAME = "ramblr"
         const val KEY_CLEANUP_STYLE = "cleanup_style"

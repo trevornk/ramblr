@@ -43,6 +43,8 @@ class GeminiCloudLiveTranscriptionClient(
     private val nowMs: () -> Long = System::currentTimeMillis,
     internal val allowTestEndpoint: Boolean = false,
 ) : CloudLiveTranscriptionSessionFactory {
+    override val spokenLanguage: String? get() = languageCodes.singleOrNull()
+
     private val callbacks = SerialCallbackExecutor(callbackExecutor)
 
     init {

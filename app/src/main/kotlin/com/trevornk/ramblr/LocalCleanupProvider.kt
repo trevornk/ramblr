@@ -15,6 +15,10 @@ import android.content.Context
  * to the `messages` array [PostProcessor.buildRequestBody] sends, just executed locally.
  */
 object LocalCleanupProvider {
+    /** Rendered [PostProcessor.SIMPLE_PROMPT] with its vocabulary placeholder stripped cleanly. */
+    val RENDERED_SIMPLE_PROMPT: String =
+        PostProcessor.interpolateVocabulary(PostProcessor.SIMPLE_PROMPT, emptyList())
+
     /** The catalog entry the user has actually picked for "Local" cleanup (#50), read from the
      *  "local_cleanup_model_name" preference and resolved through the installed-aware
      *  [ModelDownloader.resolveActiveModel] overload (#134). Every production consumer of "which
@@ -68,8 +72,7 @@ object LocalCleanupProvider {
      * delivered by [VocabularyPostCorrector] (#182 option 2): a deterministic fuzzy-match
      * correction pass applied to the model's ACCEPTED output in the executor's LOCAL_LLM branch.
      * Being output-side and model-agnostic, it works identically for both catalog entries and
-     * cannot contaminate any prompt -- which is why this function must keep interpolating an
-     * empty list forever.
+     * leaves the tuned model's training prompt intact.
      *
      * The placeholder must still be *removed* rather than left in the string. Shipping a literal
      * `{{vocabulary}}` to the model was the original on-device bug: LFM2.5 echoed it back as the
@@ -77,10 +80,51 @@ object LocalCleanupProvider {
      * sentence cleanly (see [PostProcessor.vocabularyClause]).
      */
     fun systemPromptFor(model: Model): String =
-        PostProcessor.interpolateVocabulary(
-            model.localSystemPrompt ?: PostProcessor.SIMPLE_PROMPT,
-            emptyList(),
-        )
+        model.localSystemPrompt ?: RENDERED_SIMPLE_PROMPT
+
+    /**
+     * True when [localPrompt] is the generic [PostProcessor.SIMPLE_PROMPT] contract (exact match
+     * to [RENDERED_SIMPLE_PROMPT], or the unrendered [PostProcessor.SIMPLE_PROMPT] default),
+     * rather than a fine-tuned model's required training prompt.
+     */
+    fun isGenericSimplePrompt(localPrompt: String): Boolean =
+        localPrompt == RENDERED_SIMPLE_PROMPT || localPrompt == PostProcessor.SIMPLE_PROMPT
+
+    /**
+     * Returns the actual [CleanupProcessingProfile] a LOCAL_LLM step using [localPrompt] can
+     * execute for [styleIntent], or null if this local route is incompatible with [styleIntent].
+     *
+     * - `null` (legacy callers/tests): eligible, reporting the actual local profile.
+     * - [CleanupStyleIntent.NATURAL]: eligible on both generic SIMPLE and tuned local models,
+     *   explicitly reporting [CleanupProcessingProfile.LOCAL_GENERIC_SIMPLE] or
+     *   [CleanupProcessingProfile.LOCAL_TUNED_NATURAL] (never the cloud Natural template).
+     * - [CleanupStyleIntent.CASUAL]: eligible only on generic SIMPLE.
+     * - Structured, styled, translation, and verbatim intents:
+     *   incompatible.
+     */
+    fun processingProfileFor(
+        styleIntent: CleanupStyleIntent?,
+        localPrompt: String,
+    ): CleanupProcessingProfile? {
+        val genericSimple = isGenericSimplePrompt(localPrompt)
+        val localProfile = if (genericSimple) {
+            CleanupProcessingProfile.LOCAL_GENERIC_SIMPLE
+        } else {
+            CleanupProcessingProfile.LOCAL_TUNED_NATURAL
+        }
+        return when (styleIntent) {
+            null, CleanupStyleIntent.NATURAL -> localProfile
+            CleanupStyleIntent.CASUAL -> if (genericSimple) CleanupProcessingProfile.LOCAL_GENERIC_SIMPLE else null
+            CleanupStyleIntent.STYLED,
+            CleanupStyleIntent.STRUCTURED,
+            CleanupStyleIntent.TRANSLATION,
+            CleanupStyleIntent.VERBATIM,
+            -> null
+        }
+    }
+
+    fun supportsStyleIntent(styleIntent: CleanupStyleIntent?, localPrompt: String): Boolean =
+        processingProfileFor(styleIntent, localPrompt) != null
 
     // A `run(text, prompt, modelPath, engine)` helper used to live here, kdoc-claiming the
     // Settings "Test" button drove local steps through it -- it never had a production caller

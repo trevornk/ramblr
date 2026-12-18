@@ -58,6 +58,7 @@ class DictationRuntimeTest {
         val events = mutableListOf<String>()
         val delivered = mutableListOf<Delivery>()
         val streamingTeardownLoopers = mutableListOf<Looper?>()
+        var timingRoute: DeliveryRoute? = null
 
         data class Delivery(
             val text: String,
@@ -90,6 +91,7 @@ class DictationRuntimeTest {
         }
 
         override fun foregroundPackageName(): String? = null
+        override fun deliveryRoute(): DeliveryRoute? = timingRoute
     }
 
     /**
@@ -294,6 +296,7 @@ class DictationRuntimeTest {
 
     @Test
     fun `blank transcript abandons timing and resets without delivery`() {
+        listener.timingRoute = DeliveryRoute.OVERLAY
         runtime.onTap()
         runtime.onTap() // token 1; timing anchored at stop tap
         runtime.handleTranscriptionResult("   ", token = 1)
@@ -325,6 +328,7 @@ class DictationRuntimeTest {
 
     @Test
     fun `cancel during transcribing returns to idle and supersedes the token`() {
+        listener.timingRoute = DeliveryRoute.OVERLAY
         runtime.onTap()
         runtime.onTap() // token 1
         runtime.cancelTranscription()

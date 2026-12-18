@@ -7,16 +7,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.json.JSONObject
 
-/**
- * #138: failures used to be recorded as a bare `"success": false` with the provider's reason
- * discarded, making 21 real-world failures undiagnosable. These pin both halves of the fix --
- * that the reason is persisted, and that persisting it can't leak dictated content into a log
- * that is deliberately length-only.
- */
 class BenchmarkErrorDetailTest {
 
     @Test
-    fun `a provider message survives into the durable record`() {
+    fun `exports null historical provider prose and skip incomplete records`() {
+        val old = """{"timestamp":1,"correlationId":"old","transcription":{"error":"echo one","success":false},"cleanup":{"error":"echo two"},"cloudLive":{"error":"echo three"},"pipeline":{"totalMs":20}}"""
+        val output = java.io.StringWriter()
+        BenchmarkLogger.writeExport("$old\n{broken".reader().buffered(), output)
+        assertFalse("historical error escaped into export", "echo" in output.toString())
+        assertEquals(1, output.toString().trim().lines().size)
+        val line = JSONObject(output.toString())
+        for (key in listOf("transcription", "cleanup", "cloudLive")) {
+            assertEquals(JSONObject.NULL, line.getJSONObject(key).get("error"))
+        }
+        assertEquals(20L, line.getJSONObject("pipeline").getLong("totalMs"))
+    }
+
+    @Test
+    fun `combined timing JSON drops provider echoes but retains optional error keys`() {
+        val echo = "synthetic private transcript"
+        val failed = BenchmarkStage("LOCAL", "test", 8, false, error = echo)
+        val line = BenchmarkLogger.buildLine(
+            1, "c", failed, failed, null, null, PipelineStage(totalMs = 912),
+            CloudLiveStage("FAILED", true, error = echo),
+        )
+        assertFalse("timing JSON contains provider prose", echo in line)
+        val root = JSONObject(line)
+        for (key in listOf("transcription", "cleanup", "cloudLive")) {
+            assertEquals(JSONObject.NULL, root.getJSONObject(key).get("error"))
+        }
+        assertEquals(912L, root.getJSONObject("pipeline").getLong("totalMs"))
+    }
+
+    @Test
+    fun `a failed cleanup keeps success and a nullable error field`() {
         val line = BenchmarkLogger.buildLine(
             timestamp = 1L,
             correlationId = "c1",
@@ -33,7 +57,8 @@ class BenchmarkErrorDetailTest {
         )
 
         val cleanup = JSONObject(line).getJSONObject("cleanup")
-        assertEquals("HTTP 401: invalid x-api-key", cleanup.getString("error"))
+        assertFalse(cleanup.getBoolean("success"))
+        assertEquals(JSONObject.NULL, cleanup.get("error"))
     }
 
     @Test
@@ -130,7 +155,7 @@ class BenchmarkErrorDetailTest {
     // survived review. These pin the transcription half.
 
     @Test
-    fun `a failed transcription persists its reason too`() {
+    fun `a failed local transcription omits prose`() {
         // The local path's catch block had the exception and sent it only to logcat.
         val line = BenchmarkLogger.buildLine(
             timestamp = 1L,
@@ -149,11 +174,11 @@ class BenchmarkErrorDetailTest {
 
         val t = JSONObject(line).getJSONObject("transcription")
         assertFalse(t.getBoolean("success"))
-        assertEquals("java.lang.OutOfMemoryError: Failed to allocate", t.getString("error"))
+        assertEquals(JSONObject.NULL, t.get("error"))
     }
 
     @Test
-    fun `a cloud transcription error envelope is persisted, not just blank text`() {
+    fun `a failed cloud transcription omits prose`() {
         // OpenAI/Gemini report failure as Result(text=null, error="..."), so `success` is
         // computed from blank text and no exception is ever thrown -- without plumbing
         // result.error through, these failures record success=false with no reason at all.
@@ -173,7 +198,7 @@ class BenchmarkErrorDetailTest {
         )
 
         val t = JSONObject(line).getJSONObject("transcription")
-        assertEquals("HTTP 429: rate limit exceeded", t.getString("error"))
+        assertEquals(JSONObject.NULL, t.get("error"))
     }
 
     @Test
@@ -191,7 +216,7 @@ class BenchmarkErrorDetailTest {
     }
 
     @Test
-    fun `transcription and cleanup reasons are recorded independently`() {
+    fun `transcription and cleanup status are recorded independently`() {
         // A take where transcription succeeded and cleanup failed must not conflate the two.
         val line = BenchmarkLogger.buildLine(
             timestamp = 1L,
@@ -212,8 +237,8 @@ class BenchmarkErrorDetailTest {
 
         val root = JSONObject(line)
         assertTrue(root.getJSONObject("transcription").isNull("error"))
-        assertTrue(
-            root.getJSONObject("cleanup").getString("error").contains("Unable to resolve host"),
-        )
+        assertTrue(root.getJSONObject("transcription").getBoolean("success"))
+        assertFalse(root.getJSONObject("cleanup").getBoolean("success"))
+        assertEquals(JSONObject.NULL, root.getJSONObject("cleanup").get("error"))
     }
 }
