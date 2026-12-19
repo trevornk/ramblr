@@ -3,7 +3,10 @@ package com.trevornk.ramblr
 import java.util.concurrent.atomic.AtomicLong
 
 /** Opaque identity for one process-local dictation session. It never retains a host or Context. */
-internal class DictationSessionLease internal constructor(internal val generation: Long)
+internal class DictationSessionLease internal constructor(internal val generation: Long) {
+    /** Set by the recording owner before starting the reader. */
+    internal var prerecordedLocalInput = false
+}
 
 /** Atomic process-local ownership seam; injectable so runtime tests never share global state. */
 internal interface DictationSessionLeaseRegistry {

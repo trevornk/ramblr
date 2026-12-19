@@ -1,0 +1,2 @@
+Fixes sentences sometimes going missing in long dictations.
+Long dictations may take a little longer to finish after you tap Stop.

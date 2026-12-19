@@ -748,7 +748,8 @@ class DictationRuntime internal constructor(
             warmUpLocalCleanupModelIfNeeded(styleIntent)
             warmUpTranscribersIfTrimmed()
             warmUpCloudConnectionsIfNeeded(styleIntent)
-            liveAttempt = beginCloudLiveAttempt(lease)
+            val liveFactory = cloudLiveFactory()
+            liveAttempt = liveFactory?.let { beginCloudLiveAttempt(lease, it) }
             val streamingActive = streamingTranscriberSlot.get() != null
             if (streamingActive) streamingTranscriberSlot.use { it.beginSession() }
 
@@ -773,6 +774,7 @@ class DictationRuntime internal constructor(
             }
         } else null
             silenceAutoStopSession = autoStopSession
+            lease.prerecordedLocalInput = liveFactory == null && !streamingActive && autoStopSession == null
 
         // Compressed-upload AAC encoding (#109): additive and opt-in -- a session (and the
         // MediaCodec/MediaMuxer it owns) is only ever created when CompressedUploadToggle is on.
@@ -890,8 +892,10 @@ class DictationRuntime internal constructor(
         }
     }
 
-    private fun beginCloudLiveAttempt(lease: DictationSessionLease): CloudLiveAttempt? {
-        val factory = cloudLiveFactory() ?: return null
+    private fun beginCloudLiveAttempt(
+        lease: DictationSessionLease,
+        factory: CloudLiveTranscriptionSessionFactory,
+    ): CloudLiveAttempt? {
         val attempt = CloudLiveAttempt(lease, factory.spokenLanguage)
         return try {
             attempt.session = factory.create(object : CloudLiveTranscriptionListener {
@@ -1544,7 +1548,7 @@ class DictationRuntime internal constructor(
         when {
             localReady -> {
                 compressedFile?.delete()
-                transcribeLocal(file, token, lease, timing = timing)
+                transcribeLocal(file, token, lease, timing = timing, prerecordedLive = lease.prerecordedLocalInput)
             }
             // #98 UX follow-up: previously this fell straight through to transcribeApi() whenever
             // the local model wasn't loaded yet, regardless of *why* -- including the real-world
@@ -1653,6 +1657,7 @@ class DictationRuntime internal constructor(
         token: Int,
         lease: DictationSessionLease,
         timing: PipelineMeasurement? = null,
+        prerecordedLive: Boolean = false,
         onChainFailure: ((String) -> Unit)? = null,
     ) {
         // #414: the direct path's recording is registered up front so a watchdog timeout and this
@@ -1694,7 +1699,10 @@ class DictationRuntime internal constructor(
                         if (lockStarted != null) timing.addLocalTime(LocalTimingStage.RECOGNIZER_READ_LOCK, lockStarted)
                         val transcript = if (vad != null) {
                             timing.measureLocal(LocalTimingStage.SEGMENTED_PASS) {
-                                transcriber.transcribeSegmented(file, vad, SAMPLE_RATE, LocalTranscriber.SEGMENT_READ_CHUNK_SAMPLES, timing)
+                                transcriber.transcribeSegmented(
+                                    file, vad, SAMPLE_RATE, LocalTranscriber.SEGMENT_READ_CHUNK_SAMPLES, timing,
+                                    prerecordedLive = prerecordedLive,
+                                )
                             }
                         } else {
                             Log.i(TAG, "VAD model unavailable — decoding unsegmented (#132)")

@@ -51,8 +51,8 @@ interface VadHandle {
  *
  * Pre-roll padding (#196): Silero's detected speech start reliably clips the first phoneme(s) of
  * an utterance -- on-device this surfaced as dropped leading characters ("'ll just text you" for
- * "I'll just text you"). Every emitted segment is therefore prepended with up to [PRE_ROLL_MS] of
- * the audio that immediately *preceded* the VAD's detected start, taken from a rolling history of
+ * "I'll just text you"). Every emitted segment is therefore prepended with up to [preRollSamples] of
+ * the samples that immediately *preceded* the VAD's detected start, taken from a rolling history of
  * samples already fed to the VAD, clamped so it never reaches before the recording's first sample
  * and never re-emits audio already handed out as part of the previous segment (a speaker resuming
  * quickly must not have the segment boundary's samples decoded twice).
@@ -63,7 +63,7 @@ interface VadHandle {
 class SpeechSegmenter(
     private val vad: VadHandle,
     private val windowSize: Int = SilenceAutoStopSession.WINDOW_SIZE,
-    /** Overridable only for tests; production callers always want [PRE_ROLL_SAMPLES]. */
+    /** Maximum captured prefix to prepend, defaulting to [PRE_ROLL_SAMPLES]. */
     private val preRollSamples: Int = PRE_ROLL_SAMPLES,
     /** Overridable only for tests (to exercise the evicted-history guard without feeding 20s of
      *  audio); production callers always want [HISTORY_CAPACITY_SAMPLES]. */

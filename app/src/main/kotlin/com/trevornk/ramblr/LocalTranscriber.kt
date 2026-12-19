@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.k2fsa.sherpa.onnx.*
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Local on-device transcription via sherpa-onnx.
@@ -12,6 +14,7 @@ import java.io.File
 class LocalTranscriber private constructor(
     private val recognizer: OfflineRecognizer,
     private val canarySourceLanguage: String?,
+    private val isParakeet: Boolean,
 ) {
     internal enum class ModelFiles { MISSING, INCOMPLETE, READY }
 
@@ -56,17 +59,9 @@ class LocalTranscriber private constructor(
         sampleRate: Int,
         chunkSamples: Int,
         timing: PipelineMeasurement?,
-    ): String {
-        val results = mutableListOf<String>()
-        val segmenter = SpeechSegmenter(vad)
-        val onSegment: (FloatArray) -> Unit = { segment ->
-            results += timing.measureLocal(LocalTimingStage.DECODE) { transcribe(segment, sampleRate) }
-        }
-
-        PcmFileBuffer.forEachChunk(file, chunkSamples) { chunk -> segmenter.accept(chunk, onSegment) }
-        segmenter.finish(onSegment)
-
-        return SegmentedTranscript.join(results)
+        prerecordedLive: Boolean = false,
+    ): String = decodeSegments(file, vad, sampleRate, chunkSamples, prerecordedLive, isParakeet) { segment ->
+        timing.measureLocal(LocalTimingStage.DECODE) { transcribe(segment, sampleRate) }
     }
 
     /** Release the native recognizer. Call once no in-flight [transcribe] can still be using it. */
@@ -74,10 +69,60 @@ class LocalTranscriber private constructor(
 
     companion object {
         private const val TAG = "LocalTranscriber"
+        private const val PARAKEET_TRANSDUCER_ARCHIVE_PREFIX = "sherpa-onnx-nemo-parakeet-"
+        private const val PARAKEET_CTC_ARCHIVE = "sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8"
+        private const val PRERECORDED_LIVE_PRE_ROLL_MS = 900
+        private const val PARAKEET_MIN_RMS = 0.0001f
+        private const val PARAKEET_TARGET_RMS = 0.04f
+        private const val PARAKEET_MAX_GAIN = 8f
+        private const val PARAKEET_PEAK_LIMIT = 0.9f
 
         /** ~1s of 16kHz audio per read in [transcribeSegmented] — small enough to keep the read
          *  side flat, large enough not to churn one allocation per 512-sample VAD window. */
         const val SEGMENT_READ_CHUNK_SAMPLES = 16000
+
+        internal fun decodeSegments(
+            file: File,
+            vad: VadHandle,
+            sampleRate: Int,
+            chunkSamples: Int,
+            prerecordedLive: Boolean,
+            isParakeet: Boolean,
+            decode: (FloatArray) -> String,
+        ): String {
+            val results = mutableListOf<String>()
+            val preRollSamples = if (prerecordedLive) {
+                sampleRate * PRERECORDED_LIVE_PRE_ROLL_MS / 1000
+            } else {
+                SpeechSegmenter.PRE_ROLL_SAMPLES
+            }
+            val segmenter = SpeechSegmenter(vad, preRollSamples = preRollSamples)
+            val onSegment: (FloatArray) -> Unit = { segment ->
+                if (prerecordedLive && isParakeet) boostQuietParakeetInput(segment)
+                results += decode(segment)
+            }
+
+            PcmFileBuffer.forEachChunk(file, chunkSamples) { chunk -> segmenter.accept(chunk, onSegment) }
+            segmenter.finish(onSegment)
+
+            return SegmentedTranscript.join(results)
+        }
+
+        private fun boostQuietParakeetInput(samples: FloatArray) {
+            if (samples.isEmpty()) return
+            var sumSquares = 0.0
+            var peak = 0f
+            for (sample in samples) {
+                peak = maxOf(peak, abs(sample))
+                sumSquares += sample.toDouble() * sample
+            }
+            val rms = sqrt(sumSquares / samples.size).toFloat()
+            if (rms < PARAKEET_MIN_RMS || rms >= PARAKEET_TARGET_RMS || peak >= PARAKEET_PEAK_LIMIT) return
+
+            // The emitted array belongs to this decode; VAD history stays at capture level.
+            val gain = minOf(PARAKEET_MAX_GAIN, PARAKEET_TARGET_RMS / rms, PARAKEET_PEAK_LIMIT / peak)
+            for (i in samples.indices) samples[i] *= gain
+        }
 
         /** Find fully-installed model dirs under the app's files/models/ dir. Filters on the
          *  same `.complete` marker [ModelDownloader.isInstalledDir] requires (#88): a marker-less
@@ -100,9 +145,9 @@ class LocalTranscriber private constructor(
             val config = detectModelConfig(dir)?.modelConfig ?: return ModelFiles.INCOMPLETE
             // Without its joiner, a Parakeet transducer can resemble a Whisper archive.
             val graphs = when {
-                model.archive.startsWith("sherpa-onnx-nemo-parakeet-") ->
+                model.archive.startsWith(PARAKEET_TRANSDUCER_ARCHIVE_PREFIX) ->
                     with(config.transducer) { listOf(encoder, decoder, joiner) }
-                model.archive == "sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8" ->
+                model.archive == PARAKEET_CTC_ARCHIVE ->
                     listOf(config.nemo.model)
                 else -> emptyList()
             }
@@ -130,6 +175,7 @@ class LocalTranscriber private constructor(
                 LocalTranscriber(
                     recognizer,
                     config.modelConfig.canary.srcLang.takeIf { config.modelConfig.canary.encoder.isNotBlank() },
+                    isParakeet = modelName.startsWith(PARAKEET_TRANSDUCER_ARCHIVE_PREFIX) || modelName == PARAKEET_CTC_ARCHIVE,
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load model: ${e.message}")
