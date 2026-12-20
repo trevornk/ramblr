@@ -10,11 +10,12 @@ package com.trevornk.ramblr
  * hand-type a base URL through the hidden advanced field on a plain OpenAI entry (#273's
  * original report).
  *
- * No `forceWav`/compressed-upload override exists here: both shipped presets were verified live
- * against the real `.m4a` (AAC-in-MP4) upload Ramblr actually sends (see the #275 PR body's API
- * verification section) and accept it without issue, so there was nothing to force. A future
- * preset whose provider rejects the compressed format would need that as a new field here --
- * deliberately not speculatively added for a case neither shipped preset hits.
+ * No `forceWav`/compressed-upload override exists here: Groq was verified live against the real
+ * `.m4a` (AAC-in-MP4) upload Ramblr actually sends (see the #275 PR body's API verification
+ * section) and accepts it without issue, and OpenRouter's chat route was verified live while its
+ * default transcription route (`openai/gpt-transcribe`) is not yet verified live. A future preset
+ * whose provider rejects the compressed format would need that as a new field here -- deliberately
+ * not speculatively added until a shipped preset hits it.
  */
 data class ProviderPreset(
     val id: String,

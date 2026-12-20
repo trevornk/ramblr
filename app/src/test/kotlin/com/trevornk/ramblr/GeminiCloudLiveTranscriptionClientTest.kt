@@ -76,6 +76,11 @@ class GeminiCloudLiveTranscriptionClientTest {
     }
 
     @Test fun `allowed models are accepted and sent in setup while other model ids are rejected`() {
+        assertEquals(
+            setOf("gemini-3.5-transcribe-live", "gemini-transcribe-live-1"),
+            GeminiCloudLiveTranscriptionClient.ALLOWED_MODELS,
+        )
+
         for (model in listOf(
             GeminiCloudLiveTranscriptionClient.DEFAULT_MODEL,
             GeminiCloudLiveTranscriptionClient.CANDIDATE_MODEL,
@@ -94,8 +99,10 @@ class GeminiCloudLiveTranscriptionClientTest {
             session.cancel()
         }
 
-        assertThrows(IllegalArgumentException::class.java) {
-            factory(model = "gemini-other-live")
+        for (rejected in listOf("gemini-other-live", "models/gemini-transcribe-live-1", "", "   ")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                factory(model = rejected)
+            }
         }
     }
 

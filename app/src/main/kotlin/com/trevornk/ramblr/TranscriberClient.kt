@@ -1,6 +1,8 @@
 package com.trevornk.ramblr
 
 import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.asRequestBody
 import okio.BufferedSink
@@ -113,6 +115,27 @@ object TranscriberClient {
         return if (VocabularyEchoGuard.isEcho(parsed.text, terms)) Result("", null) else parsed
     }
 
+    private val DEFAULT_OPENAI_BASE_URL: HttpUrl = PostProcessor.DEFAULT_BASE_URL.toHttpUrl()
+
+    /**
+     * Whether [baseUrl] targets OpenAI's default endpoint ([PostProcessor.DEFAULT_BASE_URL]).
+     * Blank means "unset -> default"; non-blank URLs are parsed via OkHttp's [HttpUrl] so
+     * case-insensitive host/scheme and explicit `:443` match properly, while unparsable URLs
+     * conservatively return false (non-default -> singular `language`).
+     */
+    private fun isDefaultOpenAiBaseUrl(baseUrl: String): Boolean {
+        if (baseUrl.isBlank()) return true
+        val parsed = baseUrl.trim().trimEnd('/').toHttpUrlOrNull() ?: return false
+        return parsed.scheme == DEFAULT_OPENAI_BASE_URL.scheme &&
+            parsed.host == DEFAULT_OPENAI_BASE_URL.host &&
+            parsed.port == DEFAULT_OPENAI_BASE_URL.port &&
+            parsed.encodedPath.trimEnd('/') == DEFAULT_OPENAI_BASE_URL.encodedPath.trimEnd('/') &&
+            parsed.query == DEFAULT_OPENAI_BASE_URL.query &&
+            parsed.fragment == DEFAULT_OPENAI_BASE_URL.fragment &&
+            parsed.username == DEFAULT_OPENAI_BASE_URL.username &&
+            parsed.password == DEFAULT_OPENAI_BASE_URL.password
+    }
+
     /**
      * The language-hint form part for [language] (#290): skips auto-detection so non-English
      * speech isn't coerced into English or English-phonetic text. Null ([DictationLanguage.AUTO])
@@ -121,18 +144,17 @@ object TranscriberClient {
      * OpenAI's current `gpt-transcribe` API takes multipart `languages[]` (one part per code)
      * instead of the singular `language` (never both). Only emit `languages[]` when [model] is in
      * the `gpt-transcribe` family ([supportsKeywords]) AND [baseUrl] resolves to OpenAI's default
-     * endpoint ([PostProcessor.DEFAULT_BASE_URL]); Groq, OpenRouter, custom endpoints, and older
-     * models keep the singular `language` field.
+     * endpoint ([PostProcessor.DEFAULT_BASE_URL]); Groq, OpenRouter, custom endpoints, unparsable
+     * URLs, and older models keep the singular `language` field.
      */
     fun languageFormParts(
         language: String?,
-        model: String = DEFAULT_MODEL,
-        baseUrl: String = PostProcessor.DEFAULT_BASE_URL,
+        model: String,
+        baseUrl: String,
     ): List<Pair<String, String>> {
         if (language.isNullOrBlank()) return emptyList()
         val effectiveModel = model.ifBlank { DEFAULT_MODEL }
-        val effectiveBaseUrl = PostProcessor.normalizeBaseUrl(baseUrl) ?: PostProcessor.DEFAULT_BASE_URL
-        val fieldName = if (supportsKeywords(effectiveModel) && effectiveBaseUrl == PostProcessor.DEFAULT_BASE_URL) {
+        val fieldName = if (supportsKeywords(effectiveModel) && isDefaultOpenAiBaseUrl(baseUrl)) {
             "languages[]"
         } else {
             "language"
