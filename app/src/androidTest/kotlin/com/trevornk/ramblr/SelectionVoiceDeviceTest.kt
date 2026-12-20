@@ -256,6 +256,12 @@ class SelectionVoiceDeviceTest {
                             "rotate" -> {
                                 try {
                                     assertTrue(automation.setRotation(Surface.ROTATION_90))
+                                    val deadline = SystemClock.elapsedRealtime() + 5_000
+                                    while (!activity.isFinishing && !activity.isDestroyed &&
+                                        SystemClock.elapsedRealtime() < deadline
+                                    ) {
+                                        SystemClock.sleep(100)
+                                    }
                                     assertTrue(activity.isFinishing || activity.isDestroyed)
                                 } finally {
                                     automation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
