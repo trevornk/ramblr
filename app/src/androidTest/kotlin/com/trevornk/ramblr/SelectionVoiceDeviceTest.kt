@@ -43,70 +43,88 @@ class SelectionVoiceDeviceTest {
 
     @Test fun missingModelLeavesSelectionAndClipboardAlone() = withHost { host, editor ->
         requireMicPermission()
-        val prefs = context.getSharedPreferences("ramblr", Context.MODE_PRIVATE)
-        val selected = prefs.getString("model_name", null)
-        check(prefs.edit().putString("model_name", "missing-selection-voice-test-model").commit())
-        try {
-            seedClipboard()
-            withSelection(host, false) {
-                tap("Edit by voice")
-                tap("Start mic")
-                node("Install and select an on-device speech model")
-                assertFalse(visible("Apply (copy)"))
-                tap("Cancel")
+        withCloudReadyForVoiceEdit {
+            val prefs = context.getSharedPreferences("ramblr", Context.MODE_PRIVATE)
+            val selected = prefs.getString("model_name", null)
+            check(prefs.edit().putString("model_name", "missing-selection-voice-test-model").commit())
+            try {
+                seedClipboard()
+                withSelection(host, false) {
+                    tap("Edit by voice")
+                    tap("Start mic")
+                    node("Install and select an on-device speech model")
+                    assertFalse(visible("Apply (copy)"))
+                    tap("Cancel")
+                }
+                assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
+            } finally {
+                check(prefs.edit().putString("model_name", selected).commit())
             }
-            assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
-        } finally {
-            check(prefs.edit().putString("model_name", selected).commit())
         }
     }
 
     @Test fun heldDictationLeaseBlocksVoiceCapture() = withHost { host, editor ->
         requireMicPermission()
         requireInstalledModel()
-        val lease = checkNotNull(ProcessDictationSessionLeaseRegistry.tryAcquire())
-        try {
-            seedClipboard()
-            withSelection(host, false) {
-                tap("Edit by voice")
-                tap("Start mic")
-                node("Ramblr is using the mic")
-                assertFalse(visible("Listening for an edit"))
-                tap("Cancel")
+        withCloudReadyForVoiceEdit {
+            val lease = checkNotNull(ProcessDictationSessionLeaseRegistry.tryAcquire())
+            try {
+                seedClipboard()
+                withSelection(host, false) {
+                    tap("Edit by voice")
+                    tap("Start mic")
+                    node("Ramblr is using the mic")
+                    assertFalse(visible("Listening for an edit"))
+                    tap("Cancel")
+                }
+                assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
+            } finally {
+                ProcessDictationSessionLeaseRegistry.release(lease)
             }
-            assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
-        } finally {
-            ProcessDictationSessionLeaseRegistry.release(lease)
         }
     }
 
     @Test fun realAsrPreviewCancelAndApply() = withHost { host, editor ->
-        assumeTrue(InstrumentationRegistry.getArguments().getString("feedMic") == "true")
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("feedMic") == "true" && args.getString("cloudRewrite") == "true")
         requireMicPermission()
         requireInstalledModel()
-        seedClipboard()
-        for (apply in listOf(false, true)) {
-            withSelection(host, false) {
-                tap("Edit by voice")
-                tap("Start mic")
-                node("Listening for an edit")
-                // The dedicated emulator's external driver feeds “Shorten this” into the mic.
-                Log.i(TAG, if (apply) "FEED_APPLY" else "FEED_CANCEL")
-                node("Review voice edit", 45_000)
-                val preview = node(PROPOSED).text.toString()
-                assertTrue(preview.contains("Original\n" + ORIGINAL))
-                assertTrue(preview.contains("Proposed\n" + PROPOSED))
-                Log.i(TAG, "Original and proposal verified, both dates preserved")
-                tap(if (apply) "Apply (copy)" else "Cancel")
+        assertTrue(
+            "Configure a cloud cleanup provider and API key on this device first",
+            SelectionVoiceCloudRewriter.plan(context) is SelectionVoiceCloudPlan.Ready,
+        )
+        val previousConsent = SelectionVoiceCloudConsent.isGranted(context)
+        SelectionVoiceCloudConsent.grant(context)
+        try {
+            seedClipboard()
+            var appliedProposal = ""
+            for (apply in listOf(false, true)) {
+                withSelection(host, false) {
+                    tap("Edit by voice")
+                    tap("Start mic")
+                    node("Listening for an edit")
+                    // External driver feeds a spoken edit instruction into the mic.
+                    Log.i(TAG, if (apply) "FEED_APPLY" else "FEED_CANCEL")
+                    node("Review voice edit", 45_000)
+                    assertEquals(ORIGINAL, nodeById("selection_voice_original_text").text.toString())
+                    val proposalText = nodeById("selection_voice_proposed_text").text.toString()
+                    assertTrue(proposalText.isNotBlank() && proposalText != ORIGINAL)
+                    assertTrue(proposalText.contains("2027-01-12") && proposalText.contains("2027-01-15"))
+                    if (apply) appliedProposal = proposalText
+                    Log.i(TAG, "Original and cloud proposal verified, both dates preserved")
+                    tap(if (apply) "Apply (copy)" else "Cancel")
+                }
+                assertHost(host, editor, ORIGINAL, if (apply) appliedProposal else CLIPBOARD_SENTINEL, apply)
             }
-            assertHost(host, editor, ORIGINAL, if (apply) PROPOSED else CLIPBOARD_SENTINEL, apply)
-        }
-        instrumentation.runOnMainSync {
-            editor.selectAll()
-            assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
-            assertEquals(PROPOSED, editor.text.toString())
-            assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
-            assertEquals(ORIGINAL, editor.text.toString())
+            instrumentation.runOnMainSync {
+                editor.selectAll()
+                assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
+                assertEquals(appliedProposal, editor.text.toString())
+                assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
+                assertEquals(ORIGINAL, editor.text.toString())
+            }
+        } finally {
+            if (previousConsent) SelectionVoiceCloudConsent.grant(context) else SelectionVoiceCloudConsent.revoke(context)
         }
     }
 
@@ -115,49 +133,52 @@ class SelectionVoiceDeviceTest {
         check(BuildConfig.DEBUG) { "Offline PCM replay requires a debug target" }
         requireMicPermission()
         val instruction = transcribeOfflineFixture()
+        assertTrue(instruction.isNotBlank())
 
-        withHost { host, editor ->
-            node(ORIGINAL)
-            saveHostScreenshot("selection-voice-offline-original.png")
-            seedClipboard()
+        withCloudReadyForVoiceEdit {
+            withHost { host, editor ->
+                node(ORIGINAL)
+                saveHostScreenshot("selection-voice-offline-original.png")
+                seedClipboard()
 
-            withOfflinePreview(host, editor, instruction) {
-                tap("Cancel")
-            }
-            assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
-            Log.i(TAG, "OFFLINE_PCM_REPLAY Cancel preserved editor and clipboard")
-
-            withOfflinePreview(host, editor, instruction) {
-                // Simulate a caller changing its text and selected range while the preview is open.
-                instrumentation.runOnMainSync {
-                    editor.setText(STALE_EDITOR)
-                    editor.setSelection(0, STALE_SELECTION_END)
+                withInjectedPreview(host, editor) {
+                    tap("Cancel")
                 }
-                tap("Apply (copy)")
-            }
-            assertHost(host, editor, STALE_EDITOR, PROPOSED, sensitive = true)
-            instrumentation.runOnMainSync {
-                assertEquals(0, editor.selectionStart)
-                assertEquals(STALE_SELECTION_END, editor.selectionEnd)
-                editor.setText(ORIGINAL)
-            }
-            Log.i(TAG, "OFFLINE_PCM_REPLAY Apply preserved changed editor text and range, copied reviewed snapshot")
+                assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
+                Log.i(TAG, "OFFLINE_PCM_REPLAY Cancel preserved editor and clipboard")
 
-            seedClipboard()
-            withOfflinePreview(host, editor, instruction) {
-                tap("Apply (copy)")
+                withInjectedPreview(host, editor) {
+                    // Simulate a caller changing its text and selected range while the preview is open.
+                    instrumentation.runOnMainSync {
+                        editor.setText(STALE_EDITOR)
+                        editor.setSelection(0, STALE_SELECTION_END)
+                    }
+                    tap("Apply (copy)")
+                }
+                assertHost(host, editor, STALE_EDITOR, SYNTHETIC_PROPOSED, sensitive = true)
+                instrumentation.runOnMainSync {
+                    assertEquals(0, editor.selectionStart)
+                    assertEquals(STALE_SELECTION_END, editor.selectionEnd)
+                    editor.setText(ORIGINAL)
+                }
+                Log.i(TAG, "OFFLINE_PCM_REPLAY Apply preserved changed editor text and range, copied reviewed snapshot")
+
+                seedClipboard()
+                withInjectedPreview(host, editor) {
+                    tap("Apply (copy)")
+                }
+                assertHost(host, editor, ORIGINAL, SYNTHETIC_PROPOSED, sensitive = true)
+                instrumentation.runOnMainSync {
+                    editor.selectAll()
+                    assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
+                    assertEquals(SYNTHETIC_PROPOSED, editor.text.toString())
+                    assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
+                    assertEquals(ORIGINAL, editor.text.toString())
+                    editor.setSelection(editor.length())
+                }
+                saveHostScreenshot("selection-voice-offline-undone.png")
+                Log.i(TAG, "OFFLINE_PCM_REPLAY Apply copied sensitive text, native paste and Undo verified")
             }
-            assertHost(host, editor, ORIGINAL, PROPOSED, sensitive = true)
-            instrumentation.runOnMainSync {
-                editor.selectAll()
-                assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
-                assertEquals(PROPOSED, editor.text.toString())
-                assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
-                assertEquals(ORIGINAL, editor.text.toString())
-                editor.setSelection(editor.length())
-            }
-            saveHostScreenshot("selection-voice-offline-undone.png")
-            Log.i(TAG, "OFFLINE_PCM_REPLAY Apply copied sensitive text, native paste and Undo verified")
         }
     }
 
@@ -192,11 +213,106 @@ class SelectionVoiceDeviceTest {
         assertEquals("Parakeet must recognize the synthetic utterance", "shorten this",
             instruction.trim().trimEnd('.', '!', '?').lowercase(Locale.ROOT))
         Log.i(TAG, "OFFLINE_PCM_REPLAY LocalTranscriber model=$model samples=${samples.size} " +
-            "sampleRate=$REPLAY_SAMPLE_RATE transcript=\"$instruction\" source=staged_pcm")
+            "sampleRate=$REPLAY_SAMPLE_RATE source=staged_pcm")
         return instruction
     }
 
-    private fun withOfflinePreview(host: Activity, editor: EditText, instruction: String, block: () -> Unit) {
+    /**
+     * Pixel proof for the cloud edit pipeline. The mic and on-device ASR are bypassed by invoking the
+     * production dialog's private `onInstructionRecognized` with a typed instruction, so consent,
+     * the real configured provider chain, the rewrite guard, the preview and Apply all run as shipped.
+     * Modes (`-e proofMode`): consentOff, apply, cancelTap, rotate, failure. `-e instruction "..."`.
+     */
+    @Test fun cloudProof() {
+        val args = InstrumentationRegistry.getArguments()
+        val mode = args.getString("proofMode") ?: return assumeTrue(false)
+        val instruction = args.getString("instruction") ?: "Shorten this, but keep both dates"
+        val previousConsent = SelectionVoiceCloudConsent.isGranted(context)
+        if (mode == "consentOff") SelectionVoiceCloudConsent.revoke(context) else SelectionVoiceCloudConsent.grant(context)
+        try {
+            withHost { host, editor ->
+                seedClipboard()
+                var applied = ""
+                try {
+                    withSelection(host, false) { activity ->
+                        tap("Edit by voice")
+                        if (mode == "consentOff") {
+                            node("Send selected text to")
+                            Log.i(TAG, "CLOUD_PROOF consentOff prompt visible; declining")
+                            tap("Not now")
+                            return@withSelection
+                        }
+                        node("Start mic", clickable = true)
+                        val voiceField = ProcessTextActivity::class.java.getDeclaredField("voice").apply { isAccessible = true }
+                        val recognized = voiceField.type.getDeclaredMethod("onInstructionRecognized", String::class.java)
+                            .apply { isAccessible = true }
+                        instrumentation.runOnMainSync { recognized.invoke(checkNotNull(voiceField.get(activity)), instruction) }
+                        node("Rewriting")
+                        when (mode) {
+                            "cancelTap" -> {
+                                tap("Cancel")
+                                Log.i(TAG, "CLOUD_PROOF cancelTap tapped Cancel during Rewriting")
+                            }
+                            "rotate" -> {
+                                try {
+                                    assertTrue(automation.setRotation(Surface.ROTATION_90))
+                                    val deadline = SystemClock.elapsedRealtime() + 5_000
+                                    while (!activity.isFinishing && !activity.isDestroyed &&
+                                        SystemClock.elapsedRealtime() < deadline
+                                    ) {
+                                        SystemClock.sleep(100)
+                                    }
+                                    assertTrue(activity.isFinishing || activity.isDestroyed)
+                                } finally {
+                                    automation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
+                                }
+                                Log.i(TAG, "CLOUD_PROOF rotate closed the session during Rewriting")
+                            }
+                            "failure" -> {
+                                node("Nothing was changed", 30_000)
+                                Log.i(TAG, "CLOUD_PROOF failure message shown")
+                                tap("Cancel")
+                            }
+                            else -> {
+                                node("Review voice edit", 45_000)
+                                val proposed = nodeById("selection_voice_proposed_text").text.toString()
+                                Log.i(TAG, "CLOUD_PROOF proposal=[" + proposed + "]")
+                                if (visible("Note:")) Log.i(TAG, "CLOUD_PROOF warning shown")
+                                applied = proposed
+                                tap("Apply (copy)")
+                            }
+                        }
+                    }
+                } finally {
+                    automation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
+                }
+                if (mode == "cancelTap" || mode == "rotate") {
+                    SystemClock.sleep(20_000)
+                    assertFalse("late result must not surface", visible("Review voice edit"))
+                    Log.i(TAG, "CLOUD_PROOF no late result after 20s")
+                }
+                if (mode == "apply") {
+                    assertHost(host, editor, ORIGINAL, applied, sensitive = true)
+                    instrumentation.runOnMainSync {
+                        editor.selectAll()
+                        assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
+                        assertEquals(applied, editor.text.toString())
+                        assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
+                        assertEquals(ORIGINAL, editor.text.toString())
+                    }
+                    Log.i(TAG, "CLOUD_PROOF apply: copy, paste, host Undo verified")
+                } else {
+                    assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
+                    Log.i(TAG, "CLOUD_PROOF $mode: editor and clipboard untouched")
+                }
+                saveHostScreenshot("cloud-proof-$mode.png")
+            }
+        } finally {
+            if (previousConsent) SelectionVoiceCloudConsent.grant(context) else SelectionVoiceCloudConsent.revoke(context)
+        }
+    }
+
+    private fun withInjectedPreview(host: Activity, editor: EditText, block: () -> Unit) {
         instrumentation.runOnMainSync { editor.selectAll() }
         withSelection(host, false) { activity ->
             tap("Edit by voice")
@@ -204,18 +320,21 @@ class SelectionVoiceDeviceTest {
             node("You’ll review the proposed text before copying it")
             assertFalse(visible("Listening for an edit"))
             assertFalse(visible("Apply (copy)"))
-            // Enter through the production picker. Substitute the decoded instruction only at the
-            // capture-completion boundary of the actual dialog owned by this activity.
+            // Enter through the production picker. Inject the synthetic proposal only at the
+            // preview boundary of the actual dialog owned by this activity.
             val voiceField = ProcessTextActivity::class.java.getDeclaredField("voice").apply { isAccessible = true }
-            val showProposal = voiceField.type.getDeclaredMethod("showProposal", String::class.java)
+            val showPreview = voiceField.type.getDeclaredMethod("showPreview", String::class.java, Set::class.java)
                 .apply { isAccessible = true }
             instrumentation.runOnMainSync {
-                showProposal.invoke(checkNotNull(voiceField.get(activity)), instruction)
+                showPreview.invoke(
+                    checkNotNull(voiceField.get(activity)),
+                    SYNTHETIC_PROPOSED,
+                    emptySet<SelectionVoiceRewriteWarning>(),
+                )
             }
             node("Review voice edit")
-            val preview = node(PROPOSED).text.toString()
-            assertTrue(preview.contains("Original\n$ORIGINAL"))
-            assertTrue(preview.contains("Proposed\n$PROPOSED"))
+            assertEquals(ORIGINAL, nodeById("selection_voice_original_text").text.toString())
+            assertEquals(SYNTHETIC_PROPOSED, nodeById("selection_voice_proposed_text").text.toString())
             block()
         }
     }
@@ -236,19 +355,64 @@ class SelectionVoiceDeviceTest {
     @Test fun rotationClosesAnActiveTakeWithoutCopying() = withHost { host, editor ->
         requireMicPermission()
         requireInstalledModel()
-        seedClipboard()
-        try {
-            withSelection(host, false) { activity ->
-                tap("Edit by voice")
-                tap("Start mic")
-                node("Listening for an edit")
-                assertTrue(automation.setRotation(Surface.ROTATION_90))
-                assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
-                assertTrue(activity.isFinishing || activity.isDestroyed)
-                assertFalse(visible("Review voice edit"))
+        withCloudReadyForVoiceEdit {
+            seedClipboard()
+            try {
+                withSelection(host, false) { activity ->
+                    tap("Edit by voice")
+                    tap("Start mic")
+                    node("Listening for an edit")
+                    assertTrue(automation.setRotation(Surface.ROTATION_90))
+                    assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
+                    assertTrue(activity.isFinishing || activity.isDestroyed)
+                    assertFalse(visible("Review voice edit"))
+                }
+            } finally {
+                automation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
             }
+        }
+    }
+
+    /**
+     * Stages cloud-cleanup readiness + consent for offline tests that exercise pre-network steps
+     * (missing ASR model, busy mic lease, rotation, or injected preview) and restores the exact
+     * pre-test prefs and synthetic credential afterward. Never makes a network call.
+     */
+    private fun withCloudReadyForVoiceEdit(block: () -> Unit) {
+        val prefs = context.getSharedPreferences("ramblr", Context.MODE_PRIVATE)
+        val hadCloudToggle = prefs.contains(KEY_CLOUD_CLEANUP_ENABLED)
+        val prevCloudToggle = prefs.getBoolean(KEY_CLOUD_CLEANUP_ENABLED, true)
+        val hadConsent = prefs.contains(SelectionVoiceCloudConsent.KEY_CONSENT)
+        val prevConsent = prefs.getBoolean(SelectionVoiceCloudConsent.KEY_CONSENT, false)
+        val hadChain = prefs.contains(KEY_PROVIDER_CHAIN_ENTRIES)
+        val prevChain = prefs.getString(KEY_PROVIDER_CHAIN_ENTRIES, null)
+
+        val stagedSyntheticProvider = SelectionVoiceCloudRewriter.plan(context) !is SelectionVoiceCloudPlan.Ready
+        if (stagedSyntheticProvider) {
+            CloudFeatureToggle.setCleanupEnabled(context, true)
+            ProviderCredentialStore.set(context, TEST_ENTRY_ID, "test-key-offline-only")
+            ProviderChainStore.save(
+                context,
+                ProviderChain(listOf(ProviderChainEntry(ProviderKind.OPENAI, PostProcessor.DEFAULT_MODEL, id = TEST_ENTRY_ID))),
+            )
+        }
+        SelectionVoiceCloudConsent.grant(context)
+        try {
+            block()
         } finally {
-            automation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
+            if (stagedSyntheticProvider) {
+                ProviderCredentialStore.clear(context, TEST_ENTRY_ID)
+            }
+            prefs.edit().apply {
+                if (hadCloudToggle) putBoolean(KEY_CLOUD_CLEANUP_ENABLED, prevCloudToggle)
+                else remove(KEY_CLOUD_CLEANUP_ENABLED)
+                if (hadConsent) putBoolean(SelectionVoiceCloudConsent.KEY_CONSENT, prevConsent)
+                else remove(SelectionVoiceCloudConsent.KEY_CONSENT)
+                if (stagedSyntheticProvider) {
+                    if (hadChain) putString(KEY_PROVIDER_CHAIN_ENTRIES, prevChain)
+                    else remove(KEY_PROVIDER_CHAIN_ENTRIES)
+                }
+            }.commit()
         }
     }
 
@@ -334,6 +498,25 @@ class SelectionVoiceDeviceTest {
         }
     }
 
+    private fun nodeById(id: String, timeoutMs: Long = 5_000): AccessibilityNodeInfo {
+        val fullId = "${context.packageName}:id/$id"
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        do {
+            automation.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByViewId(fullId)
+                ?.firstOrNull { it.isVisibleToUser }
+                ?.let { return it }
+            SystemClock.sleep(50)
+        } while (SystemClock.elapsedRealtime() < deadline)
+        throw AssertionError("Missing visible view: $fullId")
+    }
+
+    private fun texts(root: AccessibilityNodeInfo?): List<String> {
+        if (root == null) return emptyList()
+        val own = if (root.isVisibleToUser) listOfNotNull(root.text?.toString()) else emptyList()
+        return own + (0 until root.childCount).flatMap { texts(root.getChild(it)) }
+    }
+
     private fun visible(text: String): Boolean = findNode(automation.rootInActiveWindow, text) != null
 
     private fun node(text: String, timeoutMs: Long = 5_000, clickable: Boolean = false): AccessibilityNodeInfo {
@@ -342,7 +525,7 @@ class SelectionVoiceDeviceTest {
             findNode(automation.rootInActiveWindow, text, clickable)?.let { return it }
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
-        throw AssertionError("Missing visible text: $text")
+        throw AssertionError("Missing visible text: $text; visible=" + texts(automation.rootInActiveWindow))
     }
 
     private fun findNode(root: AccessibilityNodeInfo?, text: String, clickable: Boolean = false): AccessibilityNodeInfo? {
@@ -364,12 +547,14 @@ class SelectionVoiceDeviceTest {
     private companion object {
         const val TAG = "SelectionVoiceDeviceTest"
         const val ORIGINAL =
-            "Please note that the meeting will take place on 2027-01-12 and that your reply is due by 2027-01-15."
-        const val PROPOSED =
-            "Note that the meeting will take place on 2027-01-12 and that your reply is due by 2027-01-15."
+            "The meeting is on 2027-01-12 and your reply is due by 2027-01-15, so please confirm by then."
+        const val SYNTHETIC_PROPOSED = "Meeting 2027-01-12; reply by 2027-01-15."
         const val CLIPBOARD_SENTINEL = "Selection voice synthetic clipboard sentinel"
         const val REPLAY_SAMPLE_RATE = 16_000
         const val STALE_EDITOR = "Another synthetic sentence now occupies the editor."
         const val STALE_SELECTION_END = 7
+        const val TEST_ENTRY_ID = "selection-voice-device-test-entry"
+        const val KEY_CLOUD_CLEANUP_ENABLED = "provider_chain_cloud_cleanup_enabled"
+        const val KEY_PROVIDER_CHAIN_ENTRIES = "provider_chain_entries"
     }
 }
