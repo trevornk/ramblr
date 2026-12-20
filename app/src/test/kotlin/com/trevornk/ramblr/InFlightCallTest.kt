@@ -93,4 +93,40 @@ class InFlightCallTest {
         assertTrue(holder.cancelCount == before + 1)
         assertFalse(holder.isCancelled)
     }
+
+    @Test fun `beginWork preserves cancel when clearCancelOnBeginWork is false`() {
+        val holder = InFlightCall(clearCancelOnBeginWork = false)
+        holder.cancel()
+        assertTrue(holder.isCancelled)
+
+        holder.beginWork()
+
+        assertTrue(holder.isCancelled)
+    }
+
+    @Test fun `pre-cancelled InFlightCall with clearCancelOnBeginWork false makes no transport call in executor`() {
+        val holder = InFlightCall(clearCancelOnBeginWork = false)
+        holder.cancel()
+
+        var transportCalls = 0
+        val transport = CleanupHttpTransport { _, _, _, _, _, _ ->
+            transportCalls++
+        }
+        var captured: PostProcessor.Result? = null
+        CleanupWaterfallExecutor.execute(
+            text = "raw text",
+            prompt = "clean",
+            waterfall = CleanupWaterfall(listOf(CleanupStep(CleanupStepGroup.OPENAI_DIRECT, "gpt-5.4-mini"))),
+            cursor = CleanupWaterfallCursor(),
+            cancelHolder = holder,
+            credentialLookup = { "sk-test" },
+            transport = transport,
+            callback = { captured = it },
+        )
+
+        assertTrue(holder.isCancelled)
+        assertTrue(transportCalls == 0)
+        assertTrue(captured?.text == null)
+        assertTrue(captured?.error == "Cleanup cancelled")
+    }
 }
