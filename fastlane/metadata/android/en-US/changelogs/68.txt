@@ -1,0 +1,5 @@
+New: spoken edits for selected text. Select text, say what to change, and review the result before copying it in (opt-in, uses your cloud provider).
+Live dictation now uses Gemini Transcribe Live 1, and recordings use Gemini Transcribe 1 (more accurate, no invented text on silence).
+Removed the outdated Gemini 3.5 Flash option; saved choices move over automatically.
+Fixes the language setting for OpenAI transcription.
+OpenRouter users on whisper-1: pick another model before Feb 26, 2027.
