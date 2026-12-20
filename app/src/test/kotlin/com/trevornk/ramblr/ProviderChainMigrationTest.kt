@@ -291,4 +291,86 @@ class ProviderChainMigrationTest {
         val migrated = ProviderChainMigration.migrate(chain)
         assertEquals("gpt-5.4-nano", migrated.entries[0].model)
     }
+
+    // --- v6: gemini-3.5-flash removed from curated catalog (OpenRouter openai/whisper-1 untouched) ---
+
+    @Test fun `v6 rewrites gemini-3-5-flash to the separate cleanup and transcription defaults`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash", transcriptionModel = "gemini-3.5-flash"),
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash", transcriptionModel = null),
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash-lite", transcriptionModel = "gemini-3.5-flash"),
+        ))
+        val migrated = ProviderChainMigration.migrate(chain)
+
+        assertEquals(GeminiCleanupProvider.DEFAULT_MODEL, migrated.entries[0].model)
+        assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, migrated.entries[0].transcriptionModel)
+        assertEquals(GeminiCleanupProvider.DEFAULT_MODEL, migrated.entries[1].model)
+        assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, migrated.entries[1].transcriptionModel)
+        assertEquals("gemini-3.5-flash-lite", migrated.entries[2].model)
+        assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, migrated.entries[2].transcriptionModel)
+    }
+
+    @Test fun `v6 rewrites gemini-3-5-flash in one slot without disturbing a custom model in the other slot`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash", transcriptionModel = "custom-asr"),
+            ProviderChainEntry(ProviderKind.GEMINI, "custom-cleanup", transcriptionModel = "gemini-3.5-flash"),
+        ))
+        val migrated = ProviderChainMigration.migrate(chain)
+
+        assertEquals(GeminiCleanupProvider.DEFAULT_MODEL, migrated.entries[0].model)
+        assertEquals("custom-asr", migrated.entries[0].transcriptionModel)
+        assertEquals("custom-cleanup", migrated.entries[1].model)
+        assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, migrated.entries[1].transcriptionModel)
+    }
+
+    @Test fun `v6 leaves openai whisper-1 untouched on an OpenRouter preset entry`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(
+                ProviderKind.OPENAI, "openai/whisper-1",
+                baseUrlOverride = ProviderPresets.OPENROUTER.baseUrl,
+                presetId = ProviderPresets.OPENROUTER.id,
+                transcriptionModel = "openai/whisper-1",
+            ),
+            ProviderChainEntry(
+                ProviderKind.OPENAI, "openai/gpt-oss-120b",
+                baseUrlOverride = ProviderPresets.OPENROUTER.baseUrl,
+                presetId = ProviderPresets.OPENROUTER.id,
+                transcriptionModel = "openai/whisper-1",
+            ),
+        ))
+        assertEquals(chain, ProviderChainMigration.migrate(chain))
+    }
+
+    @Test fun `v6 leaves gemini-3-5-flash on the wrong provider kind and custom Gemini ids untouched`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(ProviderKind.OPENAI, "gemini-3.5-flash", transcriptionModel = "my-custom-asr"),
+            ProviderChainEntry(ProviderKind.GEMINI, "my-custom-gemini", transcriptionModel = "my-custom-gemini-asr"),
+        ))
+        assertEquals(chain, ProviderChainMigration.migrate(chain))
+    }
+
+    @Test fun `v6 is idempotent`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash", transcriptionModel = "gemini-3.5-flash"),
+            ProviderChainEntry(
+                ProviderKind.OPENAI, "openai/whisper-1",
+                baseUrlOverride = ProviderPresets.OPENROUTER.baseUrl,
+                presetId = ProviderPresets.OPENROUTER.id,
+                transcriptionModel = "openai/whisper-1",
+            ),
+        ))
+        val once = ProviderChainMigration.migrate(chain)
+        assertEquals(once, ProviderChainMigration.migrate(once))
+    }
+
+    @Test fun `bundled catalog no longer lists v6 removed models and offers openai gpt-transcribe for OpenRouter`() {
+        val geminiIds = BUNDLED_DEFAULT_MODEL_CATALOG.filter { it.provider == ProviderKind.GEMINI }.map { it.modelId }
+        assertEquals(false, "gemini-3.5-flash" in geminiIds)
+
+        val openRouterIds = BUNDLED_DEFAULT_MODEL_CATALOG
+            .filter { it.provider == ProviderKind.OPENAI && it.presetId == ProviderPresets.OPENROUTER.id }
+            .map { it.modelId }
+        assertEquals(false, "openai/whisper-1" in openRouterIds)
+        assertEquals(true, "openai/gpt-transcribe" in openRouterIds)
+    }
 }

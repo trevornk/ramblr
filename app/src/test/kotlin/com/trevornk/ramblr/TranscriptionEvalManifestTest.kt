@@ -397,7 +397,7 @@ class TranscriptionEvalManifestTest {
             """.trimIndent()
         )
         val config = resolveConfig(BenchmarkArgs(true, null, null, temp.root.path))
-        assertEquals(listOf("gemini-3.1-flash-lite", "gemini-3.5-flash"), config.modelIds)
+        assertEquals(listOf("gemini-3.1-flash-lite"), config.modelIds)
         assertEquals(1, config.repetitions)
     }
 

@@ -38,7 +38,7 @@ object ProviderChainMigration {
      * every version between the device's last-applied version and this one, so a device that
      * skipped several app updates still picks up every intermediate mapping in order.
      */
-    private const val MIGRATION_VERSION = 5
+    private const val MIGRATION_VERSION = 6
 
     /**
      * v5 (#401): OpenAI shuts these down 2027-02-26. They are rewritten to
@@ -87,6 +87,11 @@ object ProviderChainMigration {
         // and gpt-4o-mini-transcribe on 2027-02-26. Legacy shared-`model`-field era entries.
         // Custom-endpoint entries are exempt, see [isCustomEndpointRetiredId].
         (ProviderKind.OPENAI to "gpt-4o-mini-transcribe") to TranscriberClient.DEFAULT_MODEL,
+        // v6: gemini-3.5-flash only (removed from the curated catalog). OpenRouter's
+        // openai/whisper-1 is deliberately NOT migrated in either map: the replacement OpenRouter
+        // route (openai/gpt-transcribe) is not yet verified live, and openai/whisper-1 continues
+        // working on OpenRouter as a custom model id for existing users.
+        (ProviderKind.GEMINI to "gemini-3.5-flash") to GeminiCleanupProvider.DEFAULT_MODEL,
     )
 
     /**
@@ -103,6 +108,9 @@ object ProviderChainMigration {
         // v5 (#401)
         (ProviderKind.OPENAI to "whisper-1") to TranscriberClient.DEFAULT_MODEL,
         (ProviderKind.OPENAI to "gpt-4o-mini-transcribe") to TranscriberClient.DEFAULT_MODEL,
+        // v6: gemini-3.5-flash only (OpenRouter's openai/whisper-1 deliberately not migrated;
+        // see SUPERSEDED_MODELS comment).
+        (ProviderKind.GEMINI to "gemini-3.5-flash") to GeminiTranscriberClient.DEFAULT_MODEL,
     )
 
     /** Kinds where [ProviderChainEntry.transcriptionModel] is a meaningful, seedable field --

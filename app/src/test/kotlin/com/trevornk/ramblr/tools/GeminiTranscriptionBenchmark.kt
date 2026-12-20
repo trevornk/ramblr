@@ -72,11 +72,11 @@ private const val DELAY_MS_ENV = "GEMINI_TRANSCRIPTION_DELAY_MS"
 private const val DEFAULT_EVAL_DIR = "app/src/test/resources/transcription_eval"
 
 /**
- * Default candidate models: the two Gemini entries the live model catalog
- * ([com.trevornk.ramblr.ModelCatalogStore.CATALOG_URL]) currently offers — RECOMMENDED and GOOD.
- * These are what a user can actually pick in the app, which is the only list worth benchmarking.
+ * Default candidate models: the transcription-capable Gemini entry the live model catalog
+ * ([com.trevornk.ramblr.ModelCatalogStore.CATALOG_URL]) currently offers.
+ * This is what a user can actually pick in the app, which is the only list worth benchmarking.
  */
-private val DEFAULT_MODELS = listOf("gemini-3.1-flash-lite", "gemini-3.5-flash")
+private val DEFAULT_MODELS = listOf("gemini-3.1-flash-lite")
 
 /** Per-call ceiling. The production OkHttp client has its own timeouts; this latch bound only
  *  guarantees the benchmark can never wedge forever waiting on a callback that never fires. */

@@ -105,6 +105,14 @@ class TranscriberClientTest {
         assertTrue(TranscriberClient.supportsKeywords(TranscriberClient.DEFAULT_MODEL))
     }
 
+    @Test fun `openrouter openai gpt-transcribe does not use keywords and keeps the legacy prompt path`() {
+        assertFalse(TranscriberClient.supportsKeywords("openai/gpt-transcribe"))
+        assertEquals(
+            listOf("prompt" to "Solveit, Claude Code"),
+            TranscriberClient.vocabularyFormParts("openai/gpt-transcribe", listOf("Solveit", "Claude Code")),
+        )
+    }
+
     @Test fun `no terms yields no vocabulary form parts on any model`() {
         assertEquals(emptyList<Pair<String, String>>(), TranscriberClient.vocabularyFormParts("gpt-transcribe", emptyList()))
         assertEquals(emptyList<Pair<String, String>>(), TranscriberClient.vocabularyFormParts("whisper-1", emptyList()))
@@ -113,11 +121,86 @@ class TranscriberClientTest {
     // --- #290: dictation language ---
 
     @Test fun `auto-detect sends no language part, same as every pre-290 build`() {
-        assertEquals(emptyList<Pair<String, String>>(), TranscriberClient.languageFormParts(null))
-        assertEquals(emptyList<Pair<String, String>>(), TranscriberClient.languageFormParts(""))
+        assertEquals(
+            emptyList<Pair<String, String>>(),
+            TranscriberClient.languageFormParts(null, TranscriberClient.DEFAULT_MODEL, PostProcessor.DEFAULT_BASE_URL),
+        )
+        assertEquals(
+            emptyList<Pair<String, String>>(),
+            TranscriberClient.languageFormParts("", TranscriberClient.DEFAULT_MODEL, PostProcessor.DEFAULT_BASE_URL),
+        )
+        assertEquals(
+            emptyList<Pair<String, String>>(),
+            TranscriberClient.languageFormParts("  ", TranscriberClient.DEFAULT_MODEL, PostProcessor.DEFAULT_BASE_URL),
+        )
+        assertEquals(
+            emptyList<Pair<String, String>>(),
+            TranscriberClient.languageFormParts(null, "whisper-large-v3", ProviderPresets.GROQ.baseUrl),
+        )
     }
 
-    @Test fun `a chosen language is sent as the ISO-639-1 language field`() {
-        assertEquals(listOf("language" to "de"), TranscriberClient.languageFormParts("de"))
+    @Test fun `gpt-transcribe on the default OpenAI endpoint sends languages array instead of singular language`() {
+        val defaultUrls = listOf(
+            PostProcessor.DEFAULT_BASE_URL,
+            "${PostProcessor.DEFAULT_BASE_URL}/",
+            "https://API.OPENAI.COM/v1",
+            "HTTPS://API.OPENAI.COM:443/v1/",
+            "https://api.openai.com:443/v1",
+            "",
+            "   ",
+        )
+        for (baseUrl in defaultUrls) {
+            val parts = TranscriberClient.languageFormParts("de", "gpt-transcribe", baseUrl)
+            assertEquals("baseUrl=$baseUrl", listOf("languages[]" to "de"), parts)
+            assertFalse(parts.any { it.first == "language" })
+        }
+        assertEquals(
+            listOf("languages[]" to "de"),
+            TranscriberClient.languageFormParts("de", "gpt-transcribe-2026-07-31", PostProcessor.DEFAULT_BASE_URL),
+        )
+    }
+
+    @Test fun `blank model on default endpoint falls back to DEFAULT_MODEL and sends languages array`() {
+        for (model in listOf("", "   ")) {
+            val parts = TranscriberClient.languageFormParts("de", model, PostProcessor.DEFAULT_BASE_URL)
+            assertEquals(listOf("languages[]" to "de"), parts)
+            assertFalse(parts.any { it.first == "language" })
+        }
+        assertEquals(
+            listOf("languages[]" to "de"),
+            TranscriberClient.languageFormParts("de", "", ""),
+        )
+    }
+
+    @Test fun `gpt-transcribe with a custom or unparsable baseUrl keeps the singular language field`() {
+        val nonDefaultUrls = listOf(
+            "https://proxy.example.com/v1",
+            ProviderPresets.OPENROUTER.baseUrl,
+            "http://api.openai.com/v1",
+            "https://api.openai.com:8443/v1",
+            "https://api.openai.com/v2",
+            "not a url",
+            "///",
+        )
+        for (baseUrl in nonDefaultUrls) {
+            val parts = TranscriberClient.languageFormParts("de", "gpt-transcribe", baseUrl)
+            assertEquals("baseUrl=$baseUrl", listOf("language" to "de"), parts)
+            assertFalse(parts.any { it.first == "languages[]" })
+        }
+    }
+
+    @Test fun `whisper-large-v3 and other non-gpt-transcribe models keep the singular language field`() {
+        val cases = listOf(
+            "whisper-large-v3" to ProviderPresets.GROQ.baseUrl,
+            "whisper-large-v3" to PostProcessor.DEFAULT_BASE_URL,
+            "openai/gpt-transcribe" to ProviderPresets.OPENROUTER.baseUrl,
+            "whisper-1" to PostProcessor.DEFAULT_BASE_URL,
+            "gpt-4o-transcribe" to PostProcessor.DEFAULT_BASE_URL,
+        )
+        for ((model, baseUrl) in cases) {
+            val parts = TranscriberClient.languageFormParts("de", model, baseUrl)
+            assertEquals("$model @ $baseUrl", listOf("language" to "de"), parts)
+            assertFalse(parts.any { it.first == "languages[]" })
+        }
     }
 }

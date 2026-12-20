@@ -346,10 +346,10 @@ class BundledDefaultModelCatalogTest {
         assertTrue(recommended.modelId.isNotBlank())
     }
 
-    @Test fun `OpenRouter's recommended transcription pick resolves to a real model id`() {
+    @Test fun `OpenRouter's recommended transcription pick resolves to openai gpt-transcribe`() {
         val recommended = ModelCatalogResolver.entriesFor(BUNDLED_DEFAULT_MODEL_CATALOG, ProviderKind.OPENAI, ModelUseCase.TRANSCRIPTION, presetId = "openrouter").first()
         assertEquals(ModelTier.RECOMMENDED, recommended.tier)
-        assertTrue(recommended.modelId.isNotBlank())
+        assertEquals("openai/gpt-transcribe", recommended.modelId)
     }
 
     @Test fun `no preset entry accidentally shares a modelId that would collide across presets in the picker`() {
