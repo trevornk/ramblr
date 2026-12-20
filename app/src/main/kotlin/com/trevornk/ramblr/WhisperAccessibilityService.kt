@@ -4456,19 +4456,30 @@ open class WhisperAccessibilityService : AccessibilityService() {
         return true
     }
 
-    private fun refreshNativeMergeSnapshot(node: AccessibilityNodeInfo, expectedPackage: String): Boolean = try {
-        if (!refreshNode(node) || !node.isEligibleNativeEditor(expectedPackage) ||
-            !nativeEditorIsCurrent(node, expectedPackage)
-        ) false else {
-            // A visible hint is an empty buffer. Otherwise a destructive whole-field merge
-            // needs a readable draft and selection in the same refreshed snapshot.
-            val length = node.text?.length ?: 0
-            node.isShowingHintText ||
-                (node.textSelectionStart in 0..length && node.textSelectionEnd in 0..length)
+    private fun refreshNativeMergeSnapshot(node: AccessibilityNodeInfo, expectedPackage: String): MergeSnapshot = try {
+        val eligible = refreshNode(node) && node.isEligibleNativeEditor(expectedPackage) &&
+            nativeEditorIsCurrent(node, expectedPackage)
+        // A visible hint is an empty buffer. Otherwise a destructive whole-field merge needs a
+        // readable draft and selection in the same refreshed snapshot; a wholly unreported
+        // selection (#452) allows only an insert at the editor's own caret.
+        val length = node.text?.length ?: 0
+        val result = classifyMergeSnapshot(
+            eligible, node.isShowingHintText, length, node.textSelectionStart, node.textSelectionEnd,
+        )
+        if (result != MergeSnapshot.READY) {
+            // Structure only, never text content.
+            Log.i(
+                TAG,
+                "Native merge snapshot " + result + ": eligible=" + eligible + " focused=" + node.isFocused +
+                    " editable=" + node.isEditable + " enabled=" + node.isEnabled +
+                    " visible=" + node.isVisibleToUser + " hint=" + node.isShowingHintText +
+                    " textLength=" + length + " selection=" + node.textSelectionStart + ".." + node.textSelectionEnd,
+            )
         }
+        result
     } catch (failure: RuntimeException) {
         Log.w(TAG, "Couldn't read native injection snapshot", failure)
-        false
+        MergeSnapshot.REFUSED
     }
 
     private fun guardNativeWrites(destination: AccessibilityTextDestination, expectedPackage: String): TextDestination =
@@ -4480,6 +4491,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
                 nativeEditorIsCurrent(destination.node, expectedPackage) && destination.replaceAllText(text)
             override fun commitViaInputConnection(text: String): Boolean =
                 nativeEditorIsCurrent(destination.node, expectedPackage) && destination.commitViaInputConnection(text)
+            override fun textBeforeCaret(maxChars: Int): String? =
+                if (nativeEditorIsCurrent(destination.node, expectedPackage)) destination.textBeforeCaret(maxChars) else null
             override fun pasteFromClipboard(payload: String): Boolean =
                 nativeEditorIsCurrent(destination.node, expectedPackage) && destination.pasteFromClipboard(payload)
             override fun placeCaret(position: Int) {
@@ -4510,7 +4523,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
         retryPackage: String? = null,
     ): TextCommitResult {
         val destination = AccessibilityTextDestination(node, ownedWriteKey = ownedWriteKey)
-        if (retryPackage != null && !refreshNativeMergeSnapshot(node, retryPackage)) {
+        // The streaming path needs real positions: CURSOR_ONLY is as unusable here as REFUSED.
+        if (retryPackage != null && refreshNativeMergeSnapshot(node, retryPackage) != MergeSnapshot.READY) {
             return TextCommitResult(InjectMethod.NONE, mergeSnapshotUnavailable = true)
         }
         return DictationTextWriter.commitClosingStreamingSpan(
@@ -4570,6 +4584,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
             insertAtCaret = if (replay || target?.nativeRetry == true) null else { value ->
                 onAlternateTransport()
                 A11yInputCommit.commit(this, value, node.packageName?.toString())
+            },
+            beforeCaret = if (replay || target?.nativeRetry == true) null else { maxChars ->
+                A11yInputCommit.textBeforeCaret(this, maxChars, node.packageName?.toString())
             },
             ownedWriteKey = ownedWriteKey,
             ownedReplay = replay,

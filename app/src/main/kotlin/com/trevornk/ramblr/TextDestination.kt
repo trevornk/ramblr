@@ -162,6 +162,70 @@ interface TextDestination {
      * IME: `commitText(text, 1)`.
      */
     fun insertAtCaretNatively(text: String): Boolean = false
+
+    /**
+     * Up to [maxChars] characters immediately before the caret, for choosing a separator (#144)
+     * when [readText] and [selectionStart] cannot be trusted (#452: a native editor that reports
+     * selection -1/-1). Null means unknown, never "empty"; an empty string means the caret is at
+     * the start of the field. Default null: the destination has no such channel.
+     *
+     * Accessibility: `AccessibilityInputConnection.getSurroundingText(maxChars, 0, 0)` (API 33+)
+     * for the focused editor, only through the same guarded channel as [commitViaInputConnection].
+     * IME: `InputConnection.getTextBeforeCursor(maxChars, 0)`.
+     */
+    fun textBeforeCaret(maxChars: Int): String? = null
+
+    /**
+     * The destination's raw text exactly as reported, with no placeholder/hint resolution -- unlike
+     * [readText], which blanks a focused editable at selection -1/-1 (#140) and so cannot show that
+     * an insert landed (#452). Null when unavailable. Used only to observe that a write changed
+     * the field, never as content to merge.
+     *
+     * Accessibility: `AccessibilityNodeInfo.getText()`.
+     * IME: `getExtractedText(ExtractedTextRequest(), 0).text`.
+     */
+    fun readRawText(): String? = null
+}
+
+/**
+ * How much of a native editor's state [DictationTextWriter.commit] may rely on (#452).
+ * [READY]: a hint is showing or the caret/selection is reported in range, so the whole-field merge
+ * is safe. [CURSOR_ONLY]: the editor reports no selection at all (-1/-1), so only an insert at its
+ * own caret is safe. [REFUSED]: do not write.
+ */
+enum class MergeSnapshot { READY, CURSOR_ONLY, REFUSED }
+
+/**
+ * Pure classifier behind the service's native merge-snapshot check. [eligibleAndCurrent] carries
+ * every identity/safety check (package, focus, editable, enabled, visible, not password, not
+ * data-sensitive, keyguard, per-app exclusion); anything failing it is [MergeSnapshot.REFUSED] no
+ * matter what the selection says. Only a fully unreported selection (both ends negative) is
+ * [MergeSnapshot.CURSOR_ONLY]; one negative end or an end past [textLength] is inconsistent and refused.
+ */
+internal fun classifyMergeSnapshot(
+    eligibleAndCurrent: Boolean,
+    showingHint: Boolean,
+    textLength: Int,
+    selStart: Int,
+    selEnd: Int,
+): MergeSnapshot = when {
+    !eligibleAndCurrent -> MergeSnapshot.REFUSED
+    showingHint -> MergeSnapshot.READY
+    selStart in 0..textLength && selEnd in 0..textLength -> MergeSnapshot.READY
+    selStart < 0 && selEnd < 0 -> MergeSnapshot.CURSOR_ONLY
+    else -> MergeSnapshot.REFUSED
+}
+
+/**
+ * The text before the caret from a `SurroundingText`-shaped value: [text] is the window,
+ * [selectionStart] is relative to it, and [offset] is the window's position in the field (-1 when
+ * unknown). Null for any inconsistent value, including an empty prefix when the window does not
+ * start the field (the character before the caret is then unknown, not absent).
+ */
+internal fun textBeforeCaretFrom(text: CharSequence?, selectionStart: Int, offset: Int): String? {
+    if (text == null || selectionStart < 0 || selectionStart > text.length || offset < -1) return null
+    if (selectionStart == 0 && offset > 0) return null
+    return text.subSequence(0, selectionStart).toString()
 }
 
 /** Injectable pause so the write-confirmation loop is deterministic under test. */
@@ -368,13 +432,17 @@ object DictationTextWriter {
     internal fun commit(
         destination: TextDestination,
         text: String,
-        refreshMergeSnapshot: (() -> Boolean)?,
+        refreshMergeSnapshot: (() -> MergeSnapshot)?,
         pause: WritePause = WritePause.REAL,
     ): TextCommitResult {
         destination.prepareForWrite()
 
-        if (refreshMergeSnapshot != null && !refreshMergeSnapshot()) {
-            return TextCommitResult(InjectMethod.NONE, mergeSnapshotUnavailable = true)
+        if (refreshMergeSnapshot != null) {
+            when (refreshMergeSnapshot()) {
+                MergeSnapshot.REFUSED -> return TextCommitResult(InjectMethod.NONE, mergeSnapshotUnavailable = true)
+                MergeSnapshot.CURSOR_ONLY -> return commitAtUnknownCaret(destination, text, pause)
+                MergeSnapshot.READY -> Unit
+            }
         }
 
         if (destination.acceptsDirectWrite()) {
@@ -405,6 +473,55 @@ object DictationTextWriter {
         if (destination.pasteFromClipboard(text)) return TextCommitResult(InjectMethod.FROM_CLIPBOARD)
 
         return TextCommitResult(InjectMethod.NONE)
+    }
+
+    /** Window asked of [TextDestination.textBeforeCaret]; only the last character decides the separator. */
+    private const val SEPARATOR_WINDOW = 2
+
+    /**
+     * Whether the raw text differs from [before] within the land timeout. Unlike [awaitLanded], a
+     * stale destination or an unreadable field is *not* given the benefit of the doubt: with no
+     * known caret and no prior content, "unconfirmed" must not become a success or a second write.
+     */
+    private fun awaitRawChanged(destination: TextDestination, before: String?, pause: WritePause): Boolean {
+        if (before == null) return false
+        var waited = 0L
+        while (true) {
+            if (!destination.refresh()) return false
+            val now = destination.readRawText() ?: return false
+            if (now != before) return true
+            if (waited >= LAND_TIMEOUT_MS) return false
+            pause.sleep(LAND_POLL_MS)
+            waited += LAND_POLL_MS
+        }
+    }
+
+    /**
+     * #452: delivery into a native editor that hides its selection (-1/-1). The field's content and
+     * caret are unknown, so nothing is merged: the text is inserted at the editor's own caret
+     * through the input channel, never [TextDestination.replaceAllText] (it would rewrite a draft we
+     * cannot read) and never [TextDestination.placeCaret]. The separator comes from
+     * [TextDestination.textBeforeCaret]; if that is unknown no separator is added (a missing space
+     * is less harmful than a stray leading space in an empty box). Landing is judged on raw text.
+     * The result carries no priorText, so undo (#27) and raw-text swap (#343) degrade to clipboard-only.
+     * A commit that was handed over but never observed is ambiguous: it is neither pasted nor
+     * retried (it may land late), and is reported as NONE with [TextCommitResult.mergeSnapshotUnavailable]
+     * so the caller stops at this field and copies the text instead.
+     */
+    private fun commitAtUnknownCaret(destination: TextDestination, text: String, pause: WritePause): TextCommitResult {
+        val before = destination.textBeforeCaret(SEPARATOR_WINDOW)
+        val payload = if (before != null) withLeadingSeparator(before, before.length, text) else text
+        val rawBefore = destination.readRawText()
+        if (!destination.commitViaInputConnection(payload)) {
+            return if (destination.pasteFromClipboard(payload)) {
+                TextCommitResult(InjectMethod.FROM_CLIPBOARD)
+            } else {
+                TextCommitResult(InjectMethod.NONE)
+            }
+        }
+        if (awaitRawChanged(destination, rawBefore, pause)) return TextCommitResult(InjectMethod.DIRECT)
+        diagnostic("Unknown-caret commit was sent but the field was not observed to change; not retrying")
+        return TextCommitResult(InjectMethod.NONE, mergeSnapshotUnavailable = true)
     }
 
     /**
