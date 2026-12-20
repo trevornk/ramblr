@@ -11,8 +11,9 @@ package com.trevornk.ramblr
  *
  * Capability facts (verified against provider docs, see the Phase 1 architecture task):
  *  - OPENAI: dedicated ASR (gpt-transcribe) AND chat completions -- both capabilities.
- *  - GEMINI: multimodal audio-in (no streaming) AND chat completions -- both capabilities, wired
- *    into live HTTP transports (see GeminiCleanupProvider / GeminiTranscriberClient, #96).
+ *  - GEMINI: dedicated ASR (`gemini-transcribe-1`, Interactions API) or multimodal audio-in AND
+ *    chat completions -- both capabilities, wired into live HTTP transports (see
+ *    GeminiCleanupProvider / GeminiTranscriberClient / GeminiInteractionsTranscriberClient, #96).
  *  - ANTHROPIC: chat completions only. Claude has no audio-input capability at all, so it can
  *    never satisfy a transcription request.
  *  - OMNIROUTE: Trevor's self-hosted OpenAI-compatible gateway proxying Claude/OpenAI models

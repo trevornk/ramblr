@@ -31,9 +31,8 @@ object GeminiCleanupProvider {
 
     // gemini-3.1-flash-lite -> gemini-3.5-flash-lite (2026-08-25): 3.5-flash-lite (GA July 2026)
     // is the current cheapest Gemini tier and the catalog's RECOMMENDED cleanup pick. CLEANUP
-    // ONLY: [GeminiTranscriberClient.DEFAULT_MODEL] deliberately stays gemini-3.1-flash-lite --
-    // 3.5-flash-lite measures ~3x slower on audio input, so the audio path keeps the faster
-    // model on purpose (see ModelCatalogEntry's Gemini section).
+    // ONLY: [GeminiTranscriberClient.DEFAULT_MODEL] uses dedicated ASR (`gemini-transcribe-1`) --
+    // 3.5-flash-lite measures ~3x slower on audio input (see ModelCatalogEntry's Gemini section).
     const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
     /**

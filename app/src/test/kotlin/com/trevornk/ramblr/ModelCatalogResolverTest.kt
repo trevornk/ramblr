@@ -290,13 +290,18 @@ class BundledDefaultModelCatalogTest {
         assertEquals(GeminiCleanupProvider.DEFAULT_MODEL, cleanup.first().modelId)
     }
 
-    @Test fun `Gemini's recommended transcription pick stays the faster 3-1-flash-lite and matches the shipped audio default`() {
-        // ...while the top TRANSCRIPTION entry stays gemini-3.1-flash-lite: 3.5-flash-lite is
-        // ~3x slower on audio input, so the audio path deliberately keeps the faster model.
+    @Test fun `Gemini's recommended transcription pick is gemini-transcribe-1 and matches the shipped audio default`() {
+        // Dedicated Interactions-API ASR is the top Gemini transcription pick; 3.1-flash-lite
+        // stays available as a GOOD secondary pick until Google retires it 2027-05-07.
         val transcription = ModelCatalogResolver.entriesFor(BUNDLED_DEFAULT_MODEL_CATALOG, ProviderKind.GEMINI, ModelUseCase.TRANSCRIPTION)
-        assertEquals("gemini-3.1-flash-lite", transcription.first().modelId)
+        assertEquals("gemini-transcribe-1", transcription.first().modelId)
         assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, transcription.first().modelId)
+        assertEquals(ModelTier.RECOMMENDED, transcription.first().tier)
         assertTrue(transcription.first().useCase.supportsTranscription())
+
+        val flashLite = transcription.firstOrNull { it.modelId == "gemini-3.1-flash-lite" }
+        assertEquals(ModelTier.GOOD, flashLite?.tier)
+        assertEquals(ModelUseCase.BOTH, flashLite?.useCase)
     }
 
     @Test fun `the catalog round-trips through JSON serialization unchanged`() {

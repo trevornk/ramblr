@@ -118,4 +118,70 @@ class GeminiTranscriberClientTest {
         val audioPart = body.getJSONArray("contents").getJSONObject(0).getJSONArray("parts").getJSONObject(1)
         assertEquals("audio/aac", audioPart.getJSONObject("inline_data").getString("mime_type"))
     }
+
+    @Test fun `DEFAULT_MODEL is gemini-transcribe-1 and routes via Interactions API`() {
+        assertEquals("gemini-transcribe-1", GeminiTranscriberClient.DEFAULT_MODEL)
+        assertEquals(GeminiInteractionsTranscriberClient.DEFAULT_MODEL, GeminiTranscriberClient.DEFAULT_MODEL)
+        assertTrue(GeminiTranscriberClient.isInteractionsModel(GeminiTranscriberClient.DEFAULT_MODEL))
+    }
+
+    @Test fun `isInteractionsModel truth table`() {
+        assertTrue(GeminiTranscriberClient.isInteractionsModel("gemini-transcribe-1"))
+        assertTrue(GeminiTranscriberClient.isInteractionsModel("gemini-transcribe-2"))
+        assertTrue(GeminiTranscriberClient.isInteractionsModel("gemini-transcribe-1-exp"))
+
+        assertFalse(GeminiTranscriberClient.isInteractionsModel("gemini-transcribe-live"))
+        assertFalse(GeminiTranscriberClient.isInteractionsModel("gemini-transcribe-live-1"))
+        assertFalse(GeminiTranscriberClient.isInteractionsModel("gemini-3.1-flash-lite"))
+        assertFalse(GeminiTranscriberClient.isInteractionsModel("gemini-3.5-flash-lite"))
+        assertFalse(GeminiTranscriberClient.isInteractionsModel("gemini-transcribe"))
+        assertFalse(GeminiTranscriberClient.isInteractionsModel(""))
+    }
+
+    @Test fun `normalizeInteractionsLanguageCodes normalizes valid hints and drops blank or invalid ones`() {
+        assertEquals(emptyList<String>(), GeminiTranscriberClient.normalizeInteractionsLanguageCodes(null))
+        assertEquals(emptyList<String>(), GeminiTranscriberClient.normalizeInteractionsLanguageCodes(""))
+        assertEquals(emptyList<String>(), GeminiTranscriberClient.normalizeInteractionsLanguageCodes("   "))
+        assertEquals(listOf("de"), GeminiTranscriberClient.normalizeInteractionsLanguageCodes("de"))
+        assertEquals(listOf("en-US"), GeminiTranscriberClient.normalizeInteractionsLanguageCodes(" en-US "))
+        assertEquals(listOf("en-US"), GeminiTranscriberClient.normalizeInteractionsLanguageCodes("en_US"))
+        assertEquals(emptyList<String>(), GeminiTranscriberClient.normalizeInteractionsLanguageCodes("not a language!"))
+    }
+
+    @Test fun `mapInteractionsResult maps silence and empty transcripts to no-speech while keeping errors`() {
+        val spoken = GeminiTranscriberClient.mapInteractionsResult(
+            GeminiInteractionsTranscriberClient.Result("hello world", null),
+        )
+        assertEquals("hello world", spoken.text)
+        assertNull(spoken.error)
+
+        val empty = GeminiTranscriberClient.mapInteractionsResult(
+            GeminiInteractionsTranscriberClient.Result("", null),
+        )
+        assertEquals("", empty.text)
+        assertNull(empty.error)
+        assertTrue(isNoSpeechTranscript(empty.text, empty.error))
+
+        val noText = GeminiTranscriberClient.mapInteractionsResult(
+            GeminiInteractionsTranscriberClient.Result(null, GeminiInteractionsTranscriberClient.NO_TEXT_ERROR),
+        )
+        assertEquals("", noText.text)
+        assertNull(noText.error)
+        assertTrue(isNoSpeechTranscript(noText.text, noText.error))
+
+        val err = GeminiTranscriberClient.mapInteractionsResult(
+            GeminiInteractionsTranscriberClient.Result(null, "quota exceeded"),
+        )
+        assertNull(err.text)
+        assertEquals("quota exceeded", err.error)
+        assertNull(err.reason)
+        assertFalse(isNoSpeechTranscript(err.text, err.error))
+
+        val authErr = GeminiTranscriberClient.mapInteractionsResult(
+            GeminiInteractionsTranscriberClient.Result(null, "API key invalid", FailureReason.AUTH),
+        )
+        assertNull(authErr.text)
+        assertEquals("API key invalid", authErr.error)
+        assertEquals(FailureReason.AUTH, authErr.reason)
+    }
 }

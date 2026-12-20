@@ -1,6 +1,7 @@
 package com.trevornk.ramblr
 
-import okhttp3.OkHttpClient
+import okhttp3.Interceptor
+import okhttp3.Response
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.json.JSONObject
@@ -15,6 +16,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -60,7 +64,7 @@ class GeminiInteractionsTranscriberClientTest {
         file: File = audio(),
         mimeType: String = "audio/wav",
         apiKey: String = "test-api-key",
-        model: String = "gemini-3.5-transcribe",
+        model: String = GeminiInteractionsTranscriberClient.DEFAULT_MODEL,
         vocabulary: List<String> = listOf("Ramblr", "Claude Code"),
         languages: List<String> = listOf("en-US"),
         mode: GeminiInteractionsTranscriberClient.Mode = GeminiInteractionsTranscriberClient.Mode.VERBATIM,
@@ -133,7 +137,7 @@ class GeminiInteractionsTranscriberClientTest {
         assertEquals("/v1beta/interactions", interaction.target)
         assertEquals("test-api-key", interaction.headers["x-goog-api-key"])
         val body = JSONObject(interaction.body!!.utf8())
-        assertEquals("gemini-3.5-transcribe", body.getString("model"))
+        assertEquals("gemini-transcribe-1", body.getString("model"))
         assertFalse(body.getBoolean("store"))
         val input = body.getJSONArray("input").getJSONObject(0)
         assertEquals("audio", input.getString("type"))
@@ -290,6 +294,7 @@ class GeminiInteractionsTranscriberClientTest {
 
         assertNull(result.text)
         assertEquals("quota exceeded", result.error)
+        assertEquals(FailureReason.RATE_LIMITED, result.reason)
         assertEquals(1, callbacks)
         repeat(3) { server.takeRequest() }
         assertEquals("DELETE", server.takeRequest().method)
@@ -317,6 +322,7 @@ class GeminiInteractionsTranscriberClientTest {
         val (result, callbacks) = awaitResult(apiKey = credential)
 
         assertEquals(1, callbacks)
+        assertEquals(FailureReason.AUTH, result.reason)
         assertFalse(result.error.orEmpty().contains(credential))
         assertTrue(result.error.orEmpty().contains("bad key"))
         assertEquals(1, server.requestCount)
@@ -347,6 +353,7 @@ class GeminiInteractionsTranscriberClientTest {
 
         assertTrue("cancel callback timed out", latch.await(5, TimeUnit.SECONDS))
         assertTrue(result.get().error.orEmpty().contains("cancel", ignoreCase = true))
+        assertNull(result.get().reason)
         assertEquals(1, callbacks.get())
         repeat(3) { server.takeRequest() }
         assertEquals("DELETE", server.takeRequest().method)
@@ -362,7 +369,7 @@ class GeminiInteractionsTranscriberClientTest {
     @Test fun `invalid mime model and oversized vocabulary fail once without network calls`() {
         val invalid = listOf(
             awaitResult(mimeType = "text/plain"),
-            awaitResult(model = "models/gemini-3.5-transcribe?key=oops"),
+            awaitResult(model = "models/gemini-transcribe-1?key=oops"),
             awaitResult(vocabulary = (1..1001).map { "term-$it" }),
         )
         invalid.forEach { (result, callbacks) ->
@@ -370,5 +377,99 @@ class GeminiInteractionsTranscriberClientTest {
             assertEquals(1, callbacks)
         }
         assertEquals(0, server.requestCount)
+    }
+
+    @Test fun `non-2xx responses set FailureReason across start upload and interaction create`() {
+        server.enqueue(MockResponse.Builder().code(401).body("""{"error":{"message":"invalid key"}}""").build())
+        val (authResult, authCallbacks) = awaitResult()
+        assertEquals(1, authCallbacks)
+        assertNull(authResult.text)
+        assertEquals(FailureReason.AUTH, authResult.reason)
+        server.takeRequest()
+
+        server.enqueue(
+            MockResponse.Builder()
+                .code(200)
+                .addHeader("X-Goog-Upload-URL", server.url("/resumable/session-1"))
+                .build(),
+        )
+        server.enqueue(MockResponse.Builder().code(500).body("""{"error":{"message":"internal error"}}""").build())
+        val (serverErrorResult, serverErrorCallbacks) = awaitResult()
+        assertEquals(1, serverErrorCallbacks)
+        assertNull(serverErrorResult.text)
+        assertEquals(FailureReason.SERVER_ERROR, serverErrorResult.reason)
+        repeat(2) { server.takeRequest() }
+
+        enqueueSuccessfulUpload()
+        server.enqueue(
+            MockResponse.Builder()
+                .code(429)
+                .body("""{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED"}}""")
+                .build(),
+        )
+        server.enqueue(MockResponse.Builder().body("{}").build())
+        val (quotaResult, quotaCallbacks) = awaitResult()
+        assertEquals(1, quotaCallbacks)
+        assertNull(quotaResult.text)
+        assertEquals(FailureReason.QUOTA_EXHAUSTED, quotaResult.reason)
+        repeat(4) { server.takeRequest() }
+    }
+
+    @Test fun `non-cancelled IOException sets FailureReason from exception`() {
+        val cases = listOf(
+            SocketTimeoutException("read timed out") to FailureReason.TIMEOUT,
+            ConnectException("connection refused") to FailureReason.OFFLINE,
+            IOException("socket reset") to FailureReason.UNKNOWN,
+        )
+        for ((failure, expectedReason) in cases) {
+            val failingHttp = NetworkClients.noRedirects.newBuilder()
+                .addInterceptor(object : Interceptor {
+                    override fun intercept(chain: Interceptor.Chain): Response {
+                        throw failure
+                    }
+                })
+                .build()
+            val failingClient = GeminiInteractionsTranscriberClient(
+                httpClient = failingHttp,
+                uploadEndpoint = server.url("/upload/v1beta/files"),
+                interactionsEndpoint = server.url("/v1beta/interactions"),
+                filesEndpoint = server.url("/v1beta/files/"),
+            )
+            val latch = CountDownLatch(1)
+            val callbacks = AtomicInteger()
+            val result = AtomicReference<GeminiInteractionsTranscriberClient.Result>()
+            failingClient.transcribe(audio(), "audio/wav", "test-api-key", cancelHolder = InFlightCall()) {
+                callbacks.incrementAndGet()
+                result.set(it)
+                latch.countDown()
+            }
+            assertTrue("callback timed out", latch.await(5, TimeUnit.SECONDS))
+            assertEquals(1, callbacks.get())
+            assertNull(result.get().text)
+            assertNotNull(result.get().error)
+            assertEquals("expected $expectedReason for ${failure.javaClass.simpleName}", expectedReason, result.get().reason)
+        }
+    }
+
+    @Test fun `api key with invalid HTTP header characters is rejected with AUTH without echoing the key`() {
+        val invalidChars = listOf('\n', '\r', '\u0000', '\u001f', '\u007f', '\u0080', '\u2014')
+        for (ch in invalidChars) {
+            val key = "AIza-secret-prefix${ch}secret-suffix"
+            val (result, callbacks) = awaitResult(apiKey = key)
+            assertEquals(1, callbacks)
+            assertNull(result.text)
+            assertNotNull(result.error)
+            assertEquals(FailureReason.AUTH, result.reason)
+            assertFalse("error must not echo api key prefix", result.error.orEmpty().contains("AIza-secret"))
+            assertFalse("error must not echo api key suffix", result.error.orEmpty().contains("secret-suffix"))
+        }
+        assertEquals(0, server.requestCount)
+
+        // Tab (0x09) is valid in an HTTP header value and must pass validation.
+        server.enqueue(MockResponse.Builder().code(401).body("""{"error":{"message":"invalid key"}}""").build())
+        val (tabResult, tabCallbacks) = awaitResult(apiKey = "AIza\tvalid")
+        assertEquals(1, tabCallbacks)
+        assertEquals(1, server.requestCount)
+        assertEquals(FailureReason.AUTH, tabResult.reason)
     }
 }

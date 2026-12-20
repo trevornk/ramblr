@@ -131,12 +131,11 @@ val BUNDLED_DEFAULT_MODEL_CATALOG: List<ModelCatalogEntry> = listOf(
         costPer1MOutputUsd = 0.0,
     ),
 
-    // --- Gemini: only direct provider that's transcription-capable (multimodal audio-in) as
-    // well as cleanup-capable. Cleanup and transcription defaults deliberately DIVERGE here
-    // (2026-08-25): 3.5-flash-lite is the cleanup RECOMMENDED pick, but it measures ~3x slower
-    // than 3.1-flash-lite on audio input, so 3.1-flash-lite stays the transcription RECOMMENDED
-    // pick (and GeminiTranscriberClient.DEFAULT_MODEL) on purpose -- 3.5-flash-lite is tagged
-    // CLEANUP so the transcription picker never offers the slower model as its default. ---
+    // --- Gemini: cleanup and transcription defaults deliberately DIVERGE here:
+    // 3.5-flash-lite is the cleanup RECOMMENDED pick (measures ~3x slower on audio input, so
+    // tagged CLEANUP only); gemini-transcribe-1 is Google's dedicated ASR model over the
+    // Interactions API and the transcription RECOMMENDED pick (GeminiTranscriberClient.DEFAULT_MODEL).
+    // 3.1-flash-lite remains as a GOOD option (BOTH) until Google retires it 2027-05-07. ---
     ModelCatalogEntry(
         provider = ProviderKind.GEMINI,
         modelId = "gemini-3.5-flash-lite",
@@ -152,10 +151,20 @@ val BUNDLED_DEFAULT_MODEL_CATALOG: List<ModelCatalogEntry> = listOf(
     ),
     ModelCatalogEntry(
         provider = ProviderKind.GEMINI,
+        modelId = "gemini-transcribe-1",
+        displayName = "Gemini Transcribe 1",
+        description = "Google's dedicated transcription model — most accurate in our tests, no invented text on silence; ~1 s slower than Flash-Lite.",
+        tier = ModelTier.RECOMMENDED,
+        useCase = ModelUseCase.TRANSCRIPTION,
+        costPer1MInputUsd = 0.0, // dedicated ASR model; not priced per-token in the catalog
+        costPer1MOutputUsd = 0.0,
+    ),
+    ModelCatalogEntry(
+        provider = ProviderKind.GEMINI,
         modelId = "gemini-3.1-flash-lite",
         displayName = "Gemini 3.1 Flash-Lite",
-        description = "Recommended for transcription — much faster than 3.5 Flash-Lite on audio input; improved audio input for ASR. Still fine for cleanup too.",
-        tier = ModelTier.RECOMMENDED,
+        description = "Faster than Gemini Transcribe 1, but less accurate — Google retires this model on 2027-05-07. Still works for cleanup too.",
+        tier = ModelTier.GOOD,
         useCase = ModelUseCase.BOTH,
         costPer1MInputUsd = 0.25,
         costPer1MOutputUsd = 1.50,

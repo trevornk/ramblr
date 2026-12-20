@@ -258,6 +258,7 @@ internal class AudioJobRunner(
         // One retry with backoff: a 40-chunk job should not die to one dropped connection.
         for (attempt in 0..1) {
             if (isCancelled(id)) return ChunkAttempt.Cancelled
+            inFlight.beginWork()
             val latch = CountDownLatch(1)
             var text: String? = null
             var noSpeech = false
