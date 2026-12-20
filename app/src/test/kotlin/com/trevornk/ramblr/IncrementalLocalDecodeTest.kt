@@ -265,9 +265,18 @@ class IncrementalLocalDecodeTest {
             }
 
             // Incremental completed-segment path with varied/odd AudioRecord-like chunk sizes
-            val incVad = FakeClosableVad(scriptedSegments = scripted, flushSegmentSpec = flushSpec)
+            // Wait on window 66 (the window right after seg 1's emission at window 65), not on the
+            // decodeSegment callback: the pre-stop/in-flight classification happens in
+            // handleEmittedSegment only after decodeSegment returns, so counting down inside the
+            // callback races markStopRequested(). Window 66 is accepted only after the serial
+            // worker has fully returned from handleEmittedSegment(seg 1) (seg 0 precedes it).
+            val preStopTwoAccounted = CountDownLatch(1)
+            val incVad = FakeClosableVad(
+                scriptedSegments = scripted,
+                flushSegmentSpec = flushSpec,
+                onWindowAccepted = { idx -> if (idx == 66) preStopTwoAccounted.countDown() },
+            )
             val incInputs = Collections.synchronizedList(mutableListOf<FloatArray>())
-            val preStopTwoDone = CountDownLatch(2)
             val transcriber = fakeLocalTranscriber()
             val lease = DictationSessionLease(1L)
             val clock = AtomicLong(1_000L)
@@ -282,7 +291,6 @@ class IncrementalLocalDecodeTest {
                     val idx = incInputs.size
                     incInputs += seg.copyOf()
                     clock.addAndGet(15L)
-                    preStopTwoDone.countDown()
                     "  seg-$idx-len${seg.size}  "
                 },
                 clockMs = { clock.get() },
@@ -307,7 +315,7 @@ class IncrementalLocalDecodeTest {
                 }
 
                 // Wait for the 2 pre-stop segments to finish decoding while still "recording"
-                assertTrue("pre-stop segments must decode before stop", preStopTwoDone.await(5, TimeUnit.SECONDS))
+                assertTrue("pre-stop segments must be fully accounted before stop", preStopTwoAccounted.await(5, TimeUnit.SECONDS))
 
                 // Feed remaining tail audio, then stop & reconcile
                 while (pos < pcm.size) {
