@@ -26,6 +26,7 @@ class AccessibilityTextDestination(
     private val insertAtCaret: ((String) -> Boolean)? = null,
     private val ownedWriteKey: ((String) -> String?)? = null,
     private val ownedReplay: Boolean = false,
+    private val beforeCaret: ((Int) -> String?)? = null,
     // Keep [beforePaste] last for trailing lambdas.
     private val beforePaste: (String) -> Unit = {},
 ) : TextDestination {
@@ -125,6 +126,16 @@ class AccessibilityTextDestination(
         if (!refresh() || !node.isFocused) return false
         return commit(text)
     }
+
+    // #452: same guarded channel and focus requirement as commitViaInputConnection.
+    override fun textBeforeCaret(maxChars: Int): String? {
+        val read = beforeCaret ?: return null
+        if (node.isPasswordField()) return null
+        if (!refresh() || !node.isFocused) return null
+        return read(maxChars)
+    }
+
+    override fun readRawText(): String? = node.text?.toString()
 
     override fun pasteFromClipboard(payload: String): Boolean {
         if (ownedReplay || node.isPasswordField()) return false
