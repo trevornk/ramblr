@@ -1,0 +1,1 @@
+The floating icon now works when Android 17 Advanced Protection is turned on (thanks to coredo-eu for the report).
