@@ -107,6 +107,7 @@ class DictationRuntimeIncrementalLocalTest {
     private class ScriptedVad(
         private val segmentsByWindow: Map<Int, Pair<Int, Int>>,
         private val flushSpec: Pair<Int, Int>? = null,
+        private val onWindowAccepted: (Int) -> Unit = {},
     ) : ClosableVadHandle {
         private val allSamples = mutableListOf<Float>()
         private val queue = ArrayDeque<VadSegment>()
@@ -117,6 +118,7 @@ class DictationRuntimeIncrementalLocalTest {
             for (s in samples) allSamples += s
             val idx = windowsFed++
             segmentsByWindow[idx]?.let { (start, len) -> queue.addLast(slice(start, len)) }
+            onWindowAccepted(idx)
         }
 
         override fun isEmpty(): Boolean = queue.isEmpty()
@@ -204,7 +206,7 @@ class DictationRuntimeIncrementalLocalTest {
     @Test
     fun `incremental commit never publishes speculative text before stop and logs bench metrics`() {
         val transcriber = fakeLocalTranscriber()
-        val preStopDecoded = CountDownLatch(1)
+        val preStopAccounted = CountDownLatch(1)
         val vadInstances = Collections.synchronizedList(mutableListOf<ScriptedVad>())
 
         val hooks = TranscriberHooks(
@@ -212,7 +214,6 @@ class DictationRuntimeIncrementalLocalTest {
             releaseLocal = {},
             decodeLocal = { _, samples, _ ->
                 if (samples.size < 16_000) {
-                    preStopDecoded.countDown()
                     "first part"
                 } else {
                     "second part"
@@ -222,9 +223,12 @@ class DictationRuntimeIncrementalLocalTest {
             createVad = {
                 // Window 20 (sample 10_240): emit seg 0 [5_120..7_168) -> pre-roll clamped to [0..5_120), total 7_168 (< 16_000)
                 // EOS flush: emit seg 1 [24_000..28_000) -> 900ms pre-roll (14_400), total 18_400 (>= 16_000)
+                // Signal on window 21 rather than inside decodeLocal: the serial worker only accepts
+                // the next window after handleEmittedSegment returns and classifies seg 0 as pre-stop.
                 ScriptedVad(
                     segmentsByWindow = mapOf(20 to (5_120 to 2_048)),
                     flushSpec = 24_000 to 4_000,
+                    onWindowAccepted = { idx -> if (idx == 21) preStopAccounted.countDown() },
                 ).also { vadInstances += it }
             },
         )
@@ -248,7 +252,7 @@ class DictationRuntimeIncrementalLocalTest {
         // Stream first half (enough to close seg 0 while recording)
         val split = 25_000 // bytes (12_500 samples > window 20)
         engine.onChunk!!(pcmBytes.copyOfRange(0, split), split)
-        assertTrue("pre-stop segment should finish decoding while recording", preStopDecoded.await(5, TimeUnit.SECONDS))
+        assertTrue("pre-stop segment must be fully accounted before stop", preStopAccounted.await(5, TimeUnit.SECONDS))
         idleMain()
 
         // CRITICAL: zero speculative text may be published before Stop!

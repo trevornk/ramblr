@@ -20,6 +20,10 @@
             android:permission="android.permission.DUMP"
             android:label="Benchmark editor"
             android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
+        <activity
+            android:name=".ResultHostActivity"
+            android:exported="false"
+            android:configChanges="screenLayout|smallestScreenSize|screenSize|orientation|keyboardHidden|uiMode" />
         <receiver
             android:name=".DebugDeliverReceiver"
             android:exported="true"
