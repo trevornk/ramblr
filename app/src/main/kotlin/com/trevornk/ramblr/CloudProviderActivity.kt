@@ -42,6 +42,8 @@ class CloudProviderActivity : BaseSettingsActivity() {
     private lateinit var cloudTranscriptionRowSub: TextView
     private lateinit var cloudCleanupSwitch: MaterialSwitch
     private lateinit var cloudCleanupRowSub: TextView
+    private lateinit var selectionVoiceCloudSwitch: MaterialSwitch
+    private lateinit var selectionVoiceCloudRowSub: TextView
     private lateinit var localFallbackSwitch: MaterialSwitch
     private lateinit var localFallbackRowSub: TextView
     private lateinit var cloudFallbackSwitch: MaterialSwitch
@@ -135,6 +137,15 @@ class CloudProviderActivity : BaseSettingsActivity() {
         cloudCleanupRowSub = cleanupRow.findViewWithTag("subtitle")
         root.addView(cleanupRow)
 
+        selectionVoiceCloudSwitch = MaterialSwitch(this).apply { isClickable = false }
+        val selectionVoiceRow = settingsRow(
+            "Edit selected text by voice (sends text to your cloud provider)",
+            selectionVoiceCloudSubtitle(),
+            selectionVoiceCloudSwitch,
+        ) { onToggleSelectionVoiceCloud(!selectionVoiceCloudSwitch.isChecked) }
+        selectionVoiceCloudRowSub = selectionVoiceRow.findViewWithTag("subtitle")
+        root.addView(selectionVoiceRow)
+
         root.addView(sectionHeader("Live Preview"))
         root.addView(settingsRow(
             "Live Preview",
@@ -179,6 +190,9 @@ class CloudProviderActivity : BaseSettingsActivity() {
 
         cloudCleanupSwitch.isChecked = CloudFeatureToggle.cleanupEnabled(this)
         cloudCleanupRowSub.text = cloudCleanupSubtitle()
+
+        selectionVoiceCloudSwitch.isChecked = SelectionVoiceCloudConsent.isGranted(this)
+        selectionVoiceCloudRowSub.text = selectionVoiceCloudSubtitle()
 
         localFallbackSwitch.isChecked = DictationModeToggle.allowLocalFallback(this)
         localFallbackRowSub.text = localFallbackSubtitle()
@@ -787,6 +801,29 @@ class CloudProviderActivity : BaseSettingsActivity() {
 
     private fun onToggleCloudCleanup(enabled: Boolean) {
         CloudFeatureToggle.setCleanupEnabled(this, enabled)
+        refresh()
+    }
+
+    private fun selectionVoiceCloudSubtitle(): String {
+        if (!SelectionVoiceCloudConsent.isGranted(this)) {
+            return "Off — Ramblr will ask before sending selected text to a cloud provider"
+        }
+        return when (val plan = SelectionVoiceCloudRewriter.plan(this)) {
+            is SelectionVoiceCloudPlan.Ready ->
+                "On — sends selected text and your spoken edit to ${CleanupDestination.consentHost(plan.chain)}"
+            is SelectionVoiceCloudPlan.Unavailable -> when (plan.reason) {
+                SelectionVoiceCloudUnavailableReason.CLOUD_DISABLED ->
+                    "On, but cloud cleanup above is turned off"
+                SelectionVoiceCloudUnavailableReason.NO_CLOUD_PROVIDER ->
+                    "On, but no cloud cleanup provider is configured yet"
+                SelectionVoiceCloudUnavailableReason.NO_KEY ->
+                    "On, but no key is set for a cloud cleanup provider yet"
+            }
+        }
+    }
+
+    private fun onToggleSelectionVoiceCloud(enabled: Boolean) {
+        if (enabled) SelectionVoiceCloudConsent.grant(this) else SelectionVoiceCloudConsent.revoke(this)
         refresh()
     }
 
