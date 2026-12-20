@@ -17,11 +17,25 @@
      service off). That trade-off is opt-in — the component ships android:enabled="false" in the
      manifest and is only enabled when the user picks "System controls" on the Other ways to start screen.
      The #220 guard-rail banner covers the kill-by-shortcut-switch trap while this component is
-     the active one. -->
+     the active one.
+
+     isAccessibilityTool (Refs #448): Android 17 Advanced Protection only lets packages whose
+     accessibility services ALL declare android:isAccessibilityTool="true" run
+     (AccessibilityManagerService.getPermittedServicesStrictApm), so both components must declare
+     it. Ramblr provides voice-based input for people who cannot or prefer not to type (motor
+     impairments), which is on Google's list of qualifying accessibility tools
+     (support.google.com/googleplay/android-developer/answer/10964491). The attribute only
+     (a) lets the service run under Advanced Protection and (b) suppresses the OS
+     "non-accessibility app is running" privacy notification
+     (AccessibilitySecurityPolicy/PolicyWarningUIController); it does NOT change
+     TOGGLE/INVISIBLE_TOGGLE classification (AccessibilityUtil.getAccessibilityServiceFragmentType
+     reads only targetSdk + flagRequestAccessibilityButton), ECM/restricted-settings behavior,
+     capabilities, or permissions. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeViewFocused"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagRetrieveInteractiveWindows|flagReportViewIds|flagRequestAccessibilityButton|flagInputMethodEditor"
     android:canRetrieveWindowContent="true"
+    android:isAccessibilityTool="true"
     android:notificationTimeout="100"
     android:description="@string/accessibility_description" />
