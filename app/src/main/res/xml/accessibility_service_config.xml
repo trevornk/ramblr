@@ -33,8 +33,8 @@
      isAccessibilityTool (Refs #448): Android 17 Advanced Protection only lets packages whose
      accessibility services ALL declare android:isAccessibilityTool="true" run
      (AccessibilityManagerService.getPermittedServicesStrictApm), so both components must declare
-     it. Ramblr provides voice-based input for people who cannot or prefer not to type (motor
-     impairments), which is on Google's list of qualifying accessibility tools
+     it. Ramblr provides voice-based input for people who cannot easily type (motor impairments),
+     which is on Google's list of qualifying accessibility tools
      (support.google.com/googleplay/android-developer/answer/10964491). The attribute only
      (a) lets the service run under Advanced Protection and (b) suppresses the OS
      "non-accessibility app is running" privacy notification
