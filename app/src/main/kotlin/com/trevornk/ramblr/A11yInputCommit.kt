@@ -80,6 +80,27 @@ object A11yInputCommit {
         }
     }
 
+    /**
+     * Up to [maxChars] characters before the caret of the editor that holds input (#452), for
+     * choosing a separator. Same package/password/SDK/connection guards as [commit]; null on any
+     * failure or inconsistent value (unknown, not empty).
+     */
+    fun textBeforeCaret(service: AccessibilityService, maxChars: Int, expectedPackage: String? = null): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        return try {
+            val inputMethod = service.inputMethod ?: return null
+            val info = inputMethod.currentInputEditorInfo
+            val connection = safeConnection(inputMethod) ?: return null
+            if (expectedPackage != null && info?.packageName != expectedPackage) return null
+            if (info != null && isPasswordInputType(info.inputType)) return null
+            val surrounding = connection.getSurroundingText(maxChars, 0, 0) ?: return null
+            textBeforeCaretFrom(surrounding.text, surrounding.selectionStart, surrounding.offset)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "IME textBeforeCaret threw", e)
+            null
+        }
+    }
+
     /** True for every text and number password variation [android.text.InputType] defines. */
     internal fun isPasswordInputType(inputType: Int): Boolean {
         val cls = inputType and android.text.InputType.TYPE_MASK_CLASS
