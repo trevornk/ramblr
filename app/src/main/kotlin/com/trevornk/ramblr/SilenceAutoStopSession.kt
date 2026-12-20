@@ -6,6 +6,12 @@ import com.k2fsa.sherpa.onnx.VadModelConfig
 import com.k2fsa.sherpa.onnx.getVadModelConfig
 import java.io.File
 
+/** Minimal per-recording silence auto-stop seam so [DictationRuntime] tests can stub native VAD. */
+internal interface SilenceAutoStopHandle {
+    fun onChunk(buf: ByteArray, len: Int)
+    fun release()
+}
+
 /**
  * Owns a single recording's [Vad] instance and the trailing-silence bookkeeping for silence-based
  * auto-stop (#108, mode 1). One instance is created per recording session in
@@ -31,7 +37,7 @@ class SilenceAutoStopSession(
     private val thresholdMs: Long,
     private val onSilenceThresholdExceeded: () -> Unit,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
-) {
+) : SilenceAutoStopHandle {
     companion object {
         private const val TAG = "SilenceAutoStopSession"
 
@@ -67,7 +73,7 @@ class SilenceAutoStopSession(
     /** Feeds one raw PCM16 chunk (as delivered by [RecordingEngine]'s `onChunk` tee) to the VAD in
      *  [WINDOW_SIZE]-sample slices, and fires [onSilenceThresholdExceeded] exactly once when
      *  trailing silence first exceeds [thresholdMs]. */
-    fun onChunk(buf: ByteArray, len: Int) {
+    override fun onChunk(buf: ByteArray, len: Int) {
         if (released || triggered) return
         val newSamples = PcmFileBuffer.bytesToFloatArray(buf, len)
         var samples = if (pending.isEmpty()) newSamples else pending + newSamples
@@ -92,7 +98,7 @@ class SilenceAutoStopSession(
 
     /** Releases the native VAD instance. Safe to call more than once (e.g. from both an explicit
      *  teardown call and a finally block) -- only the first call does real work. */
-    fun release() {
+    override fun release() {
         if (released) return
         released = true
         try {

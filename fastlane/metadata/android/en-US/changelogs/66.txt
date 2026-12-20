@@ -1,0 +1,3 @@
+On-device dictation now transcribes while you talk, so text appears almost immediately after you tap Stop.
+Fixes a stray period after a pause in the middle of a sentence (thanks to Justin L).
+Fixes inserting text at the cursor in editors that hide their selection.

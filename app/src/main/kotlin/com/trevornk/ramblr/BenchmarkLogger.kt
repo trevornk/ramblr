@@ -193,6 +193,7 @@ object BenchmarkLogger {
         cleanedTextLength: Int? = null,
         pipeline: PipelineStage? = null,
         cloudLive: CloudLiveStage? = null,
+        localBench: LocalBenchStage? = null,
     ) {
         runCatching {
             val line = buildLine(
@@ -204,6 +205,7 @@ object BenchmarkLogger {
                 cleanedTextLength = cleanedTextLength,
                 pipeline = pipeline,
                 cloudLive = cloudLive,
+                localBench = localBench,
             )
             val file = logFile(context)
             ioExecutor.execute {
@@ -229,6 +231,7 @@ object BenchmarkLogger {
         cleanedTextLength: Int?,
         pipeline: PipelineStage? = null,
         cloudLive: CloudLiveStage? = null,
+        localBench: LocalBenchStage? = null,
     ): String {
         val root = JSONObject()
         root.put("timestamp", timestamp)
@@ -244,6 +247,8 @@ object BenchmarkLogger {
         // Additive (#233 item 10), same convention again: a live attempt is rare (opt-in, and
         // only on the IME host), so the overwhelming majority of lines carry a null here.
         root.put("cloudLive", cloudLive?.toJson() ?: JSONObject.NULL)
+        // Bench-only: omitted completely when null so production lines remain byte-identical to 1.1.1.
+        if (localBench != null) root.put("localBench", localBench.toJson())
         return root.toString()
     }
 
@@ -289,6 +294,44 @@ object BenchmarkLogger {
         .put("firstInterimMs", firstInterimMs ?: JSONObject.NULL)
         .put("endOfAudioToFinalMs", endOfAudioToFinalMs ?: JSONObject.NULL)
         .put("error", JSONObject.NULL)
+
+    private fun LocalBenchStage.toJson(): JSONObject = JSONObject()
+        .put("capture", capture?.toJson() ?: JSONObject.NULL)
+        .put("incremental", incremental.toJson())
+
+    private fun RecordingEngine.CaptureStats.toJson(): JSONObject = JSONObject()
+        .put("sampleRateHz", sampleRateHz)
+        .put("bufferSizeBytes", bufferSizeBytes)
+        .put("captureDurationMs", captureDurationMs)
+        .put("captureToFirstReadMs", captureToFirstReadMs ?: JSONObject.NULL)
+        .put("readCalls", readCalls)
+        .put("framesRead", framesRead)
+        .put("expectedFrames", expectedFrames)
+        .put("shortReads", shortReads)
+        .put("oddByteReads", oddByteReads)
+        .put("zeroReads", zeroReads)
+        .put("readErrors", readErrors)
+        .put("lastReadErrorCode", lastReadErrorCode ?: JSONObject.NULL)
+        .put("readGaps", readGaps)
+        .put("gapThresholdMs", gapThresholdMs)
+        .put("maxInterReadMs", maxInterReadMs)
+        .put("maxOnChunkUs", maxOnChunkUs)
+        .put("pcmBytesWritten", pcmBytesWritten)
+
+    private fun IncrementalLocalStage.toJson(): JSONObject = JSONObject()
+        .put("enabled", enabled)
+        .put("usedIncremental", usedIncremental)
+        .put("status", status)
+        .put("fallbackTriggered", fallbackTriggered)
+        .put("preStopDecodedSegments", preStopDecodedSegments)
+        .put("inFlightAtStopSegments", inFlightAtStopSegments)
+        .put("postStopDecodedSegments", postStopDecodedSegments)
+        .put("totalSegments", totalSegments)
+        .put("wastedPreStopDecodedSegments", wastedPreStopDecodedSegments)
+        .put("maxQueuedChunks", maxQueuedChunks)
+        .put("maxQueuedBytes", maxQueuedBytes)
+        .put("preStopDecodeMs", preStopDecodeMs)
+        .put("reconcileWaitMs", reconcileWaitMs ?: JSONObject.NULL)
 
     /** Leaves historical records in place and strips their free-form provider diagnostics on export. */
     internal fun writeExport(input: BufferedReader, output: Writer) {

@@ -15,7 +15,7 @@ import java.io.File
  * speaker never pauses, so a monologue can't reconstruct the very unbounded-decode problem this
  * change exists to fix.
  */
-class SherpaVadHandle private constructor(private val vad: Vad) : VadHandle, AutoCloseable {
+class SherpaVadHandle private constructor(private val vad: Vad) : ClosableVadHandle {
 
     override fun acceptWaveform(samples: FloatArray) = vad.acceptWaveform(samples)
 

@@ -3,6 +3,7 @@ package com.trevornk.ramblr
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import kotlin.concurrent.thread
@@ -19,9 +20,125 @@ import kotlin.concurrent.thread
  */
 open class RecordingEngine(
     private val cacheDir: File,
-    private val stateMachine: RecordingStateMachine
+    private val stateMachine: RecordingStateMachine,
+    private val captureInstrumentationEnabled: Boolean = false,
 ) {
     enum class StopReason { USER, MAX_DURATION, ERROR }
+
+    /**
+     * Bench-only capture health counters collected on the reader thread (zero cost and null in
+     * production builds). Carries counts and monotonic durations only — never audio or text.
+     */
+    data class CaptureStats(
+        val sampleRateHz: Int,
+        val bufferSizeBytes: Int,
+        val captureDurationMs: Long,
+        val captureToFirstReadMs: Long?,
+        val readCalls: Long,
+        val framesRead: Long,
+        val expectedFrames: Long,
+        val shortReads: Long,
+        val oddByteReads: Long,
+        val zeroReads: Long,
+        val readErrors: Long,
+        val lastReadErrorCode: Int?,
+        val readGaps: Long,
+        val gapThresholdMs: Long,
+        val maxInterReadMs: Long,
+        val maxOnChunkUs: Long,
+        val pcmBytesWritten: Long,
+    )
+
+    /**
+     * Pure, lock-free capture counter accumulator owned exclusively by the reader thread
+     * (and directly unit-testable on the JVM without [AudioRecord]).
+     */
+    internal class CaptureStatsAccumulator(
+        private val sampleRateHz: Int,
+        private val bufferSizeBytes: Int,
+    ) {
+        private val nominalBufferNs: Long =
+            ((bufferSizeBytes / 2).coerceAtLeast(1).toLong() * 1_000_000_000L) / sampleRateHz.toLong()
+        private val gapThresholdNs: Long = maxOf(nominalBufferNs * 2L, MIN_GAP_THRESHOLD_NS)
+
+        private var startNs: Long = 0L
+        private var firstReadEndNs: Long? = null
+        private var lastPositiveReadEndNs: Long = 0L
+        private var readCalls: Long = 0L
+        private var framesRead: Long = 0L
+        private var shortReads: Long = 0L
+        private var oddByteReads: Long = 0L
+        private var zeroReads: Long = 0L
+        private var readErrors: Long = 0L
+        private var lastReadErrorCode: Int? = null
+        private var readGaps: Long = 0L
+        private var maxInterReadNs: Long = 0L
+        private var maxOnChunkUs: Long = 0L
+
+        fun onCaptureStarted(nowNs: Long) {
+            startNs = nowNs
+        }
+
+        fun onReadReturned(bytesRead: Int, readEndNs: Long) {
+            readCalls++
+            when {
+                bytesRead > 0 -> {
+                    if (firstReadEndNs == null) {
+                        firstReadEndNs = readEndNs
+                    } else {
+                        val interReadNs = (readEndNs - lastPositiveReadEndNs).coerceAtLeast(0L)
+                        if (interReadNs > maxInterReadNs) maxInterReadNs = interReadNs
+                        if (interReadNs > gapThresholdNs) readGaps++
+                    }
+                    lastPositiveReadEndNs = readEndNs
+                    framesRead += (bytesRead / 2).toLong()
+                    if (bytesRead < bufferSizeBytes) shortReads++
+                    if ((bytesRead and 1) != 0) oddByteReads++
+                }
+                bytesRead == 0 -> zeroReads++
+                else -> {
+                    readErrors++
+                    lastReadErrorCode = bytesRead
+                }
+            }
+        }
+
+        fun onChunkCompleted(durationNs: Long) {
+            val us = durationNs.coerceAtLeast(0L) / 1_000L
+            if (us > maxOnChunkUs) maxOnChunkUs = us
+        }
+
+        fun finish(endNs: Long, pcmBytesWritten: Long): CaptureStats {
+            val spanEndNs = if (firstReadEndNs != null) lastPositiveReadEndNs else endNs
+            val durationNs = (spanEndNs - startNs).coerceAtLeast(0L)
+            val expectedFrames = (durationNs * sampleRateHz.toLong()) / 1_000_000_000L
+            val captureToFirstReadMs = firstReadEndNs?.let { ((it - startNs).coerceAtLeast(0L)) / 1_000_000L }
+            return CaptureStats(
+                sampleRateHz = sampleRateHz,
+                bufferSizeBytes = bufferSizeBytes,
+                captureDurationMs = durationNs / 1_000_000L,
+                captureToFirstReadMs = captureToFirstReadMs,
+                readCalls = readCalls,
+                framesRead = framesRead,
+                expectedFrames = expectedFrames,
+                shortReads = shortReads,
+                oddByteReads = oddByteReads,
+                zeroReads = zeroReads,
+                readErrors = readErrors,
+                lastReadErrorCode = lastReadErrorCode,
+                readGaps = readGaps,
+                gapThresholdMs = gapThresholdNs / 1_000_000L,
+                maxInterReadMs = maxInterReadNs / 1_000_000L,
+                maxOnChunkUs = maxOnChunkUs,
+                pcmBytesWritten = pcmBytesWritten,
+            )
+        }
+
+        companion object {
+            /** Floor so jitter on small buffers (~40 ms) is not misclassified as a scheduling gap. */
+            const val MIN_GAP_THRESHOLD_NS = 100_000_000L
+        }
+    }
 
     /**
      * [pcmFile] is non-null only when there is audio to hand off to transcription; the caller
@@ -46,7 +163,9 @@ open class RecordingEngine(
          * [pcmFile]'s from that point on -- both travel together and are deleted together by
          * every downstream call site, mirroring [pcmFile]'s own discard/delete discipline.
          */
-        val compressedFile: File? = null
+        val compressedFile: File? = null,
+        /** Bench-only capture stats; always null in production builds. */
+        val captureStats: CaptureStats? = null,
     )
 
     companion object {
@@ -138,12 +257,16 @@ open class RecordingEngine(
             return false
         }
 
+        val captureStartNs = if (captureInstrumentationEnabled) SystemClock.elapsedRealtimeNanos() else 0L
         val myGeneration = sessionGeneration.incrementAndGet()
         readerThread = thread(name = "RecordingEngine-reader") {
             var stopReason = StopReason.USER
             var errorMessage: String? = null
             val buf = ByteArray(bufSize)
             val startedAt = System.currentTimeMillis()
+            val captureAccumulator = if (captureInstrumentationEnabled) {
+                CaptureStatsAccumulator(SAMPLE_RATE, bufSize).apply { onCaptureStarted(captureStartNs) }
+            } else null
 
             // Opening the file-backed buffer can also fail under disk pressure. It must not
             // throw out of this bare thread (process death) with the recorder unreleased --
@@ -171,6 +294,7 @@ open class RecordingEngine(
                             break
                         }
                         val n = audioRecord.read(buf, 0, buf.size)
+                        captureAccumulator?.onReadReturned(n, SystemClock.elapsedRealtimeNanos())
                         if (n <= 0) {
                             if (n < 0) {
                                 errorMessage = "AudioRecord.read returned $n"
@@ -178,7 +302,13 @@ open class RecordingEngine(
                             }
                             break
                         }
-                        try { onChunk(buf, n) } catch (e: Exception) { Log.e(TAG, "onChunk failed", e) }
+                        if (captureAccumulator != null) {
+                            val chunkStartNs = SystemClock.elapsedRealtimeNanos()
+                            try { onChunk(buf, n) } catch (e: Exception) { Log.e(TAG, "onChunk failed", e) }
+                            captureAccumulator.onChunkCompleted(SystemClock.elapsedRealtimeNanos() - chunkStartNs)
+                        } else {
+                            try { onChunk(buf, n) } catch (e: Exception) { Log.e(TAG, "onChunk failed", e) }
+                        }
                         if (!buffer.write(buf, 0, n)) {
                             stopReason = StopReason.MAX_DURATION
                             break
@@ -207,12 +337,14 @@ open class RecordingEngine(
                 if (RecorderHandoff.shouldClaimTranscribing(superseded)) stateMachine.tryStartTranscribing()
                 val discarded = RecorderHandoff.discarded(superseded, stateMachine.current())
                 val bytes = buffer.bytesWritten
+                val captureStats = captureAccumulator?.finish(SystemClock.elapsedRealtimeNanos(), bytes)
                 Result(
                     pcmFile = if (!discarded && bytes > 0L) pcmFile else null,
                     bytesRecorded = bytes,
                     discarded = discarded,
                     stopReason = stopReason,
-                    errorMessage = errorMessage
+                    errorMessage = errorMessage,
+                    captureStats = captureStats,
                 )
             }
 

@@ -142,3 +142,49 @@ class PcmFileBuffer(private val file: File, private val maxBytes: Long) : AutoCl
         }
     }
 }
+
+/**
+ * Stateful 16-bit little-endian PCM byte-to-float stream decoder with 1-byte carry-over across
+ * chunk boundaries. Guarantees bit-identical float output to [PcmFileBuffer.forEachChunk] and
+ * [PcmFileBuffer.readAsFloatArray] regardless of how incoming capture chunks are partitioned
+ * (including odd-length reads), while discarding any single dangling odd byte at EOS just as
+ * `(file.length() / 2)` does. Not thread-safe; intended for a single serial worker thread.
+ */
+internal class Pcm16StreamDecoder {
+    private var hasCarryByte = false
+    private var carryByte: Byte = 0
+
+    var bytesDecoded: Long = 0L
+        private set
+
+    fun decode(bytes: ByteArray, length: Int = bytes.size): FloatArray {
+        val count = minOf(length, bytes.size)
+        if (count <= 0) return FloatArray(0)
+        bytesDecoded += count.toLong()
+
+        val totalAvailable = count + if (hasCarryByte) 1 else 0
+        val sampleCount = totalAvailable / 2
+        val out = FloatArray(sampleCount)
+
+        var srcIndex = 0
+        var dstIndex = 0
+        if (hasCarryByte) {
+            val lo = carryByte.toInt() and 0xFF
+            val hi = bytes[0].toInt()
+            out[dstIndex++] = ((hi shl 8) or lo).toShort().toFloat() / 32768f
+            srcIndex = 1
+            hasCarryByte = false
+        }
+        while (srcIndex + 1 < count) {
+            val lo = bytes[srcIndex].toInt() and 0xFF
+            val hi = bytes[srcIndex + 1].toInt()
+            out[dstIndex++] = ((hi shl 8) or lo).toShort().toFloat() / 32768f
+            srcIndex += 2
+        }
+        if (srcIndex < count) {
+            carryByte = bytes[srcIndex]
+            hasCarryByte = true
+        }
+        return out
+    }
+}
