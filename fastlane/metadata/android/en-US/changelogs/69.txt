@@ -1,0 +1,2 @@
+Edit by voice now replaces your selected text when you approve the edit, instead of only copying it. Undo in your app brings the original back; the edit is also copied as a backup.
+Test reliability fixes.
