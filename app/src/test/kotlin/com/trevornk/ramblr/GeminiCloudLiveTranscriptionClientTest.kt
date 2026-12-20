@@ -45,14 +45,14 @@ class GeminiCloudLiveTranscriptionClientTest {
 
     @Test fun `setup is exact verbatim live transcription shape`() {
         val setup = GeminiCloudLiveTranscriptionClient.setupJson(
-            model = "gemini-3.5-transcribe-live",
+            model = GeminiCloudLiveTranscriptionClient.DEFAULT_MODEL,
             languageCodes = listOf("en-US"),
             customVocabulary = listOf("Ramblr", "HitSnooze"),
         )
         val root = JSONObject(setup)
         assertEquals(setOf("setup"), root.keys().asSequence().toSet())
         val body = root.getJSONObject("setup")
-        assertEquals("models/gemini-3.5-transcribe-live", body.getString("model"))
+        assertEquals("models/gemini-transcribe-live-1", body.getString("model"))
         assertEquals(listOf("TEXT"), body.getJSONObject("generationConfig").getJSONArray("responseModalities").toStringList())
         val transcription = body.getJSONObject("inputAudioTranscription")
         assertEquals(listOf("en-US"), transcription.getJSONArray("languageCodes").toStringList())
@@ -77,29 +77,27 @@ class GeminiCloudLiveTranscriptionClientTest {
 
     @Test fun `allowed models are accepted and sent in setup while other model ids are rejected`() {
         assertEquals(
-            setOf("gemini-3.5-transcribe-live", "gemini-transcribe-live-1"),
+            setOf("gemini-transcribe-live-1"),
             GeminiCloudLiveTranscriptionClient.ALLOWED_MODELS,
         )
 
-        for (model in listOf(
-            GeminiCloudLiveTranscriptionClient.DEFAULT_MODEL,
-            GeminiCloudLiveTranscriptionClient.CANDIDATE_MODEL,
-        )) {
-            val socket = GatedWebSocket(gateOn = "\u0000never")
-            val client = FakeWebSocketClient(socket)
-            val session = factory(model = model, httpClient = client, setupTimeoutMs = 30_000)
-                .create(RecordingListener())
+        val socket = GatedWebSocket(gateOn = "\u0000never")
+        val client = FakeWebSocketClient(socket)
+        val session = factory(
+            model = GeminiCloudLiveTranscriptionClient.DEFAULT_MODEL,
+            httpClient = client,
+            setupTimeoutMs = 30_000,
+        ).create(RecordingListener())
 
-            session.connect()
-            client.socketListener!!.onOpen(socket, upgradeResponse())
-            socket.awaitSent(1)
+        session.connect()
+        client.socketListener!!.onOpen(socket, upgradeResponse())
+        socket.awaitSent(1)
 
-            val body = JSONObject(socket.sent.single()).getJSONObject("setup")
-            assertEquals("models/$model", body.getString("model"))
-            session.cancel()
-        }
+        val body = JSONObject(socket.sent.single()).getJSONObject("setup")
+        assertEquals("models/gemini-transcribe-live-1", body.getString("model"))
+        session.cancel()
 
-        for (rejected in listOf("gemini-other-live", "models/gemini-transcribe-live-1", "", "   ")) {
+        for (rejected in listOf("gemini-3.5-transcribe-live", "models/gemini-transcribe-live-1", "", "   ")) {
             assertThrows(IllegalArgumentException::class.java) {
                 factory(model = rejected)
             }
@@ -338,7 +336,7 @@ class GeminiCloudLiveTranscriptionClientTest {
     private fun factory(
         apiKey: String = "test-key",
         endpoint: okhttp3.HttpUrl = server.url("/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"),
-        model: String = "gemini-3.5-transcribe-live",
+        model: String = GeminiCloudLiveTranscriptionClient.DEFAULT_MODEL,
         languages: List<String> = listOf("en-US"),
         vocabulary: List<String> = listOf("Ramblr"),
         setupTimeoutMs: Long = 2_000,

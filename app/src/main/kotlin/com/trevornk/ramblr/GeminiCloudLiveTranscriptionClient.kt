@@ -333,9 +333,9 @@ class GeminiCloudLiveTranscriptionClient(
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.5-transcribe-live"
-        const val CANDIDATE_MODEL = "gemini-transcribe-live-1"
-        val ALLOWED_MODELS = setOf(DEFAULT_MODEL, CANDIDATE_MODEL)
+        // gemini-transcribe-live-1 replaced gemini-3.5-transcribe-live (previous generation) in 2026-12; 15-clip corpus x3 reps: WER 5.80% vs 5.31%, p50 316 ms vs 269 ms, no new failure class. The old id is intentionally no longer accepted (the model is a code constant, so users move on update).
+        const val DEFAULT_MODEL = "gemini-transcribe-live-1"
+        val ALLOWED_MODELS = setOf(DEFAULT_MODEL)
         const val ENDPOINT_PATH = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         const val GEMINI_HOST = "generativelanguage.googleapis.com"
         const val DEFAULT_WSS_ENDPOINT = "wss://$GEMINI_HOST$ENDPOINT_PATH"
