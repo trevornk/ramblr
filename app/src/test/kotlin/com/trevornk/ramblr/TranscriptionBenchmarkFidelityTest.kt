@@ -216,7 +216,7 @@ class TranscriptionBenchmarkFidelityTest {
                 repetitionsRaw = "2",
                 evalDirRaw = writeCorpus().path,
                 enginesRaw = "generateContent,interactions",
-                transcribeModelRaw = "gemini-3.5-transcribe",
+                transcribeModelRaw = "gemini-transcribe-1",
                 transcribeModesRaw = "verbatim",
             ),
         )
@@ -224,7 +224,7 @@ class TranscriptionBenchmarkFidelityTest {
         assertEquals(
             listOf(
                 BenchmarkTarget("Gemini", "generateContent", "gemini-3.1-flash-lite", "prompted-verbatim"),
-                BenchmarkTarget("Gemini", "interactions/files", "gemini-3.5-transcribe", "verbatim"),
+                BenchmarkTarget("Gemini", "interactions/files", "gemini-transcribe-1", "verbatim"),
             ),
             config.targets,
         )
@@ -244,18 +244,18 @@ class TranscriptionBenchmarkFidelityTest {
     }
 
     @Test fun `reports keep path and mode axes separate even when model ids match`() {
-        val base = resolveConfig(BenchmarkArgs(true, "gemini-3.5-transcribe", null, writeCorpus().path))
+        val base = resolveConfig(BenchmarkArgs(true, "gemini-transcribe-1", null, writeCorpus().path))
         val targets = listOf(
-            BenchmarkTarget("Gemini", "generateContent", "gemini-3.5-transcribe", "prompted-verbatim"),
-            BenchmarkTarget("Gemini", "interactions/files", "gemini-3.5-transcribe", "verbatim"),
+            BenchmarkTarget("Gemini", "generateContent", "gemini-transcribe-1", "prompted-verbatim"),
+            BenchmarkTarget("Gemini", "interactions/files", "gemini-transcribe-1", "verbatim"),
         )
         val config = base.copy(targets = targets)
         val report = BenchmarkReport(
             "abc123", "2026-01-01T00:00:00Z", config,
             listOf(
-                CallOutcome("f1", "gemini-3.5-transcribe", 1, "hello world", null, 100,
+                CallOutcome("f1", "gemini-transcribe-1", 1, "hello world", null, 100,
                     engine = "Gemini", path = "generateContent", mode = "prompted-verbatim"),
-                CallOutcome("f1", "gemini-3.5-transcribe", 1, "wrong words", null, 200,
+                CallOutcome("f1", "gemini-transcribe-1", 1, "wrong words", null, 200,
                     engine = "Gemini", path = "interactions/files", mode = "verbatim"),
             ),
         )

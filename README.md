@@ -176,7 +176,7 @@ a perfectly normal setup.
 |---|:---:|:---:|---|
 | **Local (on-device)** | ✅ | ✅ | sherpa-onnx STT + llama.cpp cleanup. No key, no network, always available as the floor under every chain. |
 | **OpenAI** | ✅ | ✅ | `gpt-transcribe` / `gpt-4o-transcribe` / `whisper-1` for audio; chat models for cleanup. |
-| **Gemini** | ✅ | ✅ | A first-class transcription provider via multimodal audio-in — not cleanup-only. |
+| **Gemini** | ✅ | ✅ | Dedicated transcription (`gemini-transcribe-1`) or multimodal audio-in; Flash-Lite for cleanup. |
 | **Anthropic** | — | ✅ | Cleanup only; the API has no audio-input capability. |
 | **Self-hosted OpenAI-compatible gateway** | — | ✅ | Opt-in, off by default ([see below](#optional-your-own-self-hosted-gateway)). |
 

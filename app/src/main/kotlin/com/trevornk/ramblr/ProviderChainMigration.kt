@@ -38,7 +38,7 @@ object ProviderChainMigration {
      * every version between the device's last-applied version and this one, so a device that
      * skipped several app updates still picks up every intermediate mapping in order.
      */
-    private const val MIGRATION_VERSION = 6
+    private const val MIGRATION_VERSION = 7
 
     /**
      * v5 (#401): OpenAI shuts these down 2027-02-26. They are rewritten to
@@ -78,10 +78,9 @@ object ProviderChainMigration {
         // - gemini-3.1-flash-lite -> gemini-3.5-flash-lite for the CLEANUP `model` field only.
         //   Audio safety: even for pre-#101 shared-field-era chains this can't flip anyone's
         //   transcription path to the ~3x-slower 3.5-flash-lite -- the Gemini audio call reads
-        //   `transcriptionModel ?: GeminiTranscriberClient.DEFAULT_MODEL` (never `model`), this
-        //   migration's null-seeding uses GeminiTranscriberClient.DEFAULT_MODEL (still
-        //   3.1-flash-lite), and SUPERSEDED_TRANSCRIPTION_MODELS deliberately has NO entry for
-        //   3.1-flash-lite, so every non-null transcriptionModel keeps its value.
+        //   `transcriptionModel ?: GeminiTranscriberClient.DEFAULT_MODEL` (never `model`), and
+        //   this migration's null-seeding uses GeminiTranscriberClient.DEFAULT_MODEL (3.1-flash-lite
+        //   through v6; gemini-transcribe-1 from v7 onward).
         (ProviderKind.GEMINI to "gemini-3.1-flash-lite") to GeminiCleanupProvider.DEFAULT_MODEL,
         // v5 (#401): OpenAI retires whisper-1 (v1 rule above), gpt-4o-transcribe (v3 rule above)
         // and gpt-4o-mini-transcribe on 2027-02-26. Legacy shared-`model`-field era entries.
@@ -111,6 +110,9 @@ object ProviderChainMigration {
         // v6: gemini-3.5-flash only (OpenRouter's openai/whisper-1 deliberately not migrated;
         // see SUPERSEDED_MODELS comment).
         (ProviderKind.GEMINI to "gemini-3.5-flash") to GeminiTranscriberClient.DEFAULT_MODEL,
+        // v7: Google shuts down gemini-3.1-flash-lite on 2027-05-07; move saved Gemini
+        // transcription slots to gemini-transcribe-1 (dedicated Interactions-API ASR).
+        (ProviderKind.GEMINI to "gemini-3.1-flash-lite") to GeminiTranscriberClient.DEFAULT_MODEL,
     )
 
     /** Kinds where [ProviderChainEntry.transcriptionModel] is a meaningful, seedable field --

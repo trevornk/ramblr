@@ -17,10 +17,11 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Unary Gemini 3.5 Transcribe client using the resumable Files API and stateless Interactions API.
+ * Unary Gemini Transcribe client (`gemini-transcribe-1`) using the resumable Files API and
+ * stateless Interactions API.
  *
- * This class is intentionally not wired into the provider catalog or runtime yet. It is a complete
- * production client so the benchmark can evaluate the dedicated ASR path before Ramblr exposes it.
+ * Wired into production batch transcription via [GeminiTranscriberClient] for Interactions-only
+ * `gemini-transcribe-*` models (and also used by the transcription benchmark).
  * Uploaded Files API resources are deleted best-effort after every terminal interaction outcome;
  * cleanup failures never replace the transcription result that caused cleanup.
  */
@@ -30,7 +31,7 @@ class GeminiInteractionsTranscriberClient(
     private val interactionsEndpoint: HttpUrl = DEFAULT_INTERACTIONS_ENDPOINT.toHttpUrl(),
     private val filesEndpoint: HttpUrl = DEFAULT_FILES_ENDPOINT.toHttpUrl(),
 ) {
-    data class Result(val text: String?, val error: String?)
+    data class Result(val text: String?, val error: String?, val reason: FailureReason? = null)
 
     enum class Mode(val wireValue: String) {
         VERBATIM("verbatim"),
@@ -67,7 +68,7 @@ class GeminiInteractionsTranscriberClient(
         }
 
         validate(audioFile, mimeType, apiKey, model, customVocabulary, languageCodes)?.let {
-            complete(Result(null, it))
+            complete(it)
             return
         }
         if (cancelHolder.isCancelled) {
@@ -79,21 +80,26 @@ class GeminiInteractionsTranscriberClient(
             .put("file", JSONObject().put("display_name", "ramblr-audio"))
             .toString()
             .toRequestBody(JSON_MEDIA_TYPE)
-        val startRequest = Request.Builder()
-            .url(uploadEndpoint)
-            .header(API_KEY_HEADER, apiKey)
-            .header("X-Goog-Upload-Protocol", "resumable")
-            .header("X-Goog-Upload-Command", "start")
-            .header("X-Goog-Upload-Header-Content-Length", audioFile.length().toString())
-            .header("X-Goog-Upload-Header-Content-Type", mimeType)
-            .post(metadata)
-            .build()
+        val startRequest = try {
+            Request.Builder()
+                .url(uploadEndpoint)
+                .header(API_KEY_HEADER, apiKey)
+                .header("X-Goog-Upload-Protocol", "resumable")
+                .header("X-Goog-Upload-Command", "start")
+                .header("X-Goog-Upload-Header-Content-Length", audioFile.length().toString())
+                .header("X-Goog-Upload-Header-Content-Type", mimeType)
+                .post(metadata)
+                .build()
+        } catch (e: IllegalArgumentException) {
+            complete(Result(null, invalidRequestError(e)))
+            return
+        }
 
         enqueueTracked(startRequest, cancelHolder,
-            onFailure = { complete(Result(null, failureMessage(it))) },
+            onFailure = ::complete,
             onResponse = { response, body ->
                 if (!response.isSuccessful) {
-                    complete(parseError(body, "Files API upload start failed (HTTP ${response.code})"))
+                    complete(parseError(body, "Files API upload start failed (HTTP ${response.code})", response.code))
                     return@enqueueTracked
                 }
                 val uploadUrl = response.header("X-Goog-Upload-URL")?.let(::validatedUploadUrl)
@@ -121,17 +127,22 @@ class GeminiInteractionsTranscriberClient(
         cancelHolder: InFlightCall,
         complete: (Result) -> Unit,
     ) {
-        val request = Request.Builder()
-            .url(uploadUrl)
-            .header("X-Goog-Upload-Offset", "0")
-            .header("X-Goog-Upload-Command", "upload, finalize")
-            .post(audioFile.asRequestBody(mimeType.toMediaType()))
-            .build()
+        val request = try {
+            Request.Builder()
+                .url(uploadUrl)
+                .header("X-Goog-Upload-Offset", "0")
+                .header("X-Goog-Upload-Command", "upload, finalize")
+                .post(audioFile.asRequestBody(mimeType.toMediaType()))
+                .build()
+        } catch (e: IllegalArgumentException) {
+            complete(Result(null, invalidRequestError(e)))
+            return
+        }
         enqueueTracked(request, cancelHolder,
-            onFailure = { complete(Result(null, failureMessage(it))) },
+            onFailure = complete,
             onResponse = { response, body ->
                 if (!response.isSuccessful) {
-                    complete(parseError(body, "Files API upload failed (HTTP ${response.code})"))
+                    complete(parseError(body, "Files API upload failed (HTTP ${response.code})", response.code))
                     return@enqueueTracked
                 }
                 val uploaded = parseUploadedFile(body)
@@ -175,20 +186,26 @@ class GeminiInteractionsTranscriberClient(
             .put("generation_config", JSONObject().put("transcription_config", transcriptionConfig))
             .toString()
             .toRequestBody(JSON_MEDIA_TYPE)
-        val request = Request.Builder()
-            .url(interactionsEndpoint)
-            .header(API_KEY_HEADER, apiKey)
-            .post(body)
-            .build()
+        val request = try {
+            Request.Builder()
+                .url(interactionsEndpoint)
+                .header(API_KEY_HEADER, apiKey)
+                .post(body)
+                .build()
+        } catch (e: IllegalArgumentException) {
+            runCatching { cleanup(uploaded.name, apiKey) }
+            complete(Result(null, invalidRequestError(e)))
+            return
+        }
 
         enqueueTracked(request, cancelHolder,
-            onFailure = { error ->
+            onFailure = { result ->
                 cleanup(uploaded.name, apiKey)
-                complete(Result(null, failureMessage(error)))
+                complete(result)
             },
             onResponse = { response, responseBody ->
                 val result = if (response.isSuccessful) guardEcho(parseResponse(responseBody), customVocabulary)
-                else parseError(responseBody, "Interactions API failed (HTTP ${response.code})")
+                else parseError(responseBody, "Interactions API failed (HTTP ${response.code})", response.code)
                 cleanup(uploaded.name, apiKey)
                 complete(result)
             },
@@ -217,11 +234,11 @@ class GeminiInteractionsTranscriberClient(
     private fun enqueueTracked(
         request: Request,
         cancelHolder: InFlightCall,
-        onFailure: (IOException) -> Unit,
+        onFailure: (Result) -> Unit,
         onResponse: (Response, String) -> Unit,
     ) {
         if (cancelHolder.isCancelled) {
-            onFailure(IOException(CANCELLED_ERROR))
+            onFailure(Result(null, CANCELLED_ERROR))
             return
         }
         val call = httpClient.newCall(request)
@@ -230,7 +247,11 @@ class GeminiInteractionsTranscriberClient(
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 cancelHolder.clear(call)
-                onFailure(if (call.isCanceled()) IOException(CANCELLED_ERROR) else e)
+                if (call.isCanceled()) {
+                    onFailure(Result(null, CANCELLED_ERROR))
+                } else {
+                    onFailure(Result(null, failureMessage(e), FailureReasons.fromException(e)))
+                }
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -238,7 +259,14 @@ class GeminiInteractionsTranscriberClient(
                 val headerSafeResponse = response
                 HttpBodyReader.read(response).fold(
                     onSuccess = { onResponse(headerSafeResponse, it) },
-                    onFailure = { onFailure(IOException(it.message ?: "Failed to read response", it)) },
+                    onFailure = { e ->
+                        if (call.isCanceled() || cancelHolder.isCancelled) {
+                            onFailure(Result(null, CANCELLED_ERROR))
+                        } else {
+                            val message = e.message?.let(UrlRedaction::redact) ?: "Failed to read response"
+                            onFailure(Result(null, message, FailureReasons.fromException(e)))
+                        }
+                    },
                 )
             }
         })
@@ -276,17 +304,26 @@ class GeminiInteractionsTranscriberClient(
         model: String,
         customVocabulary: List<String>,
         languageCodes: List<String>,
-    ): String? = when {
-        !audioFile.isFile || !audioFile.canRead() -> "Audio file is missing or unreadable"
-        audioFile.length() <= 0 -> "Audio file is empty"
-        mimeType !in SUPPORTED_MIME_TYPES -> "Unsupported audio MIME type: $mimeType"
-        apiKey.isBlank() -> "Gemini API key is blank"
-        !MODEL_ID.matches(model) -> "Invalid Gemini model id"
+    ): Result? = when {
+        !audioFile.isFile || !audioFile.canRead() -> Result(null, "Audio file is missing or unreadable")
+        audioFile.length() <= 0 -> Result(null, "Audio file is empty")
+        mimeType !in SUPPORTED_MIME_TYPES -> Result(null, "Unsupported audio MIME type: $mimeType")
+        apiKey.isBlank() -> Result(null, "Gemini API key is blank")
+        hasInvalidHeaderChars(apiKey) -> Result(null, "Gemini API key contains invalid characters", FailureReason.AUTH)
+        !MODEL_ID.matches(model) -> Result(null, "Invalid Gemini model id")
         customVocabulary.size > MAX_CUSTOM_VOCABULARY ->
-            "Custom vocabulary exceeds the $MAX_CUSTOM_VOCABULARY-term API limit"
-        customVocabulary.any { it.isBlank() } -> "Custom vocabulary contains a blank term"
-        languageCodes.any { !LANGUAGE_CODE.matches(it) } -> "Invalid language code"
+            Result(null, "Custom vocabulary exceeds the $MAX_CUSTOM_VOCABULARY-term API limit")
+        customVocabulary.any { it.isBlank() } -> Result(null, "Custom vocabulary contains a blank term")
+        languageCodes.any { !LANGUAGE_CODE.matches(it) } -> Result(null, "Invalid language code")
         else -> null
+    }
+
+    private fun hasInvalidHeaderChars(value: String): Boolean =
+        value.any { it != '\t' && (it.code < 0x20 || it.code > 0x7e) }
+
+    private fun invalidRequestError(error: IllegalArgumentException): String {
+        val detail = error.message?.let(UrlRedaction::redact)
+        return if (detail.isNullOrBlank()) "Invalid Gemini request" else "Invalid Gemini request: $detail"
     }
 
     private fun redact(result: Result, apiKey: String): Result =
@@ -296,18 +333,19 @@ class GeminiInteractionsTranscriberClient(
         error.message?.let(UrlRedaction::redact) ?: "Network request failed"
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.5-transcribe"
+        const val DEFAULT_MODEL = "gemini-transcribe-1"
         const val MAX_CUSTOM_VOCABULARY = 1000
         const val DEFAULT_UPLOAD_ENDPOINT = "https://generativelanguage.googleapis.com/upload/v1beta/files"
         const val DEFAULT_INTERACTIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
         const val DEFAULT_FILES_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/files/"
 
+        internal const val NO_TEXT_ERROR = "No text content in response"
         private const val API_KEY_HEADER = "x-goog-api-key"
         private const val CANCELLED_ERROR = "Transcription cancelled"
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
         private val SUPPORTED_MIME_TYPES = setOf("audio/wav", "audio/mp4", "audio/aac")
         private val MODEL_ID = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-        private val LANGUAGE_CODE = Regex("[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
+        internal val LANGUAGE_CODE = Regex("[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
         private val FILE_NAME = Regex("files/([a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?)")
 
         private fun requireValidEndpoint(url: HttpUrl, expectedPath: String) {
@@ -337,7 +375,7 @@ class GeminiInteractionsTranscriberClient(
                 }
             }
             val text = texts.joinToString("").trim()
-            if (text.isBlank()) Result(null, "No text content in response") else Result(text, null)
+            if (text.isBlank()) Result(null, NO_TEXT_ERROR) else Result(text, null)
         } catch (e: Exception) {
             Result(null, e.message ?: "Parse error")
         }
@@ -347,10 +385,11 @@ class GeminiInteractionsTranscriberClient(
         internal fun guardEcho(result: Result, customVocabulary: List<String>): Result =
             if (VocabularyEchoGuard.isEcho(result.text, customVocabulary)) Result("", null) else result
 
-        private fun parseError(body: String, fallback: String): Result {
+        private fun parseError(body: String, fallback: String, httpCode: Int): Result {
             val parsed = parseResponse(body)
-            return if (parsed.error != null && parsed.error != "No text content in response") parsed
+            val result = if (parsed.error != null && parsed.error != NO_TEXT_ERROR) parsed
             else Result(null, fallback)
+            return result.copy(reason = FailureReasons.fromHttp(httpCode, body))
         }
     }
 }

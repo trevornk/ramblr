@@ -44,14 +44,25 @@
     "presetId": null
   },
   {
-    "useCase": "BOTH",
+    "useCase": "TRANSCRIPTION",
     "tier": "RECOMMENDED",
+    "costPer1MInputUsd": 0,
+    "provider": "GEMINI",
+    "modelId": "gemini-transcribe-1",
+    "displayName": "Gemini Transcribe 1",
+    "costPer1MOutputUsd": 0,
+    "description": "Google's dedicated transcription model \u2014 most accurate in our tests, no invented text on silence; ~1 s slower than Flash-Lite.",
+    "presetId": null
+  },
+  {
+    "useCase": "BOTH",
+    "tier": "GOOD",
     "costPer1MInputUsd": 0.25,
     "provider": "GEMINI",
     "modelId": "gemini-3.1-flash-lite",
     "displayName": "Gemini 3.1 Flash-Lite",
     "costPer1MOutputUsd": 1.5,
-    "description": "Recommended for transcription \u2014 much faster than 3.5 Flash-Lite on audio input; improved audio input for ASR. Still fine for cleanup too.",
+    "description": "Faster than Gemini Transcribe 1, but less accurate \u2014 Google retires this model on 2027-05-07. Still works for cleanup too.",
     "presetId": null
   },
   {

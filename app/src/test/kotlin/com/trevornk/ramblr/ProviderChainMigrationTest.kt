@@ -246,28 +246,16 @@ class ProviderChainMigrationTest {
         assertEquals("gemini-3.5-flash-lite", migrated.entries[0].model)
     }
 
-    @Test fun `NEVER rewrites a gemini-3-1-flash-lite transcriptionModel -- the audio path deliberately stays on the faster model`() {
-        // The whole point of keeping SUPERSEDED_TRANSCRIPTION_MODELS empty for this refresh:
-        // gemini-3.5-flash-lite is ~3x slower on audio input, so a device's transcription model
-        // (seeded or picked) must keep gemini-3.1-flash-lite even while the cleanup field of the
-        // very same entry is upgraded.
-        val chain = ProviderChain(listOf(
-            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.1-flash-lite", transcriptionModel = "gemini-3.1-flash-lite"),
-        ))
-        val migrated = ProviderChainMigration.migrate(chain)
-        assertEquals("gemini-3.1-flash-lite", migrated.entries[0].transcriptionModel)
-        assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, migrated.entries[0].transcriptionModel)
-    }
-
-    @Test fun `a Gemini entry rewritten for cleanup still seeds a null transcriptionModel with the FAST audio default`() {
+    @Test fun `a Gemini entry rewritten for cleanup still seeds a null transcriptionModel with the dedicated audio default`() {
         // Pre-#101 shared-field-era chain: `model` held gemini-3.1-flash-lite and
         // transcriptionModel was never set. The cleanup rewrite must not leak into the audio
         // seeding -- the seeded value comes from GeminiTranscriberClient.DEFAULT_MODEL
-        // (3.1-flash-lite), not from the rewritten cleanup model.
+        // (gemini-transcribe-1), not from the rewritten cleanup model (3.5-flash-lite).
         val chain = ProviderChain(listOf(ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.1-flash-lite")))
         val migrated = ProviderChainMigration.migrate(chain)
         assertEquals("gemini-3.5-flash-lite", migrated.entries[0].model)
-        assertEquals("gemini-3.1-flash-lite", migrated.entries[0].transcriptionModel)
+        assertEquals("gemini-transcribe-1", migrated.entries[0].transcriptionModel)
+        assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, migrated.entries[0].transcriptionModel)
     }
 
     @Test fun `an already-current gpt-5-6-luna cleanup model is untouched`() {
@@ -279,7 +267,7 @@ class ProviderChainMigrationTest {
 
     @Test fun `an already-current gemini-3-5-flash-lite cleanup model is untouched`() {
         val chain = ProviderChain(listOf(
-            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash-lite", transcriptionModel = "gemini-3.1-flash-lite"),
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash-lite", transcriptionModel = "gemini-transcribe-1"),
         ))
         assertEquals(chain, ProviderChainMigration.migrate(chain))
     }
@@ -372,5 +360,49 @@ class ProviderChainMigrationTest {
             .map { it.modelId }
         assertEquals(false, "openai/whisper-1" in openRouterIds)
         assertEquals(true, "openai/gpt-transcribe" in openRouterIds)
+    }
+
+    // --- v7: gemini-3.1-flash-lite -> gemini-transcribe-1 for Gemini transcription ---
+
+    @Test fun `v7 rewrites a gemini-3-1-flash-lite transcriptionModel to gemini-transcribe-1`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash-lite", transcriptionModel = "gemini-3.1-flash-lite"),
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.1-flash-lite", transcriptionModel = "gemini-3.1-flash-lite"),
+        ))
+        val migrated = ProviderChainMigration.migrate(chain)
+
+        assertEquals("gemini-3.5-flash-lite", migrated.entries[0].model)
+        assertEquals("gemini-transcribe-1", migrated.entries[0].transcriptionModel)
+        assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, migrated.entries[0].transcriptionModel)
+
+        assertEquals(GeminiCleanupProvider.DEFAULT_MODEL, migrated.entries[1].model)
+        assertEquals("gemini-transcribe-1", migrated.entries[1].transcriptionModel)
+    }
+
+    @Test fun `v7 is idempotent`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.1-flash-lite", transcriptionModel = "gemini-3.1-flash-lite"),
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash-lite", transcriptionModel = null),
+        ))
+        val once = ProviderChainMigration.migrate(chain)
+        assertEquals(once, ProviderChainMigration.migrate(once))
+    }
+
+    @Test fun `v7 leaves gemini-3-5-flash-lite and an unknown custom transcriptionModel untouched`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash-lite", transcriptionModel = "gemini-3.5-flash-lite"),
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash-lite", transcriptionModel = "my-custom-gemini-asr"),
+            ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.6-luna", transcriptionModel = "gemini-3.1-flash-lite"),
+        ))
+        assertEquals(chain, ProviderChainMigration.migrate(chain))
+    }
+
+    @Test fun `v7 seeds a null Gemini transcriptionModel with gemini-transcribe-1`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash-lite", transcriptionModel = null),
+        ))
+        val migrated = ProviderChainMigration.migrate(chain)
+        assertEquals("gemini-3.5-flash-lite", migrated.entries[0].model)
+        assertEquals("gemini-transcribe-1", migrated.entries[0].transcriptionModel)
     }
 }

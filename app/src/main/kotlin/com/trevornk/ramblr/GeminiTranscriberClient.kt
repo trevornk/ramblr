@@ -12,29 +12,56 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Multimodal audio-in client for Gemini transcription (#96): sends the recorded PCM as an
- * inline base64 `audio/wav` blob inside a `generateContent` call, prompting the model to
- * transcribe it, rather than a dedicated ASR endpoint (Gemini has none) -- see [ProviderChain]'s
- * kdoc for why this is the documented capability shape. Mirrors [TranscriberClient]'s Result/
- * callback contract so [WhisperAccessibilityService.transcribeApi] can treat a Gemini candidate
- * exactly like an OpenAI one.
+ * Batch audio-transcription client for Gemini (#96).
  *
- * No streaming (per capability facts) and no file-upload API: `inline_data` keeps this a single
- * request/response round trip instead of an upload-then-generate two-step flow, which is
- * adequate for the short dictations this app records (see [NetworkClients] timeouts).
+ * Dedicated batch ASR models (`gemini-transcribe-*`, excluding `gemini-transcribe-live*`, see
+ * [isInteractionsModel]) — including [DEFAULT_MODEL] (`gemini-transcribe-1`) — are Interactions-API
+ * only and route through [GeminiInteractionsTranscriberClient] (resumable Files API upload +
+ * stateless Interactions API). Multimodal models (such as `gemini-3.1-flash-lite`) continue using
+ * the inline base64 `generateContent` single-request path. Mirrors [TranscriberClient]'s Result/
+ * callback contract so callers can treat a Gemini candidate like an OpenAI one.
  */
 object GeminiTranscriberClient {
     data class Result(val text: String?, val error: String?, val reason: FailureReason? = null)
 
     private val client = NetworkClients.shared
+    private val defaultInteractionsClient by lazy { GeminiInteractionsTranscriberClient() }
 
-    // gemini-2.5-flash -> gemini-3.1-flash-lite: 2.5-flash is on Google's deprecation path
-    // (shutdown Oct 16, 2026). 3.1-flash-lite's own model card documents explicit "improved
-    // audio input... for ASR" gains and lists transcription as a first-class use case, so it's
-    // safe for this multimodal audio-in path too (2026-07-10). DELIBERATELY NOT bumped to
-    // gemini-3.5-flash-lite alongside the 2026-08-25 cleanup-default refresh: 3.5-flash-lite
-    // measures ~3x slower on audio input, so the transcription path keeps the faster model.
-    const val DEFAULT_MODEL = "gemini-3.1-flash-lite"
+    // gemini-3.1-flash-lite -> gemini-transcribe-1: Google retires gemini-3.1-flash-lite on
+    // 2027-05-07, and gemini-transcribe-1 (dedicated ASR over the Interactions API) is more
+    // accurate in our tests with no invented text on silence. gemini-3.5-flash-lite stays the
+    // CLEANUP default only ([GeminiCleanupProvider.DEFAULT_MODEL]) -- it measures ~3x slower on
+    // audio input.
+    const val DEFAULT_MODEL = "gemini-transcribe-1"
+
+    /**
+     * True for dedicated batch Gemini Transcribe model ids that run only on the Interactions API
+     * (e.g. `gemini-transcribe-1`), excluding Live WebSocket models (`gemini-transcribe-live*`).
+     */
+    fun isInteractionsModel(model: String): Boolean =
+        model.startsWith("gemini-transcribe-") && !model.startsWith("gemini-transcribe-live")
+
+    /**
+     * Normalizes an optional spoken-language hint into the `language_codes` list accepted by
+     * [GeminiInteractionsTranscriberClient]. Blank/null or unrecognized codes become an empty list
+     * (auto-detect) rather than failing request validation.
+     */
+    internal fun normalizeInteractionsLanguageCodes(language: String?): List<String> {
+        val normalized = language?.trim()?.replace('_', '-')?.takeIf { it.isNotEmpty() } ?: return emptyList()
+        return if (GeminiInteractionsTranscriberClient.LANGUAGE_CODE.matches(normalized)) listOf(normalized) else emptyList()
+    }
+
+    /**
+     * Maps a [GeminiInteractionsTranscriberClient.Result] onto [Result]. Both an explicit empty
+     * transcript (e.g. echo-guarded silence) and a completed interaction with no text content map
+     * to `Result("", null)` so callers treat silence as "no speech" consistently with the
+     * `generateContent` path.
+     */
+    internal fun mapInteractionsResult(result: GeminiInteractionsTranscriberClient.Result): Result = when {
+        result.error == null && result.text.isNullOrBlank() -> Result("", null)
+        result.text == null && result.error == GeminiInteractionsTranscriberClient.NO_TEXT_ERROR -> Result("", null)
+        else -> Result(result.text, result.error, result.reason)
+    }
     // "If the audio contains no speech, return an empty transcript" (#306): without an explicit
     // empty answer, a model given silence fills the void with its prompt context.
     const val TRANSCRIBE_PROMPT = "Transcribe this audio exactly as spoken. Return only the transcript text, with no commentary, labels, or extra formatting. If the audio contains no speech, return an empty transcript."
@@ -177,20 +204,19 @@ object GeminiTranscriberClient {
     }
 
     /**
-     * Streams [pcmFile] into a WAV byte array (44-byte header + PCM body, same convention as
-     * [PcmWavRequestBody]) and sends it as inline base64 audio data. Unlike
-     * [TranscriberClient.transcribe]'s multipart streaming upload, Gemini's inline-data JSON
-     * body requires the full base64 payload assembled in memory -- acceptable for this app's
-     * short dictation recordings, same tradeoff [NetworkClients]' generous timeouts already
-     * budget for.
+     * Transcribes [pcmFile] (or [compressedFile] when #109 compressed upload is enabled) via
+     * Gemini.
      *
-     * When [compressedFile] is non-null (#109: compressed-upload toggle on and the AAC encode
-     * succeeded), that finished `.m4a` is embedded instead as `audio/aac` -- read directly rather
-     * than WAV-wrapped, since it's already a complete, playable audio container. Falls back to
-     * the WAV path built from [pcmFile] exactly as before whenever it's null.
+     * Models matching [isInteractionsModel] (including [DEFAULT_MODEL]) route through
+     * [GeminiInteractionsTranscriberClient]: [compressedFile] is sent as `audio/mp4`, otherwise
+     * [pcmFile] is streamed into a temporary WAV file (deleted once the callback fires) and sent
+     * as `audio/wav` in [GeminiInteractionsTranscriberClient.Mode.VERBATIM].
      *
-     * An overloaded answer (see [isOverloaded]) is retried after each of [retryDelaysMs] before
-     * it reports [overloadedMessage]; [endpoint] and [retryDelaysMs] are only overridden by tests.
+     * Other models (e.g. `gemini-3.1-flash-lite`) keep the inline `generateContent` path:
+     * [pcmFile] is wrapped in a WAV byte array as `audio/wav` (or [compressedFile] is embedded as
+     * `audio/aac`), and overloaded answers (see [isOverloaded]) are retried after each of
+     * [retryDelaysMs] before reporting [overloadedMessage]. [endpoint], [retryDelaysMs], and
+     * [interactionsClientFactory] are only overridden by tests.
      */
     fun transcribe(
         pcmFile: File,
@@ -202,8 +228,24 @@ object GeminiTranscriberClient {
         language: String? = null,
         endpoint: String = GeminiCleanupProvider.endpointUrl(model),
         retryDelaysMs: List<Long> = OVERLOAD_RETRY_DELAYS_MS,
+        interactionsClientFactory: () -> GeminiInteractionsTranscriberClient = { defaultInteractionsClient },
         callback: (Result) -> Unit,
     ) {
+        if (isInteractionsModel(model)) {
+            transcribeViaInteractions(
+                pcmFile = pcmFile,
+                apiKey = apiKey,
+                model = model,
+                cancelHolder = cancelHolder,
+                vocabularyTerms = vocabularyTerms,
+                compressedFile = compressedFile,
+                language = language,
+                interactionsClientFactory = interactionsClientFactory,
+                callback = callback,
+            )
+            return
+        }
+
         val (audioBytes, mimeType) = try {
             if (compressedFile != null) {
                 compressedFile.readBytes() to "audio/aac"
@@ -277,5 +319,72 @@ object GeminiTranscriberClient {
             })
         }
         send(0)
+    }
+
+    private fun transcribeViaInteractions(
+        pcmFile: File,
+        apiKey: String,
+        model: String,
+        cancelHolder: InFlightCall,
+        vocabularyTerms: List<String>,
+        compressedFile: File?,
+        language: String?,
+        interactionsClientFactory: () -> GeminiInteractionsTranscriberClient,
+        callback: (Result) -> Unit,
+    ) {
+        if (cancelHolder.isCancelled) {
+            callback(Result(null, "Transcription cancelled"))
+            return
+        }
+
+        var tempWav: File? = null
+        val (audioFile, mimeType) = if (compressedFile != null) {
+            compressedFile to "audio/mp4"
+        } else {
+            try {
+                val wav = File.createTempFile("gemini_transcribe_", ".wav", pcmFile.parentFile)
+                tempWav = wav
+                pcmFile.inputStream().use { input ->
+                    wav.outputStream().use { output ->
+                        output.write(WavWriter.header(pcmFile.length(), 16000, 1, 16))
+                        input.copyTo(output)
+                    }
+                }
+                wav to "audio/wav"
+            } catch (e: IOException) {
+                tempWav?.delete()
+                callback(Result(null, e.message ?: "Failed to read audio file"))
+                return
+            } catch (e: IllegalArgumentException) {
+                tempWav?.delete()
+                callback(Result(null, e.message ?: "Failed to prepare WAV audio"))
+                return
+            }
+        }
+
+        val customVocabulary = vocabularyTerms
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(GeminiInteractionsTranscriberClient.MAX_CUSTOM_VOCABULARY)
+        val languageCodes = normalizeInteractionsLanguageCodes(language)
+
+        try {
+            interactionsClientFactory().transcribe(
+                audioFile = audioFile,
+                mimeType = mimeType,
+                apiKey = apiKey,
+                model = model,
+                customVocabulary = customVocabulary,
+                languageCodes = languageCodes,
+                mode = GeminiInteractionsTranscriberClient.Mode.VERBATIM,
+                cancelHolder = cancelHolder,
+            ) { result ->
+                tempWav?.delete()
+                callback(mapInteractionsResult(result))
+            }
+        } catch (t: Throwable) {
+            tempWav?.delete()
+            throw t
+        }
     }
 }

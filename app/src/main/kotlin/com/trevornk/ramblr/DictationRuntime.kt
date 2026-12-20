@@ -1064,6 +1064,7 @@ class DictationRuntime internal constructor(
         haptics.onRecordingStopped()
         activeIncrementalSession?.takeIf { it.lease === lease }?.markStopRequested()
         val token = guard.start()
+        inFlightCall.beginWork()
         startTiming(token, stop, origin)
         activeToken = token
         cloudLiveAttempt?.takeIf { it.lease === lease }?.let { attempt ->
@@ -1494,6 +1495,7 @@ class DictationRuntime internal constructor(
             // #385: max-duration cap stop gets the stop tick (ERROR stops deliberately do not).
             haptics.onRecordingStopped()
             val token = guard.start()
+            inFlightCall.beginWork()
             activeToken = token
             cloudLiveAttempt?.takeIf { it.lease === lease }?.let { attempt ->
                 runCatching { attempt.session?.endActivity() }
@@ -2429,20 +2431,19 @@ class DictationRuntime internal constructor(
                 }
                 ProviderKind.GEMINI -> {
                     val apiKey = ProviderCredentialStore.getOrLegacy(context, entry)
+                    val geminiModel = entry.transcriptionModel?.ifBlank { null } ?: GeminiTranscriberClient.DEFAULT_MODEL
+                    val isInteractions = GeminiTranscriberClient.isInteractionsModel(geminiModel)
                     // Gemini's inline-audio path buffers the recording ~4x in memory, so gate it by
                     // size: above the threshold, fall through to the next candidate rather than risk
-                    // an OOM stacked on the resident STT/cleanup models (M6). The compressed .m4a
-                    // (#109) is always much smaller than the PCM/WAV it was encoded from, but the
-                    // size check still gates on the original PCM: it's the cheap, reliable proxy for
-                    // recording length already used everywhere else on this path, and a length-gated
-                    // recording that's small enough to compress successfully is smaller still once
-                    // encoded, so this can only ever be more permissive, never wrongly reject.
-                    if (!GeminiTranscriberClient.canInlineAudio(file.length())) {
+                    // an OOM stacked on the resident STT/cleanup models (M6). Interactions models
+                    // (`gemini-transcribe-*`) stream a file upload via the Files API instead of
+                    // base64-inlining in memory, so this inline-memory cap does not apply to them.
+                    if (!isInteractions && !GeminiTranscriberClient.canInlineAudio(file.length())) {
                         Log.w(TAG, "Recording too large for Gemini inline audio (${file.length()} bytes); trying next candidate")
                         advanceOrGiveUp("Recording too large for Gemini transcription")
                     } else {
-                        Log.i(TAG, "Cloud transcription via ProviderChain provider=${entry.kind} (Gemini generateContent audio)")
-                        val geminiModel = entry.transcriptionModel?.ifBlank { null } ?: GeminiTranscriberClient.DEFAULT_MODEL
+                        val pathLabel = if (isInteractions) "Gemini Interactions audio" else "Gemini generateContent audio"
+                        Log.i(TAG, "Cloud transcription via ProviderChain provider=${entry.kind} ($pathLabel)")
                         val geminiStartMs = System.currentTimeMillis()
                         // M5: same locals-capture as the OpenAI branch above.
                         val uploadCompressedFile = remainingCompressedFile
