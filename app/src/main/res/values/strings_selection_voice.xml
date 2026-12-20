@@ -9,7 +9,7 @@
     <string name="selection_voice_consent_allow">Allow</string>
     <string name="selection_voice_consent_decline">Not now</string>
     <string name="selection_voice_consent_required">Cloud permission is turned off for Edit by voice. Allow it in Ramblr → Settings → Cloud providers and try again.</string>
-    <string name="selection_voice_instructions">Say what to change in your selection. Try “Make this friendlier” or “Shorten this, but keep both dates”. You’ll review the proposed text before copying it.</string>
+    <string name="selection_voice_instructions">Say what to change in your selection. Try “Make this friendlier” or “Shorten this, but keep both dates”. You’ll review the proposed text before applying it.</string>
     <string name="selection_voice_example_command">Try “Make this friendlier” or “Shorten this, but keep both dates”.</string>
     <string name="selection_voice_start">Start mic</string>
     <string name="selection_voice_stop">Done speaking</string>
@@ -20,11 +20,11 @@
     <string name="selection_voice_preview">Review voice edit</string>
     <string name="selection_voice_original_label">Original</string>
     <string name="selection_voice_proposed_label">Proposed</string>
-    <string name="selection_voice_review_notice">Check the meaning and facts before copying. Apply copies the proposal; return to your editor and choose where to paste it.</string>
-    <string name="selection_voice_apply">Apply (copy)</string>
+    <string name="selection_voice_review_notice">Check the meaning and facts before applying. Apply replaces your selection in place and keeps a copy on your clipboard.</string>
+    <string name="selection_voice_apply">Apply</string>
     <string name="selection_voice_clip_label">Ramblr voice edit</string>
-    <string name="selection_voice_copied">Copied. Return to your editor to paste the edit.</string>
-    <string name="selection_voice_copy_failed">Couldn’t copy the edit. Reopen Ramblr from your selection to try again.</string>
+    <string name="selection_voice_copied">Edit applied. A copy is on your clipboard.</string>
+    <string name="selection_voice_copy_failed">Edit applied, but it couldn’t be copied to your clipboard.</string>
     <string name="selection_voice_permission">Allow microphone access in Android Settings → Apps → Ramblr → Permissions, then reopen Ramblr from your selection.</string>
     <string name="selection_voice_model_missing">Install and select an on-device speech model in Ramblr, then reopen this selection.</string>
     <string name="selection_voice_model_failed">Couldn’t use the on-device speech model. Check the installed model in Ramblr and try again.</string>
@@ -42,6 +42,6 @@
     <string name="selection_voice_guard_dropped_number">Blocked edit: the proposal dropped a number or date from your selection. Nothing was changed.</string>
     <string name="selection_voice_guard_invented_number">Blocked edit: the proposal added a number or date that wasn’t in your selection or instruction. Nothing was changed.</string>
     <string name="selection_voice_guard_negation">Blocked edit: the proposal changed a negation in your selection. Nothing was changed.</string>
-    <string name="selection_voice_warning_dropped_number">Note: Some numbers or dates from the original text were removed as requested. Check carefully before copying.</string>
-    <string name="selection_voice_warning_name_dropped">Note: One or more names from the original text are missing in the proposed edit. Check carefully before copying.</string>
+    <string name="selection_voice_warning_dropped_number">Note: Some numbers or dates from the original text were removed as requested. Check carefully before applying.</string>
+    <string name="selection_voice_warning_name_dropped">Note: One or more names from the original text are missing in the proposed edit. Check carefully before applying.</string>
 </resources>

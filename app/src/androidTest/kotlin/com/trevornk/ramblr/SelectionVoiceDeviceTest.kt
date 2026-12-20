@@ -53,7 +53,7 @@ class SelectionVoiceDeviceTest {
                     tap("Edit by voice")
                     tap("Start mic")
                     node("Install and select an on-device speech model")
-                    assertFalse(visible("Apply (copy)"))
+                    assertFalse(visible("Apply"))
                     tap("Cancel")
                 }
                 assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
@@ -112,7 +112,7 @@ class SelectionVoiceDeviceTest {
                     assertTrue(proposalText.contains("2027-01-12") && proposalText.contains("2027-01-15"))
                     if (apply) appliedProposal = proposalText
                     Log.i(TAG, "Original and cloud proposal verified, both dates preserved")
-                    tap(if (apply) "Apply (copy)" else "Cancel")
+                    tap(if (apply) "Apply" else "Cancel")
                 }
                 assertHost(host, editor, ORIGINAL, if (apply) appliedProposal else CLIPBOARD_SENTINEL, apply)
             }
@@ -153,7 +153,7 @@ class SelectionVoiceDeviceTest {
                         editor.setText(STALE_EDITOR)
                         editor.setSelection(0, STALE_SELECTION_END)
                     }
-                    tap("Apply (copy)")
+                    tap("Apply")
                 }
                 assertHost(host, editor, STALE_EDITOR, SYNTHETIC_PROPOSED, sensitive = true)
                 instrumentation.runOnMainSync {
@@ -165,7 +165,7 @@ class SelectionVoiceDeviceTest {
 
                 seedClipboard()
                 withInjectedPreview(host, editor) {
-                    tap("Apply (copy)")
+                    tap("Apply")
                 }
                 assertHost(host, editor, ORIGINAL, SYNTHETIC_PROPOSED, sensitive = true)
                 instrumentation.runOnMainSync {
@@ -279,7 +279,7 @@ class SelectionVoiceDeviceTest {
                                 Log.i(TAG, "CLOUD_PROOF proposal=[" + proposed + "]")
                                 if (visible("Note:")) Log.i(TAG, "CLOUD_PROOF warning shown")
                                 applied = proposed
-                                tap("Apply (copy)")
+                                tap("Apply")
                             }
                         }
                     }
@@ -317,9 +317,9 @@ class SelectionVoiceDeviceTest {
         withSelection(host, false) { activity ->
             tap("Edit by voice")
             node("Start mic", clickable = true)
-            node("You’ll review the proposed text before copying it")
+            node("You’ll review the proposed text before applying it")
             assertFalse(visible("Listening for an edit"))
-            assertFalse(visible("Apply (copy)"))
+            assertFalse(visible("Apply"))
             // Enter through the production picker. Inject the synthetic proposal only at the
             // preview boundary of the actual dialog owned by this activity.
             val voiceField = ProcessTextActivity::class.java.getDeclaredField("voice").apply { isAccessible = true }

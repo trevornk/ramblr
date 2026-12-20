@@ -18,4 +18,29 @@ class SelectionVoiceEditTest {
         assertFalse(SelectionVoiceEdit.isEligible(true, false, false, 0))
         assertFalse(SelectionVoiceEdit.isEligible(true, false, false, SelectionVoiceEdit.MAX_SELECTION_CHARS + 1))
     }
+
+    @Test fun deliveryForReplacesInHostWhenEditableAndCanApply() {
+        assertEquals(
+            VoiceDelivery.REPLACE_IN_HOST,
+            SelectionVoiceEdit.deliveryFor(readOnly = false, canApply = true),
+        )
+    }
+
+    @Test fun deliveryForFallsBackToClipboardWhenReadOnlyAndCanApply() {
+        assertEquals(
+            VoiceDelivery.CLIPBOARD_ONLY,
+            SelectionVoiceEdit.deliveryFor(readOnly = true, canApply = true),
+        )
+    }
+
+    @Test fun deliveryForCancelsWhenCannotApplyRegardlessOfReadOnly() {
+        assertEquals(
+            VoiceDelivery.CANCELED,
+            SelectionVoiceEdit.deliveryFor(readOnly = false, canApply = false),
+        )
+        assertEquals(
+            VoiceDelivery.CANCELED,
+            SelectionVoiceEdit.deliveryFor(readOnly = true, canApply = false),
+        )
+    }
 }
