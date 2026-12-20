@@ -86,6 +86,7 @@ internal sealed class IncrementalReconcileResult {
     data class Committed(
         val text: String,
         val stage: IncrementalLocalStage,
+        val postStopTimingDecodeMs: Long? = null,
     ) : IncrementalReconcileResult()
 
     data class Fallback(
@@ -103,7 +104,9 @@ internal sealed class IncrementalReconcileResult {
  * completed-segment local decode (#440). Lazily allocates its thread only when a qualifying
  * session is actually submitted, so cloud-only or ineligible routes never create a thread.
  */
-internal class IncrementalLocalDecodeWorker {
+internal class IncrementalLocalDecodeWorker(
+    private val onError: (String, Throwable) -> Unit = { _, _ -> },
+) {
     private var executor: ExecutorService? = null
     private var shutDown = false
 
@@ -116,7 +119,8 @@ internal class IncrementalLocalDecodeWorker {
         return try {
             exec.execute(task)
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            onError("Incremental local decode worker submit failed", e)
             false
         }
     }
@@ -176,6 +180,7 @@ internal class IncrementalLocalDecodeSession(
     private val maxQueuedChunks: Int = DEFAULT_MAX_QUEUED_CHUNKS,
     private val maxQueuedBytes: Int = DEFAULT_MAX_QUEUED_BYTES,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val onError: (String, Throwable) -> Unit = { _, _ -> },
 ) {
     companion object {
         /** 512 KB ≈ 16 seconds of 16 kHz mono 16-bit PCM: bounded heap with headroom for segment decodes. */
@@ -196,6 +201,8 @@ internal class IncrementalLocalDecodeSession(
     private var workerFinished = false
     private var postStopTiming: PipelineMeasurement? = null
     private var postStopWindowStartMs = 0L
+    private var postStopTimingDecodeMs = 0L
+    private var hasPostStopTimingDecode = false
 
     // Updated under queueLock whenever a segment finishes decoding so fallback snapshots are race-free.
     private var preStopDecodedCount = 0
@@ -279,10 +286,15 @@ internal class IncrementalLocalDecodeSession(
     fun runWorker() {
         var vad: ClosableVadHandle? = null
         try {
+            if (Thread.currentThread().isInterrupted) {
+                abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+                return
+            }
             if (fastAborted) return
             vad = try {
                 createVad()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                onError("Incremental local decode VAD init failed", e)
                 null
             }
             if (vad == null) {
@@ -301,12 +313,21 @@ internal class IncrementalLocalDecodeSession(
             while (true) {
                 val chunk: ByteArray? = synchronized(queueLock) {
                     while (queue.isEmpty() && !eosSignaled && abortedReason == null) {
-                        try {
-                            queueLock.wait()
-                        } catch (_: InterruptedException) {
+                        if (Thread.currentThread().isInterrupted) {
                             abortLocked(IncrementalDecodeStatus.FALLBACK_CANCELLED)
                             return@synchronized null
                         }
+                        try {
+                            queueLock.wait()
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            abortLocked(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+                            return@synchronized null
+                        }
+                    }
+                    if (Thread.currentThread().isInterrupted) {
+                        abortLocked(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+                        return@synchronized null
                     }
                     if (abortedReason != null) return@synchronized null
                     if (queue.isNotEmpty()) {
@@ -353,10 +374,13 @@ internal class IncrementalLocalDecodeSession(
                 }
                 return
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            onError("Incremental local decode worker failed; falling back to post-stop decode", e)
             abort(IncrementalDecodeStatus.FALLBACK_SPECULATIVE_ERROR)
         } finally {
-            runCatching { vad?.close() }
+            runCatching { vad?.close() }.onFailure { e ->
+                onError("Incremental local decode VAD close failed", e)
+            }
             synchronized(queueLock) {
                 workerFinished = true
                 queueLock.notifyAll()
@@ -365,6 +389,10 @@ internal class IncrementalLocalDecodeSession(
     }
 
     private fun handleEmittedSegment(emitted: EmittedSegment) {
+        if (Thread.currentThread().isInterrupted) {
+            abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            return
+        }
         if (fastAborted) return
         val segmentSamples = emitted.samples
         if (prerecordedLive && isParakeet) {
@@ -386,12 +414,10 @@ internal class IncrementalLocalDecodeSession(
         val finishedBeforeStop = !stopRequested
         val decodeElapsedMs = (wallEndMs - wallStartMs).coerceAtLeast(0L)
 
-        val timingForRecord: PipelineMeasurement?
-        val windowStart: Long
         synchronized(queueLock) {
             if (abortedReason != null) return
-            timingForRecord = postStopTiming
-            windowStart = postStopWindowStartMs
+            val timingForRecord = postStopTiming
+            val windowStart = postStopWindowStartMs
             when {
                 startedBeforeStop && finishedBeforeStop -> {
                     preStopDecodedCount++
@@ -405,11 +431,12 @@ internal class IncrementalLocalDecodeSession(
                     postStopDecodedCount++
                 }
             }
-        }
-
-        if (timingForRecord != null && !finishedBeforeStop) {
-            val clampedStart = if (timingDecodeStart != null) maxOf(timingDecodeStart, windowStart) else windowStart
-            timingForRecord.addLocalTime(LocalTimingStage.DECODE, clampedStart)
+            if (timingForRecord != null && !finishedBeforeStop) {
+                val decodeEnd = timingForRecord.now()
+                val clampedStart = if (timingDecodeStart != null) maxOf(timingDecodeStart, windowStart) else windowStart
+                postStopTimingDecodeMs += (decodeEnd - clampedStart).coerceAtLeast(0L)
+                hasPostStopTimingDecode = true
+            }
         }
 
         cachedSegments += CachedDecodedSegment(
@@ -474,6 +501,7 @@ internal class IncrementalLocalDecodeSession(
                 try {
                     queueLock.wait(RECONCILE_POLL_MS)
                 } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
                     abortLocked(IncrementalDecodeStatus.FALLBACK_CANCELLED)
                     return buildFallbackLocked(reconcileStartMs)
                 }
@@ -509,6 +537,7 @@ internal class IncrementalLocalDecodeSession(
                     preStopDecodeMs = preStopDecodeMs,
                     reconcileWaitMs = waitMs,
                 ),
+                postStopTimingDecodeMs = if (hasPostStopTimingDecode) postStopTimingDecodeMs else null,
             )
         }
     }

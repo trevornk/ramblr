@@ -135,6 +135,7 @@ class DictationRuntimeIncrementalDecodeTest {
     private class ScriptedVad(
         private val scriptedSegments: List<SegmentSpec> = emptyList(),
         private val flushSpec: SegmentSpec? = null,
+        private val onClose: (() -> Unit)? = null,
     ) : ClosableVadHandle {
         data class SegmentSpec(val emitAfterWindow: Int, val startSample: Int, val lengthSamples: Int)
 
@@ -159,7 +160,10 @@ class DictationRuntimeIncrementalDecodeTest {
         override fun flush() {
             flushSpec?.let { queue.addLast(slice(it)) }
         }
-        override fun close() { closeCount.incrementAndGet() }
+        override fun close() {
+            closeCount.incrementAndGet()
+            onClose?.invoke()
+        }
 
         private fun slice(spec: SegmentSpec): VadSegment {
             val end = minOf(spec.startSample + spec.lengthSamples, allSamples.size)
@@ -1354,5 +1358,165 @@ class DictationRuntimeIncrementalDecodeTest {
         assertEquals(0, localReleased.get())
         assertEquals("UI_HIDDEN must not force fallback", 1, vadCreates.get())
         assertEquals(listOf("still incremental"), listener.delivered.toList())
+    }
+
+    @Test
+    fun `VAD init failure fallback records non-negative localPcmAndVadMs in pipeline benchmark`() {
+        installLocalModel()
+        installVadModel()
+        val vadCreates = AtomicInteger(0)
+        val incrementalVadAttempted = CountDownLatch(1)
+
+        val hooks = TranscriberHooks(
+            createLocal = { _, _ -> allocateWithoutConstructor(LocalTranscriber::class.java) },
+            releaseLocal = {},
+            decodeLocal = { _, _, _ ->
+                android.os.SystemClock.sleep(25)
+                "unsegmented fallback ok"
+            },
+            createVad = {
+                if (vadCreates.incrementAndGet() == 1) incrementalVadAttempted.countDown()
+                null
+            },
+        )
+        val rt = DictationRuntime(
+            app,
+            listener,
+            leaseRegistry,
+            transcriberHooks = hooks,
+            engineFactory = { cacheDir, stateMachine ->
+                FakeRecordingEngine(cacheDir, stateMachine).also { engines += it }
+            },
+        ).also { runtime = it }
+        rt.initLocalModel()
+
+        val pcm = pcmBytes(20_000)
+        val file = writePcmFile(pcm)
+        rt.onTap()
+        assertTrue("incremental worker must attempt VAD init before stop", incrementalVadAttempted.await(5, TimeUnit.SECONDS))
+        engines.last().streamChunks(pcm)
+        rt.onTap()
+        engines.last().finishRecording(file)
+        awaitDeliveryCount(1)
+        awaitIdle(rt)
+
+        assertEquals(listOf("unsegmented fallback ok"), listener.delivered.toList())
+        assertEquals("expected incremental VAD attempt + fallback VAD attempt", 2, vadCreates.get())
+
+        val lines = awaitBenchmarkLines(2)
+        val pipelineLine = lines.firstOrNull { !it.isNull("pipeline") }
+        assertNotNull("expected a pipeline benchmark line", pipelineLine)
+        val pipeline = pipelineLine!!.getJSONObject("pipeline")
+        assertFalse("expected localDecodeMs on unsegmented fallback", pipeline.isNull("localDecodeMs"))
+        assertTrue("expected positive localDecodeMs", pipeline.getLong("localDecodeMs") >= 25L)
+        assertFalse("expected localPcmAndVadMs on unsegmented fallback", pipeline.isNull("localPcmAndVadMs"))
+        assertTrue(
+            "localPcmAndVadMs must be non-negative on FALLBACK_VAD_INIT_FAILED, got ${pipeline.getLong("localPcmAndVadMs")}",
+            pipeline.getLong("localPcmAndVadMs") >= 0L,
+        )
+    }
+
+    @Test
+    fun `onTrimMemory during reconciliation after onFinished aborts incremental session and falls back`() {
+        installLocalModel()
+        installVadModel()
+        val localCreated = Collections.synchronizedList(mutableListOf<LocalTranscriber>())
+        val localReleased = Collections.synchronizedList(mutableListOf<LocalTranscriber>())
+        val pendingOffMain = Collections.synchronizedList(mutableListOf<() -> Unit>())
+        val offMainSubmissions = AtomicInteger(0)
+        val trimReleaseQueued = CountDownLatch(1)
+        val vads = Collections.synchronizedList(mutableListOf<ScriptedVad>())
+        val seg0Started = CountDownLatch(1)
+        val releaseSeg0 = CountDownLatch(1)
+        val vad0Closed = CountDownLatch(1)
+        val oldModelUnexpectedDecodes = AtomicInteger(0)
+        val oldModelDecodeCalls = AtomicInteger(0)
+        val trimReleaseRan = AtomicBoolean(false)
+
+        val hooks = TranscriberHooks(
+            createLocal = { _, _ ->
+                allocateWithoutConstructor(LocalTranscriber::class.java).also { localCreated += it }
+            },
+            releaseLocal = { localReleased += it },
+            decodeLocal = { transcriber, _, _ ->
+                if (transcriber === localCreated.first()) {
+                    if (oldModelDecodeCalls.getAndIncrement() == 0) {
+                        seg0Started.countDown()
+                        assertTrue(releaseSeg0.await(5, TimeUnit.SECONDS))
+                        "old-seg-0"
+                    } else {
+                        oldModelUnexpectedDecodes.incrementAndGet()
+                        "unexpected-old-eos-seg"
+                    }
+                } else {
+                    "post-reconcile-trim-fallback"
+                }
+            },
+            runOffMain = { work ->
+                offMainSubmissions.incrementAndGet()
+                pendingOffMain += work
+                trimReleaseQueued.countDown()
+            },
+            createVad = {
+                val vad = if (vads.isEmpty()) {
+                    ScriptedVad(
+                        scriptedSegments = listOf(ScriptedVad.SegmentSpec(emitAfterWindow = 4, startSample = 0, lengthSamples = 2_048)),
+                        flushSpec = ScriptedVad.SegmentSpec(emitAfterWindow = -1, startSample = 8_192, lengthSamples = 2_048),
+                        onClose = { vad0Closed.countDown() },
+                    )
+                } else {
+                    ScriptedVad(
+                        flushSpec = ScriptedVad.SegmentSpec(emitAfterWindow = -1, startSample = 8_192, lengthSamples = 2_048),
+                    )
+                }
+                vads += vad
+                if (vads.size == 2 && trimReleaseRan.compareAndSet(false, true)) {
+                    assertTrue("trim release must be queued before fallback runs", trimReleaseQueued.await(5, TimeUnit.SECONDS))
+                    while (pendingOffMain.isNotEmpty()) {
+                        pendingOffMain.removeAt(0)()
+                    }
+                }
+                vad
+            },
+        )
+        val rt = DictationRuntime(
+            app,
+            listener,
+            leaseRegistry,
+            transcriberHooks = hooks,
+            engineFactory = { cacheDir, stateMachine ->
+                FakeRecordingEngine(cacheDir, stateMachine).also { engines += it }
+            },
+        ).also { runtime = it }
+        rt.initLocalModel()
+
+        val pcm = pcmBytes(20_000)
+        val file = writePcmFile(pcm)
+        rt.onTap()
+        engines.last().streamChunks(pcm)
+        assertTrue("seg 0 must be in flight before stop", seg0Started.await(5, TimeUnit.SECONDS))
+
+        // Stop and finish recording so onFinished has already run and reconciliation is active.
+        rt.onTap()
+        engines.last().finishRecording(file)
+
+        // Trim fires during reconciliation (after onFinished) while the off-main model release is
+        // still deferred; only keeping activeIncrementalSession set past onFinished aborts here.
+        rt.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+        assertEquals(1, offMainSubmissions.get())
+
+        releaseSeg0.countDown()
+        awaitDeliveryCount(1)
+        awaitIdle(rt)
+
+        assertTrue("aborted incremental VAD must close", vad0Closed.await(5, TimeUnit.SECONDS))
+        assertTrue("deferred trim release must have run for fallback", trimReleaseRan.get())
+        assertEquals("aborted incremental session must not decode EOS segment on old model", 0, oldModelUnexpectedDecodes.get())
+        assertEquals(1, localReleased.size)
+        assertEquals(2, localCreated.size)
+        assertEquals(2, vads.size)
+        assertEquals(1, vads[0].closeCount.get())
+        assertEquals(1, vads[1].closeCount.get())
+        assertEquals(listOf("post-reconcile-trim-fallback"), listener.delivered.toList())
     }
 }

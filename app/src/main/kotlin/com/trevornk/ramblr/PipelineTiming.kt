@@ -99,11 +99,14 @@ class PipelineMeasurement internal constructor(
 
     internal fun now(): Long = clock()
 
-    @Synchronized internal fun addLocalTime(stage: LocalTimingStage, start: Long) {
+    @Synchronized internal fun addLocalTime(stage: LocalTimingStage, start: Long) =
+        addLocalDuration(stage, clock() - start)
+
+    @Synchronized internal fun addLocalDuration(stage: LocalTimingStage, durationMs: Long) {
         if (terminal) return
         val times = localTimes ?: java.util.EnumMap<LocalTimingStage, Long>(LocalTimingStage::class.java)
             .also { localTimes = it }
-        times[stage] = (times[stage] ?: 0) + (clock() - start)
+        times[stage] = (times[stage] ?: 0) + durationMs
     }
 
     /** The tagged, current owned-editor attempt calls this after an exact mutation. */

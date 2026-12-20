@@ -41,6 +41,7 @@ class IncrementalLocalDecodeTest {
         private val scriptedSegments: List<ScriptedSegment> = emptyList(),
         private val flushSegmentSpec: ScriptedSegment? = null,
         private val onWindowAccepted: ((Int) -> Unit)? = null,
+        private val onClosed: (() -> Unit)? = null,
     ) : ClosableVadHandle {
         data class ScriptedSegment(
             val emitAfterWindow: Int,
@@ -80,6 +81,7 @@ class IncrementalLocalDecodeTest {
 
         override fun close() {
             closeCount.incrementAndGet()
+            onClosed?.invoke()
         }
 
         private fun sliceSegment(spec: ScriptedSegment): VadSegment {
@@ -537,6 +539,48 @@ class IncrementalLocalDecodeTest {
                 IncrementalDecodeStatus.FALLBACK_BYTE_MISMATCH,
                 (result as IncrementalReconcileResult.Fallback).status,
             )
+        } finally {
+            worker.shutdown()
+        }
+    }
+
+    @Test
+    fun `StopReason ERROR with matching bytes returns FALLBACK_BYTE_MISMATCH`() {
+        val vadCreated = CountDownLatch(1)
+        val vadClosed = CountDownLatch(1)
+        val vad = FakeClosableVad(
+            scriptedSegments = listOf(FakeClosableVad.ScriptedSegment(emitAfterWindow = 0, startSample = 0, lengthSamples = 512)),
+            onClosed = { vadClosed.countDown() },
+        )
+        val session = IncrementalLocalDecodeSession(
+            lease = DictationSessionLease(12L),
+            expectedTranscriber = fakeLocalTranscriber(),
+            prerecordedLive = true,
+            isParakeet = false,
+            createVad = {
+                vadCreated.countDown()
+                vad
+            },
+            decodeSegment = { _, _ -> "ok" },
+        )
+        val worker = IncrementalLocalDecodeWorker()
+        assertTrue(worker.submit(Runnable { session.runWorker() }))
+        try {
+            assertTrue("worker must create VAD before ERROR stop", vadCreated.await(5, TimeUnit.SECONDS))
+            session.offerPcm(ByteArray(2048), 2048)
+            val result = session.awaitReconciled(
+                expectedPcmBytes = 2048L,
+                resultBytesRecorded = 2048L,
+                stopReason = RecordingEngine.StopReason.ERROR,
+                timing = null,
+            )
+            assertTrue(result is IncrementalReconcileResult.Fallback)
+            assertEquals(
+                IncrementalDecodeStatus.FALLBACK_BYTE_MISMATCH,
+                (result as IncrementalReconcileResult.Fallback).status,
+            )
+            assertTrue("created VAD must be closed after ERROR fallback", vadClosed.await(5, TimeUnit.SECONDS))
+            assertEquals(1, vad.closeCount.get())
         } finally {
             worker.shutdown()
         }

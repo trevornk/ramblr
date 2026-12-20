@@ -334,7 +334,13 @@ class DictationRuntime internal constructor(
 
     /** Single lazy bounded serial worker for incremental completed-segment local decode (#440).
      *  Allocates no thread unless a qualifying local recording session starts. */
-    private val incrementalWorker = IncrementalLocalDecodeWorker()
+    private val incrementalWorker = IncrementalLocalDecodeWorker { msg, t -> Log.w(TAG, msg, t) }
+
+    private fun clearActiveIncrementalSession(session: IncrementalLocalDecodeSession?) {
+        if (session != null && activeIncrementalSession === session) {
+            activeIncrementalSession = null
+        }
+    }
 
     private val guard = TranscriptionGuard()
 
@@ -850,6 +856,7 @@ class DictationRuntime internal constructor(
                                 },
                                 maxQueuedChunks = incrementalMaxQueuedChunks,
                                 maxQueuedBytes = incrementalMaxQueuedBytes,
+                                onError = { msg, t -> Log.w(TAG, msg, t) },
                             )
                             if (incrementalWorker.submit(Runnable { session.runWorker() })) {
                                 session
@@ -930,7 +937,6 @@ class DictationRuntime internal constructor(
             onFinished = { result ->
                 val drainedAt = android.os.SystemClock.elapsedRealtime()
                 sessionForRecording?.markStopRequested()
-                if (activeIncrementalSession === sessionForRecording) activeIncrementalSession = null
                 // H1 (#193): release the per-recording LOCALS captured by this closure, never the
                 // fields. A reader stalled in AudioRecord.read() can outlive a rapid
                 // cancel->restart; by the time its onFinished runs, the fields already hold the
@@ -1354,6 +1360,7 @@ class DictationRuntime internal constructor(
         if (recordingEngine === engine) recordingEngine = null
         if (result.discarded) {
             incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            clearActiveIncrementalSession(incrementalSession)
             // The attempt is abandoned with it: nothing downstream will ever claim or time it out
             // (setupTimeout is cancelled once setup lands, finalTimeout is only armed by
             // endActivity, and stopAndTranscribe never ran), so without this the authenticated
@@ -1374,6 +1381,7 @@ class DictationRuntime internal constructor(
         val candidateToken = activeToken
         if (sessionLease !== lease) {
             incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            clearActiveIncrementalSession(incrementalSession)
             cancelCloudLiveAttemptForLeaseOnMain(lease)
             result.pcmFile?.delete()
             result.compressedFile?.delete()
@@ -1432,6 +1440,7 @@ class DictationRuntime internal constructor(
             }
             LateRecordingResolution.DISCARD -> {
                 incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+                clearActiveIncrementalSession(incrementalSession)
                 // Abandoned without reaching resetToIdle: the attempt would otherwise keep an
                 // authenticated, un-timed-out microphone socket open with no owner.
                 cloudLiveAttempt?.takeIf { it.lease === lease }?.let(::cancelCloudLiveAttempt)
@@ -1441,6 +1450,7 @@ class DictationRuntime internal constructor(
             }
             LateRecordingResolution.DISCARD_AND_RESET -> {
                 incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_BYTE_MISMATCH)
+                clearActiveIncrementalSession(incrementalSession)
                 logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.FALLBACK_BYTE_MISMATCH)
                 // Mic error mid-recording (#90): the reader thread self-claimed TRANSCRIBING but
                 // no transcription will run and no watchdog was armed — without this reset the
@@ -1473,6 +1483,7 @@ class DictationRuntime internal constructor(
         handler.post {
             if (sessionLease !== lease || stateMachine.current() != RecordingStateMachine.State.TRANSCRIBING || activeToken != 0) {
                 incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+                clearActiveIncrementalSession(incrementalSession)
                 // Same abandon-without-resetToIdle shape as the other discard paths.
                 cloudLiveAttempt?.takeIf { it.lease === lease }?.let(::cancelCloudLiveAttempt)
                 result.pcmFile?.delete()
@@ -1513,6 +1524,7 @@ class DictationRuntime internal constructor(
             return
         }
         incrementalSession?.abort(IncrementalDecodeStatus.INELIGIBLE_ROUTE)
+        clearActiveIncrementalSession(incrementalSession)
         handler.post {
             if (cloudLiveAttempt !== attempt || sessionLease !== lease || !guard.isCurrent(token)) {
                 // This attempt can never be claimed now (recordingResult was never set and no
@@ -1687,6 +1699,7 @@ class DictationRuntime internal constructor(
         val file = result.pcmFile
         if (file == null) {
             incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            clearActiveIncrementalSession(incrementalSession)
             logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.FALLBACK_CANCELLED)
             reset("No audio captured", token, lease)
             return
@@ -1699,6 +1712,7 @@ class DictationRuntime internal constructor(
         if (isBelowMinimumDuration(file.length(), SAMPLE_RATE)) {
             Log.i(TAG, "Recording below ${MIN_RECORDING_DURATION_MS}ms floor (${file.length()} bytes); discarding")
             incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            clearActiveIncrementalSession(incrementalSession)
             logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.FALLBACK_CANCELLED)
             file.delete()
             result.compressedFile?.delete()
@@ -1748,10 +1762,12 @@ class DictationRuntime internal constructor(
             // exists for.
             useLocal && allowCloudFallback -> {
                 incrementalSession?.abort(IncrementalDecodeStatus.INELIGIBLE_ROUTE)
+                clearActiveIncrementalSession(incrementalSession)
                 transcribeApi(file, token, compressedFile, lease)
             }
             useLocal -> {
                 incrementalSession?.abort(IncrementalDecodeStatus.SKIPPED_MODEL_NOT_READY)
+                clearActiveIncrementalSession(incrementalSession)
                 logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.SKIPPED_MODEL_NOT_READY)
                 compressedFile?.delete()
                 // #408: the model isn't ready and fallback is off -- keep the recording so the
@@ -1762,6 +1778,7 @@ class DictationRuntime internal constructor(
             }
             else -> {
                 incrementalSession?.abort(IncrementalDecodeStatus.INELIGIBLE_ROUTE)
+                clearActiveIncrementalSession(incrementalSession)
                 transcribeApi(file, token, compressedFile, lease)
             }
         }
@@ -1881,21 +1898,21 @@ class DictationRuntime internal constructor(
                 var committedStage: IncrementalLocalStage? = null
 
                 if (incrementalSession != null && onChainFailure == null && prerecordedLive) {
-                    val reconcile = timing.measureLocal(LocalTimingStage.SEGMENTED_PASS) {
-                        incrementalSession.awaitReconciled(
-                            expectedPcmBytes = file.length(),
-                            resultBytesRecorded = bytesRecorded,
-                            stopReason = stopReason,
-                            timing = timing,
-                            checkAbortReason = {
-                                when {
-                                    !guard.isCurrent(token) || shuttingDown -> IncrementalDecodeStatus.FALLBACK_CANCELLED
-                                    transcriberSlot.get() !== incrementalSession.expectedTranscriber -> IncrementalDecodeStatus.FALLBACK_MODEL_CHANGED
-                                    else -> null
-                                }
-                            },
-                        )
-                    }
+                    val reconcileTimingStart = timing?.now()
+                    val reconcile = incrementalSession.awaitReconciled(
+                        expectedPcmBytes = file.length(),
+                        resultBytesRecorded = bytesRecorded,
+                        stopReason = stopReason,
+                        timing = timing,
+                        checkAbortReason = {
+                            when {
+                                !guard.isCurrent(token) || shuttingDown -> IncrementalDecodeStatus.FALLBACK_CANCELLED
+                                transcriberSlot.get() !== incrementalSession.expectedTranscriber -> IncrementalDecodeStatus.FALLBACK_MODEL_CHANGED
+                                else -> null
+                            }
+                        },
+                    )
+                    val reconcileTimingEnd = timing?.now()
                     when (reconcile) {
                         is IncrementalReconcileResult.Committed -> {
                             val matched = transcriberSlot.use { current ->
@@ -1906,6 +1923,13 @@ class DictationRuntime internal constructor(
                                 }
                             }
                             if (matched?.first == true) {
+                                if (timing != null && reconcileTimingStart != null && reconcileTimingEnd != null) {
+                                    val passDuration = (reconcileTimingEnd - reconcileTimingStart).coerceAtLeast(0L)
+                                    timing.addLocalDuration(LocalTimingStage.SEGMENTED_PASS, passDuration)
+                                    reconcile.postStopTimingDecodeMs?.let { decodeMs ->
+                                        timing.addLocalDuration(LocalTimingStage.DECODE, decodeMs.coerceAtMost(passDuration))
+                                    }
+                                }
                                 committedResult = reconcile.text to matched.second
                                 committedStage = reconcile.stage
                             } else {
@@ -2144,6 +2168,7 @@ class DictationRuntime internal constructor(
                 }
             } finally {
                 incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+                clearActiveIncrementalSession(incrementalSession)
                 if (benchCaptureInstrumentationEnabled && localBenchStage != null) {
                     BenchmarkLogger.log(
                         context = context,
