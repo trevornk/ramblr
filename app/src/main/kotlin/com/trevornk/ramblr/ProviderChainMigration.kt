@@ -38,7 +38,7 @@ object ProviderChainMigration {
      * every version between the device's last-applied version and this one, so a device that
      * skipped several app updates still picks up every intermediate mapping in order.
      */
-    private const val MIGRATION_VERSION = 5
+    private const val MIGRATION_VERSION = 6
 
     /**
      * v5 (#401): OpenAI shuts these down 2027-02-26. They are rewritten to
@@ -52,6 +52,24 @@ object ProviderChainMigration {
     private fun isCustomEndpointRetiredId(entry: ProviderChainEntry, modelId: String): Boolean =
         entry.kind == ProviderKind.OPENAI && !entry.baseUrlOverride.isNullOrBlank() &&
             modelId in RETIRED_OPENAI_TRANSCRIPTION_IDS
+
+    /**
+     * v6: `openai/whisper-1` was only ever shipped for the OpenRouter preset, so rewrite it ONLY
+     * on OpenRouter entries (matching [ProviderPresets.OPENROUTER]'s preset id or normalized base
+     * URL) and leave any unrelated custom gateway holding that id untouched.
+     */
+    private const val OPENROUTER_RETIRED_TRANSCRIPTION_ID = "openai/whisper-1"
+
+    private fun isOpenRouterEntry(entry: ProviderChainEntry): Boolean =
+        entry.presetId == ProviderPresets.OPENROUTER.id ||
+            entry.baseUrlOverride?.let(PostProcessor::normalizeBaseUrl) == ProviderPresets.OPENROUTER.baseUrl
+
+    private fun isNonOpenRouterWhisperId(entry: ProviderChainEntry, modelId: String): Boolean =
+        entry.kind == ProviderKind.OPENAI && modelId == OPENROUTER_RETIRED_TRANSCRIPTION_ID &&
+            !isOpenRouterEntry(entry)
+
+    private fun shouldSkipRewrite(entry: ProviderChainEntry, modelId: String): Boolean =
+        isCustomEndpointRetiredId(entry, modelId) || isNonOpenRouterWhisperId(entry, modelId)
 
     /**
      * (provider, old shipped-default model id) -> new shipped-default model id. Only exact
@@ -87,6 +105,10 @@ object ProviderChainMigration {
         // and gpt-4o-mini-transcribe on 2027-02-26. Legacy shared-`model`-field era entries.
         // Custom-endpoint entries are exempt, see [isCustomEndpointRetiredId].
         (ProviderKind.OPENAI to "gpt-4o-mini-transcribe") to TranscriberClient.DEFAULT_MODEL,
+        // v6: gemini-3.5-flash and OpenRouter's openai/whisper-1 removed from the curated catalog.
+        // openai/whisper-1 is gated to OpenRouter entries only, see [isNonOpenRouterWhisperId].
+        (ProviderKind.GEMINI to "gemini-3.5-flash") to GeminiCleanupProvider.DEFAULT_MODEL,
+        (ProviderKind.OPENAI to "openai/whisper-1") to "openai/gpt-transcribe",
     )
 
     /**
@@ -103,6 +125,9 @@ object ProviderChainMigration {
         // v5 (#401)
         (ProviderKind.OPENAI to "whisper-1") to TranscriberClient.DEFAULT_MODEL,
         (ProviderKind.OPENAI to "gpt-4o-mini-transcribe") to TranscriberClient.DEFAULT_MODEL,
+        // v6
+        (ProviderKind.GEMINI to "gemini-3.5-flash") to GeminiTranscriberClient.DEFAULT_MODEL,
+        (ProviderKind.OPENAI to "openai/whisper-1") to "openai/gpt-transcribe",
     )
 
     /** Kinds where [ProviderChainEntry.transcriptionModel] is a meaningful, seedable field --
@@ -131,13 +156,13 @@ object ProviderChainMigration {
     internal fun migrate(chain: ProviderChain): ProviderChain {
         val migratedEntries = chain.entries.map { entry ->
             val replacement = SUPERSEDED_MODELS[entry.kind to entry.model]
-                .takeUnless { isCustomEndpointRetiredId(entry, entry.model) }
+                .takeUnless { shouldSkipRewrite(entry, entry.model) }
             val withModelFixed = if (replacement != null) entry.copy(model = replacement) else entry
             // v3: a non-null transcriptionModel that exactly matches a superseded shipped/seeded
             // default is rewritten too (see SUPERSEDED_TRANSCRIPTION_MODELS' kdoc for why this
             // is a separate map from the `model`-field one).
             val transcriptionReplacement = withModelFixed.transcriptionModel
-                ?.takeUnless { isCustomEndpointRetiredId(withModelFixed, it) }
+                ?.takeUnless { shouldSkipRewrite(withModelFixed, it) }
                 ?.let { SUPERSEDED_TRANSCRIPTION_MODELS[withModelFixed.kind to it] }
             val withTranscriptionFixed =
                 if (transcriptionReplacement != null) withModelFixed.copy(transcriptionModel = transcriptionReplacement)

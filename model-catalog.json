@@ -29,7 +29,7 @@
     "modelId": "gpt-transcribe",
     "displayName": "GPT-Transcribe",
     "costPer1MOutputUsd": 0,
-    "description": "OpenAI's newest ASR model (2026-07) \u2014 more accurate than GPT-4o Transcribe on OpenAI's and independent benchmarks, and 25% cheaper per minute.",
+    "description": "OpenAI's current recommended file-transcription model \u2014 more accurate than GPT-4o Transcribe on OpenAI's and independent benchmarks, and 25% cheaper per minute.",
     "presetId": null
   },
   {
@@ -40,7 +40,7 @@
     "modelId": "gemini-3.5-flash-lite",
     "displayName": "Gemini 3.5 Flash-Lite",
     "costPer1MOutputUsd": 2.5,
-    "description": "Current-generation lite tier (GA July 2026) \u2014 current cleanup pick. Deliberately not used for transcription: it's ~3x slower than 3.1 Flash-Lite on audio input.",
+    "description": "Gemini's lite tier \u2014 current cleanup pick. Deliberately not used for transcription: it's ~3x slower than 3.1 Flash-Lite on audio input.",
     "presetId": null
   },
   {
@@ -52,17 +52,6 @@
     "displayName": "Gemini 3.1 Flash-Lite",
     "costPer1MOutputUsd": 1.5,
     "description": "Recommended for transcription \u2014 much faster than 3.5 Flash-Lite on audio input; improved audio input for ASR. Still fine for cleanup too.",
-    "presetId": null
-  },
-  {
-    "useCase": "BOTH",
-    "tier": "GOOD",
-    "costPer1MInputUsd": 1.5,
-    "provider": "GEMINI",
-    "modelId": "gemini-3.5-flash",
-    "displayName": "Gemini 3.5 Flash",
-    "costPer1MOutputUsd": 9,
-    "description": "Google's documented replacement for 2.5 Flash (which is deprecating) \u2014 meaningfully pricier than Flash-Lite (~4-5x), not a small step up; pick deliberately, not as a default.",
     "presetId": null
   },
   {
@@ -191,10 +180,10 @@
     "tier": "RECOMMENDED",
     "costPer1MInputUsd": 0,
     "provider": "OPENAI",
-    "modelId": "openai/whisper-1",
-    "displayName": "OpenRouter: Whisper-1",
+    "modelId": "openai/gpt-transcribe",
+    "displayName": "OpenRouter: GPT-Transcribe",
     "costPer1MOutputUsd": 0,
-    "description": "OpenRouter's OpenAI-compatible transcription endpoint routed to Whisper-1 \u2014 verified live against Ramblr's real upload (WAV and compressed .m4a) and the prompt vocabulary-biasing param. Default transcription pick for the OpenRouter preset.",
+    "description": "OpenRouter's route to OpenAI's gpt-transcribe \u2014 default transcription pick for the OpenRouter preset (not yet verified live against Ramblr's request shape).",
     "presetId": "openrouter"
   },
   {

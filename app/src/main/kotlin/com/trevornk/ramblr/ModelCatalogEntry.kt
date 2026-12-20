@@ -124,7 +124,7 @@ val BUNDLED_DEFAULT_MODEL_CATALOG: List<ModelCatalogEntry> = listOf(
         provider = ProviderKind.OPENAI,
         modelId = "gpt-transcribe",
         displayName = "GPT-Transcribe",
-        description = "OpenAI's newest ASR model (2026-07) — more accurate than GPT-4o Transcribe on OpenAI's and independent benchmarks, and 25% cheaper per minute.",
+        description = "OpenAI's current recommended file-transcription model — more accurate than GPT-4o Transcribe on OpenAI's and independent benchmarks, and 25% cheaper per minute.",
         tier = ModelTier.RECOMMENDED,
         useCase = ModelUseCase.TRANSCRIPTION,
         costPer1MInputUsd = 0.0, // priced per-minute of audio ($0.0045/min), not per-token
@@ -133,18 +133,15 @@ val BUNDLED_DEFAULT_MODEL_CATALOG: List<ModelCatalogEntry> = listOf(
 
     // --- Gemini: only direct provider that's transcription-capable (multimodal audio-in) as
     // well as cleanup-capable. Cleanup and transcription defaults deliberately DIVERGE here
-    // (2026-08-25): 3.5-flash-lite (GA July 2026) is the current-generation lite tier and the cleanup
-    // RECOMMENDED pick, but it measures ~3x slower than 3.1-flash-lite on audio input, so
-    // 3.1-flash-lite stays the transcription RECOMMENDED pick (and
-    // GeminiTranscriberClient.DEFAULT_MODEL) on purpose -- 3.5-flash-lite is tagged CLEANUP so
-    // the transcription picker never offers the slower model as its default. Note 3.5-flash
-    // still carries a real ~4-5x price jump over the lite tier (not a smooth one-tier step) --
-    // flagged honestly below rather than understated. ---
+    // (2026-08-25): 3.5-flash-lite is the cleanup RECOMMENDED pick, but it measures ~3x slower
+    // than 3.1-flash-lite on audio input, so 3.1-flash-lite stays the transcription RECOMMENDED
+    // pick (and GeminiTranscriberClient.DEFAULT_MODEL) on purpose -- 3.5-flash-lite is tagged
+    // CLEANUP so the transcription picker never offers the slower model as its default. ---
     ModelCatalogEntry(
         provider = ProviderKind.GEMINI,
         modelId = "gemini-3.5-flash-lite",
         displayName = "Gemini 3.5 Flash-Lite",
-        description = "Current-generation lite tier (GA July 2026) — current cleanup pick. Deliberately not used for transcription: it's ~3x slower than 3.1 Flash-Lite on audio input.",
+        description = "Gemini's lite tier — current cleanup pick. Deliberately not used for transcription: it's ~3x slower than 3.1 Flash-Lite on audio input.",
         tier = ModelTier.RECOMMENDED,
         useCase = ModelUseCase.CLEANUP,
         // 2026-08-26 price refresh: $0.30/$2.50 per ai.google.dev's pricing page. The old
@@ -162,16 +159,6 @@ val BUNDLED_DEFAULT_MODEL_CATALOG: List<ModelCatalogEntry> = listOf(
         useCase = ModelUseCase.BOTH,
         costPer1MInputUsd = 0.25,
         costPer1MOutputUsd = 1.50,
-    ),
-    ModelCatalogEntry(
-        provider = ProviderKind.GEMINI,
-        modelId = "gemini-3.5-flash",
-        displayName = "Gemini 3.5 Flash",
-        description = "Google's documented replacement for 2.5 Flash (which is deprecating) — meaningfully pricier than Flash-Lite (~4-5x), not a small step up; pick deliberately, not as a default.",
-        tier = ModelTier.GOOD,
-        useCase = ModelUseCase.BOTH,
-        costPer1MInputUsd = 1.50,
-        costPer1MOutputUsd = 9.00,
     ),
 
     // --- Anthropic: cleanup-only power-user option (Claude has no audio-input capability at
@@ -335,15 +322,15 @@ val BUNDLED_DEFAULT_MODEL_CATALOG: List<ModelCatalogEntry> = listOf(
     ),
 
     // --- OpenRouter preset (#275): OpenAI-compatible multi-model gateway (ProviderKind.OPENAI
-    // under the hood, see ProviderPresets.OPENROUTER), verified live 2026-09-23 -- WAV upload,
-    // Ramblr's real compressed .m4a upload, the prompt vocabulary-biasing param, and chat
-    // completions all confirmed working against the exact request shape TranscriberClient/
-    // PostProcessor send. ---
+    // under the hood, see ProviderPresets.OPENROUTER). Chat completions (and the former
+    // openai/whisper-1 transcription route) were verified live 2026-09-23 against Ramblr's exact
+    // request shape; the replacement openai/gpt-transcribe route below has not been verified live
+    // against Ramblr's request shape yet. ---
     ModelCatalogEntry(
         provider = ProviderKind.OPENAI,
-        modelId = "openai/whisper-1",
-        displayName = "OpenRouter: Whisper-1",
-        description = "OpenRouter's OpenAI-compatible transcription endpoint routed to Whisper-1 — verified live against Ramblr's real upload (WAV and compressed .m4a) and the prompt vocabulary-biasing param. Default transcription pick for the OpenRouter preset.",
+        modelId = "openai/gpt-transcribe",
+        displayName = "OpenRouter: GPT-Transcribe",
+        description = "OpenRouter's route to OpenAI's gpt-transcribe — default transcription pick for the OpenRouter preset (not yet verified live against Ramblr's request shape).",
         tier = ModelTier.RECOMMENDED,
         useCase = ModelUseCase.TRANSCRIPTION,
         costPer1MInputUsd = 0.0, // billed per-minute of audio through OpenRouter's usage-based pricing

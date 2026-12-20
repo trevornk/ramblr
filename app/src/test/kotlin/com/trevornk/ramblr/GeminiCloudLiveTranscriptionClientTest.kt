@@ -75,6 +75,30 @@ class GeminiCloudLiveTranscriptionClientTest {
         assertThrows(IllegalArgumentException::class.java) { factory(vocabulary = (1..1001).map { "term-$it" }) }
     }
 
+    @Test fun `allowed models are accepted and sent in setup while other model ids are rejected`() {
+        for (model in listOf(
+            GeminiCloudLiveTranscriptionClient.DEFAULT_MODEL,
+            GeminiCloudLiveTranscriptionClient.CANDIDATE_MODEL,
+        )) {
+            val socket = GatedWebSocket(gateOn = "\u0000never")
+            val client = FakeWebSocketClient(socket)
+            val session = factory(model = model, httpClient = client, setupTimeoutMs = 30_000)
+                .create(RecordingListener())
+
+            session.connect()
+            client.socketListener!!.onOpen(socket, upgradeResponse())
+            socket.awaitSent(1)
+
+            val body = JSONObject(socket.sent.single()).getJSONObject("setup")
+            assertEquals("models/$model", body.getString("model"))
+            session.cancel()
+        }
+
+        assertThrows(IllegalArgumentException::class.java) {
+            factory(model = "gemini-other-live")
+        }
+    }
+
     @Test fun `handshake gates activity and copied pcm then preserves wire order`() {
         val received = Collections.synchronizedList(mutableListOf<String>())
         val allMessages = CountDownLatch(4)

@@ -114,14 +114,31 @@ object TranscriberClient {
     }
 
     /**
-     * The `language` form part for [language] (#290): the ISO-639-1 field OpenAI, Groq, Open
-     * WebUI and Whisper-based servers all accept to skip auto-detection. Without it, detection
-     * can settle on English for non-English speech, and the model returns English or
-     * English-phonetic text. Null ([DictationLanguage.AUTO]) sends nothing, matching every
-     * pre-#290 build.
+     * The language-hint form part for [language] (#290): skips auto-detection so non-English
+     * speech isn't coerced into English or English-phonetic text. Null ([DictationLanguage.AUTO])
+     * or blank sends nothing, matching every pre-#290 build.
+     *
+     * OpenAI's current `gpt-transcribe` API takes multipart `languages[]` (one part per code)
+     * instead of the singular `language` (never both). Only emit `languages[]` when [model] is in
+     * the `gpt-transcribe` family ([supportsKeywords]) AND [baseUrl] resolves to OpenAI's default
+     * endpoint ([PostProcessor.DEFAULT_BASE_URL]); Groq, OpenRouter, custom endpoints, and older
+     * models keep the singular `language` field.
      */
-    fun languageFormParts(language: String?): List<Pair<String, String>> =
-        if (language.isNullOrBlank()) emptyList() else listOf("language" to language)
+    fun languageFormParts(
+        language: String?,
+        model: String = DEFAULT_MODEL,
+        baseUrl: String = PostProcessor.DEFAULT_BASE_URL,
+    ): List<Pair<String, String>> {
+        if (language.isNullOrBlank()) return emptyList()
+        val effectiveModel = model.ifBlank { DEFAULT_MODEL }
+        val effectiveBaseUrl = PostProcessor.normalizeBaseUrl(baseUrl) ?: PostProcessor.DEFAULT_BASE_URL
+        val fieldName = if (supportsKeywords(effectiveModel) && effectiveBaseUrl == PostProcessor.DEFAULT_BASE_URL) {
+            "languages[]"
+        } else {
+            "language"
+        }
+        return listOf(fieldName to language)
+    }
 
     /**
      * Streams [pcmFile]'s bytes into the multipart upload as a WAV file without ever holding the
@@ -146,17 +163,18 @@ object TranscriberClient {
         language: String? = null,
         callback: (Result) -> Unit,
     ) {
+        val effectiveModel = model.ifBlank { DEFAULT_MODEL }
         val bodyBuilder = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
-            .addFormDataPart("model", model.ifBlank { DEFAULT_MODEL })
-        for ((name, value) in languageFormParts(language)) {
+            .addFormDataPart("model", effectiveModel)
+        for ((name, value) in languageFormParts(language, effectiveModel, baseUrl)) {
             bodyBuilder.addFormDataPart(name, value)
         }
         // #114 part 1: bias decoding toward vocabulary the user has taught Ramblr (project
         // names/jargon), the same terms already interpolated into cleanup-stage prompts (see
         // PostProcessor.vocabularyClause). Sent as structured `keywords[]` parts on models that
         // support them, else as the legacy comma-joined `prompt` -- see [vocabularyFormParts].
-        for ((name, value) in vocabularyFormParts(model.ifBlank { DEFAULT_MODEL }, vocabularyTerms)) {
+        for ((name, value) in vocabularyFormParts(effectiveModel, vocabularyTerms)) {
             bodyBuilder.addFormDataPart(name, value)
         }
         val (filename, filePart) = uploadPart(pcmFile, compressedFile)

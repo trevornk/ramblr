@@ -291,4 +291,105 @@ class ProviderChainMigrationTest {
         val migrated = ProviderChainMigration.migrate(chain)
         assertEquals("gpt-5.4-nano", migrated.entries[0].model)
     }
+
+    // --- v6: gemini-3.5-flash and OpenRouter openai/whisper-1 removed from curated catalog ---
+
+    @Test fun `v6 rewrites gemini-3-5-flash to the separate cleanup and transcription defaults`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash", transcriptionModel = "gemini-3.5-flash"),
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash", transcriptionModel = null),
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash-lite", transcriptionModel = "gemini-3.5-flash"),
+        ))
+        val migrated = ProviderChainMigration.migrate(chain)
+
+        assertEquals(GeminiCleanupProvider.DEFAULT_MODEL, migrated.entries[0].model)
+        assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, migrated.entries[0].transcriptionModel)
+        assertEquals(GeminiCleanupProvider.DEFAULT_MODEL, migrated.entries[1].model)
+        assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, migrated.entries[1].transcriptionModel)
+        assertEquals("gemini-3.5-flash-lite", migrated.entries[2].model)
+        assertEquals(GeminiTranscriberClient.DEFAULT_MODEL, migrated.entries[2].transcriptionModel)
+    }
+
+    @Test fun `v6 rewrites OpenRouter openai whisper-1 to openai gpt-transcribe when gated by presetId or base URL`() {
+        val chain = ProviderChain(listOf(
+            // Current preset entry (presetId + baseUrlOverride)
+            ProviderChainEntry(
+                ProviderKind.OPENAI, "openai/gpt-oss-120b",
+                baseUrlOverride = ProviderPresets.OPENROUTER.baseUrl,
+                presetId = ProviderPresets.OPENROUTER.id,
+                transcriptionModel = "openai/whisper-1",
+            ),
+            // Preset entry with model field holding the old id
+            ProviderChainEntry(
+                ProviderKind.OPENAI, "openai/whisper-1",
+                baseUrlOverride = "https://mirror.example/v1",
+                presetId = ProviderPresets.OPENROUTER.id,
+                transcriptionModel = "openai/whisper-1",
+            ),
+            // Pre-#275 manual OpenRouter entry (no presetId, OpenRouter base URL with trailing slash)
+            ProviderChainEntry(
+                ProviderKind.OPENAI, "openai/whisper-1",
+                baseUrlOverride = "${ProviderPresets.OPENROUTER.baseUrl}/",
+                presetId = null,
+                transcriptionModel = "openai/whisper-1",
+            ),
+        ))
+        val migrated = ProviderChainMigration.migrate(chain)
+
+        assertEquals("openai/gpt-oss-120b", migrated.entries[0].model)
+        assertEquals("openai/gpt-transcribe", migrated.entries[0].transcriptionModel)
+        assertEquals("openai/gpt-transcribe", migrated.entries[1].model)
+        assertEquals("openai/gpt-transcribe", migrated.entries[1].transcriptionModel)
+        assertEquals("openai/gpt-transcribe", migrated.entries[2].model)
+        assertEquals("openai/gpt-transcribe", migrated.entries[2].transcriptionModel)
+    }
+
+    @Test fun `v6 leaves openai whisper-1 untouched outside OpenRouter and leaves unrelated custom ids untouched`() {
+        val chain = ProviderChain(listOf(
+            // Default OpenAI endpoint (not OpenRouter)
+            ProviderChainEntry(ProviderKind.OPENAI, "openai/whisper-1", transcriptionModel = "openai/whisper-1"),
+            // Groq preset
+            ProviderChainEntry(
+                ProviderKind.OPENAI, "openai/whisper-1",
+                baseUrlOverride = ProviderPresets.GROQ.baseUrl,
+                presetId = ProviderPresets.GROQ.id,
+                transcriptionModel = "openai/whisper-1",
+            ),
+            // Unrelated custom OpenAI-compatible gateway
+            ProviderChainEntry(
+                ProviderKind.OPENAI, "openai/whisper-1",
+                baseUrlOverride = "https://proxy.example.com/v1",
+                transcriptionModel = "openai/whisper-1",
+            ),
+            // Wrong provider kind
+            ProviderChainEntry(ProviderKind.OPENAI, "gemini-3.5-flash", transcriptionModel = "my-custom-asr"),
+            ProviderChainEntry(ProviderKind.GEMINI, "my-custom-gemini", transcriptionModel = "my-custom-gemini-asr"),
+        ))
+        assertEquals(chain, ProviderChainMigration.migrate(chain))
+    }
+
+    @Test fun `v6 is idempotent`() {
+        val chain = ProviderChain(listOf(
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-3.5-flash", transcriptionModel = "gemini-3.5-flash"),
+            ProviderChainEntry(
+                ProviderKind.OPENAI, "openai/whisper-1",
+                baseUrlOverride = ProviderPresets.OPENROUTER.baseUrl,
+                presetId = ProviderPresets.OPENROUTER.id,
+                transcriptionModel = "openai/whisper-1",
+            ),
+        ))
+        val once = ProviderChainMigration.migrate(chain)
+        assertEquals(once, ProviderChainMigration.migrate(once))
+    }
+
+    @Test fun `bundled catalog no longer lists v6 removed models and offers openai gpt-transcribe for OpenRouter`() {
+        val geminiIds = BUNDLED_DEFAULT_MODEL_CATALOG.filter { it.provider == ProviderKind.GEMINI }.map { it.modelId }
+        assertEquals(false, "gemini-3.5-flash" in geminiIds)
+
+        val openRouterIds = BUNDLED_DEFAULT_MODEL_CATALOG
+            .filter { it.provider == ProviderKind.OPENAI && it.presetId == ProviderPresets.OPENROUTER.id }
+            .map { it.modelId }
+        assertEquals(false, "openai/whisper-1" in openRouterIds)
+        assertEquals(true, "openai/gpt-transcribe" in openRouterIds)
+    }
 }
