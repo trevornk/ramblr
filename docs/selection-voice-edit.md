@@ -7,7 +7,7 @@ Select up to 1,000 characters in an editable field and open Ramblr from Android�
 - **Speech recognition stays on-device.** Ramblr transcribes your spoken instruction locally with your selected installed on-device speech model (or the first installed model if none is selected). No audio is ever uploaded.
 - **Rewriting uses your configured cloud cleanup provider chain.** After the instruction is recognized, Ramblr sends the selected text and the recognized instruction text to your enabled, cleanup-capable cloud providers (OpenAI, Anthropic, Gemini, or OmniRoute) in chain order, failing over through the existing cleanup waterfall. On-device (`LOCAL`) cleanup entries are never used by this flow.
 - **Separate, revocable one-time consent.** Before any selected text can leave the device, Ramblr asks once with the destination host name (separate from dictation and translation consent). You can grant or revoke this consent at any time in **Settings → Cloud providers → Mix and match → Edit selected text by voice (sends text to your cloud provider)** (off by default).
-- **Nothing is stored.** Ramblr writes no History rows, no benchmark or quality logs, and no logcat entries containing the selection, spoken instruction, or model output. Nothing is copied to the clipboard unless you explicitly tap **Apply (copy)**, which marks the clip as sensitive (`android.content.extra.IS_SENSITIVE`).
+- **Nothing is stored.** Ramblr writes no History rows, no benchmark or quality logs, and no logcat entries containing the selection, spoken instruction, or model output. Nothing is replaced or copied to the clipboard unless you explicitly tap **Apply**, which returns the edit to the host and places a backup copy on the clipboard marked as sensitive (`android.content.extra.IS_SENSITIVE`).
 - **Prompt and tag format.** Output framing uses prompt instructions and `<rewrite>...</rewrite>` XML-style tags (with closing tags escaped inside `<instruction>` and `<selection>` blocks). Provider JSON-schema structured-output mode is out of scope; existing provider request builders are unchanged.
 
 ## Prerequisites and failure behavior
@@ -35,13 +35,11 @@ Cloud dictation’s verbatim fidelity guard is disabled for voice edits because 
 
 ## Review and Apply semantics
 
-The voice option requires an Android result caller and an explicit editable declaration (`EXTRA_PROCESS_TEXT_READONLY == false`); Android omits its text-processing menu for password fields.
-
-Android’s text-processing result carries no stable field or selection identity, so host-managed replacement cannot guarantee that the original selection is still intact when a voice session finishes. Hosts that honor `RESULT_OK` replacement are deliberately not used by this flow:
+The voice option requires an Android result caller and an explicit editable declaration (`EXTRA_PROCESS_TEXT_READONLY == false`); Android omits its text-processing menu for password fields. Read-only hosts are never offered **Edit by voice**, and if one is somehow reached it falls back to clipboard-only (`RESULT_CANCELED`).
 
 - The preview shows **Original**, **Proposed**, and any warnings inside a `FLAG_SECURE` window.
-- **Apply (copy)** writes the reviewed proposal to the system clipboard marked as sensitive and returns `RESULT_CANCELED`. Return to your editor to paste manually and use the editor’s Undo if needed.
-- **Cancel**, leaving the activity, backgrounding (`onPause`), or a configuration change (such as rotation) cancels any in-flight capture or cloud request, drops late results, and discards the session without changing the clipboard or editor.
+- **Apply** replaces the selection in place via the host’s standard text-processing result (`RESULT_OK` with `EXTRA_PROCESS_TEXT`), matching the cleanup-style path, and also places a backup copy on the system clipboard marked as sensitive (`android.content.extra.IS_SENSITIVE`). Use the host editor’s Undo to restore the original selection.
+- **Cancel**, declining consent, any capture or cloud failure, timeout, configuration change (such as rotation), backgrounding (`onPause`), or a locked device cancels any in-flight capture or cloud request, drops late results, and returns `RESULT_CANCELED` with no replacement and without changing the clipboard or editor.
 
 ## Dedicated emulator proof
 

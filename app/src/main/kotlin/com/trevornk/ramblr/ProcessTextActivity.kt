@@ -61,6 +61,7 @@ class ProcessTextActivity : Activity() {
 
     private var voice: SelectionVoiceDialog? = null
     private var voiceEntered = false
+    private var voiceReadOnly = true
     private var resumed = false
 
     /** Set once the user backs out or the Activity is destroyed: a callback that arrives after
@@ -195,11 +196,38 @@ class ProcessTextActivity : Activity() {
     private fun enterVoice(selection: String) {
         if (!canUseVoice()) return cancelAndFinish()
         voiceEntered = true
+        voiceReadOnly = intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
         setResult(RESULT_CANCELED)
         stripSelection()
         dismissDialogs()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        voice = SelectionVoiceDialog(this, selection, ::canUseVoice, ::cancelAndFinish).also { it.show() }
+        voice = SelectionVoiceDialog(
+            this,
+            selection,
+            ::canUseVoice,
+            ::deliverVoiceEdit,
+            ::cancelAndFinish,
+        ).also { it.show() }
+    }
+
+    internal fun deliverVoiceEdit(text: String) {
+        when (SelectionVoiceEdit.deliveryFor(voiceReadOnly, canUseVoice())) {
+            VoiceDelivery.CANCELED -> cancelAndFinish()
+            VoiceDelivery.CLIPBOARD_ONLY -> {
+                abandoned = true
+                voice?.close()
+                voice = null
+                setResult(RESULT_CANCELED)
+                finish()
+            }
+            VoiceDelivery.REPLACE_IN_HOST -> {
+                abandoned = true
+                voice?.close()
+                voice = null
+                setResult(RESULT_OK, Intent().putExtra(Intent.EXTRA_PROCESS_TEXT, text))
+                finish()
+            }
+        }
     }
 
     private fun stripSelection() {

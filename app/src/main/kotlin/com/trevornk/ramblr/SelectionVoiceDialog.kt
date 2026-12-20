@@ -17,11 +17,12 @@ import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
-/** Main-thread owner of consent, capture, cloud rewrite, and reviewed copy (#429). */
+/** Main-thread owner of consent, capture, cloud rewrite, and reviewed delivery (#429). */
 internal class SelectionVoiceDialog(
     private val activity: ProcessTextActivity,
     private var selection: String,
     private val canApply: () -> Boolean,
+    private val deliver: (String) -> Unit,
     private val finish: () -> Unit,
 ) {
     private val handler = Handler(Looper.getMainLooper())
@@ -266,8 +267,12 @@ internal class SelectionVoiceDialog(
             setView(comparison)
             setPositiveButton(R.string.selection_voice_apply) { review, _ ->
                 if (review === dialog && !closed) {
-                    if (canApply()) copy(proposed)
-                    finish()
+                    if (canApply()) {
+                        copy(proposed)
+                        deliver(proposed)
+                    } else {
+                        finish()
+                    }
                 }
             }
         }
