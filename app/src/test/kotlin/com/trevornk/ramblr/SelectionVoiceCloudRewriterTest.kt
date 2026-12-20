@@ -6,6 +6,7 @@ import com.trevornk.ramblr.SelectionVoiceCloudUnavailableReason.CLOUD_DISABLED
 import com.trevornk.ramblr.SelectionVoiceCloudUnavailableReason.NO_CLOUD_PROVIDER
 import com.trevornk.ramblr.SelectionVoiceCloudUnavailableReason.NO_KEY
 import com.trevornk.ramblr.SelectionVoiceRewriteFailureReason.BLOCKED_BY_GUARD
+import com.trevornk.ramblr.SelectionVoiceRewriteFailureReason.CONSENT_REQUIRED
 import com.trevornk.ramblr.SelectionVoiceRewriteFailureReason.NO_CHANGE
 import com.trevornk.ramblr.SelectionVoiceRewriteFailureReason.NO_USABLE_REPLY
 import com.trevornk.ramblr.SelectionVoiceRewriteFailureReason.PROVIDER_FAILED
@@ -95,7 +96,9 @@ class SelectionVoiceCloudRewriterTest {
             selection = "The meeting is on 2027-01-12 and your reply is due by 2027-01-15.",
             instruction = "shorten this but keep both dates",
             chain = ProviderChain(listOf(openai)),
-            credentialLookup = { "sk-test" },
+            consentGranted = { true },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
             transport = transport,
             onResult = results::add,
         )
@@ -123,7 +126,9 @@ class SelectionVoiceCloudRewriterTest {
             selection = "Send the report.",
             instruction = "make this friendlier",
             chain = ProviderChain(listOf(openai, openai2)),
-            credentialLookup = { "sk-test" },
+            consentGranted = { true },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
             transport = transport,
             onResult = results::add,
         )
@@ -140,7 +145,9 @@ class SelectionVoiceCloudRewriterTest {
             selection = "Send the report.",
             instruction = "make this friendlier",
             chain = ProviderChain(listOf(openai)),
-            credentialLookup = { "sk-test" },
+            consentGranted = { true },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
             transport = transport,
             onResult = results::add,
         )
@@ -156,7 +163,9 @@ class SelectionVoiceCloudRewriterTest {
             selection = "Send the report.",
             instruction = "make this friendlier",
             chain = ProviderChain(listOf(openai)),
-            credentialLookup = { "sk-test" },
+            consentGranted = { true },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
             transport = transport,
             onResult = results::add,
         )
@@ -172,7 +181,9 @@ class SelectionVoiceCloudRewriterTest {
             selection = "The meeting is on 2027-01-12 and your reply is due by 2027-01-15.",
             instruction = "shorten this but keep both dates",
             chain = ProviderChain(listOf(openai)),
-            credentialLookup = { "sk-test" },
+            consentGranted = { true },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
             transport = dropTransport,
             onResult = dropResults::add,
         )
@@ -186,11 +197,122 @@ class SelectionVoiceCloudRewriterTest {
             selection = "Send the report.",
             instruction = "make this friendlier",
             chain = ProviderChain(listOf(openai)),
-            credentialLookup = { "sk-test" },
+            consentGranted = { true },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
             transport = sameTransport,
             onResult = sameResults::add,
         )
         assertEquals(listOf(Failure(NO_CHANGE)), sameResults)
+    }
+
+    @Test fun rewriteRefusesNetworkCallWhenConsentNotGrantedBeforeEnqueue() {
+        var transportCalls = 0
+        val executor = PendingExecutor()
+        val transport = CleanupHttpTransport { _, _, _, _, _, _ -> transportCalls++ }
+        val results = mutableListOf<SelectionVoiceRewriteResult>()
+
+        SelectionVoiceCloudRewriter.rewrite(
+            selection = "Send the report.",
+            instruction = "make this friendlier",
+            chain = ProviderChain(listOf(openai)),
+            consentGranted = { false },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
+            transport = transport,
+            executor = executor,
+            onResult = results::add,
+        )
+        executor.runAll()
+
+        assertEquals(0, transportCalls)
+        assertEquals(listOf(Failure(CONSENT_REQUIRED)), results)
+    }
+
+    @Test fun rewriteRefusesNetworkCallWhenConsentRevokedBeforeExecutorRuns() {
+        var consent = true
+        var transportCalls = 0
+        val executor = PendingExecutor()
+        val transport = CleanupHttpTransport { _, _, _, _, _, _ -> transportCalls++ }
+        val results = mutableListOf<SelectionVoiceRewriteResult>()
+
+        SelectionVoiceCloudRewriter.rewrite(
+            selection = "Send the report.",
+            instruction = "make this friendlier",
+            chain = ProviderChain(listOf(openai)),
+            consentGranted = { consent },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
+            transport = transport,
+            executor = executor,
+            onResult = results::add,
+        )
+
+        consent = false
+        executor.runAll()
+
+        assertEquals(0, transportCalls)
+        assertEquals(listOf(Failure(CONSENT_REQUIRED)), results)
+    }
+
+    @Test fun rewriteDoesNotBorrowLegacyKeyForNonBlankIdEntry() {
+        val groqNoKey = ProviderChainEntry(
+            kind = ProviderKind.OPENAI,
+            model = "llama-3.3-70b",
+            baseUrlOverride = "https://api.groq.com/openai/v1",
+            id = "groq-1",
+        )
+        var transportCalls = 0
+        val transport = CleanupHttpTransport { _, _, _, _, _, _ -> transportCalls++ }
+        val results = mutableListOf<SelectionVoiceRewriteResult>()
+
+        SelectionVoiceCloudRewriter.rewrite(
+            selection = "Send the report.",
+            instruction = "make this friendlier",
+            chain = ProviderChain(listOf(groqNoKey)),
+            consentGranted = { true },
+            credentialLookup = { "sk-legacy-openai" },
+            entryCredentialLookup = { "" },
+            transport = transport,
+            onResult = results::add,
+        )
+
+        assertEquals(0, transportCalls)
+        assertEquals(listOf(Failure(PROVIDER_FAILED)), results)
+    }
+
+    @Test fun rewriteUsesLegacyKeyOnlyForBlankIdEntryAndPerEntryKeyForIdEntry() {
+        val groqNoKey = ProviderChainEntry(
+            kind = ProviderKind.OPENAI,
+            model = "llama-3.3-70b",
+            baseUrlOverride = "https://api.groq.com/openai/v1",
+            id = "groq-1",
+        )
+        val blankIdOpenAi = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "")
+        val seenUrls = mutableListOf<String>()
+        val seenAuthHeaders = mutableListOf<String?>()
+        val transport = CleanupHttpTransport { url, headers, _, _, _, callback ->
+            seenUrls += url
+            seenAuthHeaders += headers["Authorization"]
+            callback(openAiOk("<rewrite>Could you please send the report?</rewrite>"))
+        }
+        val results = mutableListOf<SelectionVoiceRewriteResult>()
+
+        SelectionVoiceCloudRewriter.rewrite(
+            selection = "Send the report.",
+            instruction = "make this friendlier",
+            chain = ProviderChain(listOf(groqNoKey, blankIdOpenAi)),
+            consentGranted = { true },
+            credentialLookup = { kind -> if (kind == ProviderKind.OPENAI) "sk-legacy-openai" else "" },
+            entryCredentialLookup = { "" },
+            transport = transport,
+            onResult = results::add,
+        )
+
+        assertEquals(listOf(Proposal("Could you please send the report?")), results)
+        assertEquals(1, seenUrls.size)
+        assertTrue(seenUrls.single().contains("api.openai.com"))
+        assertEquals(listOf("Bearer sk-legacy-openai"), seenAuthHeaders)
     }
 
     @Test fun cancelledRequestBeforeTransportRepliesDropsLateResult() {
@@ -205,7 +327,9 @@ class SelectionVoiceCloudRewriterTest {
             selection = "Send the report.",
             instruction = "make this friendlier",
             chain = ProviderChain(listOf(openai)),
-            credentialLookup = { "sk-test" },
+            consentGranted = { true },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
             transport = transport,
             onResult = results::add,
         )
@@ -219,6 +343,39 @@ class SelectionVoiceCloudRewriterTest {
         assertTrue(results.isEmpty())
     }
 
+    @Test fun cancelledRequestRightBeforeProcessProviderChainSurvivesBeginWorkAndMakesNoTransportCall() {
+        val executor = PendingExecutor()
+        var transportCalls = 0
+        val transport = CleanupHttpTransport { _, _, _, _, _, _ -> transportCalls++ }
+        val results = mutableListOf<SelectionVoiceRewriteResult>()
+        var requestRef: SelectionVoiceRewriteRequest? = null
+        var consentChecks = 0
+
+        val request = SelectionVoiceCloudRewriter.rewrite(
+            selection = "Send the report.",
+            instruction = "make this friendlier",
+            chain = ProviderChain(listOf(openai)),
+            consentGranted = {
+                consentChecks++
+                // Cancel after the executor's initial isCancelled() check, right before
+                // PostProcessor.processProviderChain -> CleanupWaterfallExecutor.execute -> beginWork().
+                if (consentChecks == 2) requestRef?.cancel()
+                true
+            },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
+            transport = transport,
+            executor = executor,
+            onResult = results::add,
+        )
+        requestRef = request
+        executor.runAll()
+
+        assertTrue(request.isCancelled())
+        assertEquals(0, transportCalls)
+        assertTrue(results.isEmpty())
+    }
+
     @Test fun cancelledRequestAfterDeliveryQueuedRevokesPostedCallback() {
         val delivery = PendingExecutor()
         val transport = CleanupHttpTransport { _, _, _, _, _, callback ->
@@ -229,7 +386,9 @@ class SelectionVoiceCloudRewriterTest {
             selection = "Send the report.",
             instruction = "make this friendlier",
             chain = ProviderChain(listOf(openai)),
-            credentialLookup = { "sk-test" },
+            consentGranted = { true },
+            credentialLookup = { "" },
+            entryCredentialLookup = { "sk-test" },
             transport = transport,
             delivery = delivery,
             onResult = results::add,

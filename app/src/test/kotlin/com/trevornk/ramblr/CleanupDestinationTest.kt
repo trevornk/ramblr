@@ -135,4 +135,64 @@ class CanFallBackToCloudCleanupTest {
         assertNull(CleanupDestination.firstCloudEntry(c))
         assertNull(CleanupDestination.firstCloudTranscription(c))
     }
+
+    @Test fun `cloudHosts lists all distinct cloud hosts in failover order skipping local and disabled entries`() {
+        val c = chain(
+            ProviderChainEntry(ProviderKind.LOCAL, "m"),
+            ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", enabled = false),
+            ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", useForCleanup = false),
+            ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini"),
+            ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini"), // duplicate host api.openai.com
+            ProviderChainEntry(ProviderKind.OPENAI, "llama-3", baseUrlOverride = "https://api.groq.com/openai/v1"),
+            ProviderChainEntry(ProviderKind.ANTHROPIC, "claude-haiku-4-5"),
+            ProviderChainEntry(ProviderKind.GEMINI, "gemini-2.5-flash"),
+        )
+        assertEquals(
+            listOf(
+                "api.openai.com",
+                "api.groq.com",
+                "api.anthropic.com",
+                "generativelanguage.googleapis.com",
+            ),
+            CleanupDestination.cloudHosts(c),
+        )
+        assertEquals(
+            "api.openai.com, api.groq.com, api.anthropic.com, generativelanguage.googleapis.com",
+            CleanupDestination.consentHostsSummary(c),
+        )
+    }
+
+    @Test fun `consentHostsSummary falls back to default OpenAI host when local-only`() {
+        val c = chain(ProviderChainEntry(ProviderKind.LOCAL, "m"))
+        assertEquals(emptyList<String>(), CleanupDestination.cloudHosts(c))
+        assertEquals("api.openai.com", CleanupDestination.consentHostsSummary(c))
+    }
+
+    @Test fun `selectionVoiceCloudSubtitleFor names all distinct fallback hosts`() {
+        val multi = SelectionVoiceCloudPlan.Ready(
+            chain(
+                ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini"),
+                ProviderChainEntry(ProviderKind.ANTHROPIC, "claude-haiku-4-5"),
+                ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini"),
+            )
+        )
+        val onMulti = CloudProviderActivity.selectionVoiceCloudSubtitleFor(consentGranted = true, plan = multi)
+        assertEquals(
+            "On — may send selected text and your spoken edit to api.openai.com, api.anthropic.com (in fallback order)",
+            onMulti,
+        )
+        val offMulti = CloudProviderActivity.selectionVoiceCloudSubtitleFor(consentGranted = false, plan = multi)
+        assertEquals(
+            "Off — Ramblr will ask before sending selected text to api.openai.com, api.anthropic.com",
+            offMulti,
+        )
+
+        val single = SelectionVoiceCloudPlan.Ready(
+            chain(ProviderChainEntry(ProviderKind.GEMINI, "gemini-2.5-flash"))
+        )
+        assertEquals(
+            "On — sends selected text and your spoken edit to generativelanguage.googleapis.com",
+            CloudProviderActivity.selectionVoiceCloudSubtitleFor(consentGranted = true, plan = single),
+        )
+    }
 }

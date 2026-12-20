@@ -139,7 +139,7 @@ class CloudProviderActivity : BaseSettingsActivity() {
 
         selectionVoiceCloudSwitch = MaterialSwitch(this).apply { isClickable = false }
         val selectionVoiceRow = settingsRow(
-            "Edit selected text by voice (sends text to your cloud provider)",
+            "Edit selected text by voice (sends text to your cloud providers)",
             selectionVoiceCloudSubtitle(),
             selectionVoiceCloudSwitch,
         ) { onToggleSelectionVoiceCloud(!selectionVoiceCloudSwitch.isChecked) }
@@ -804,23 +804,11 @@ class CloudProviderActivity : BaseSettingsActivity() {
         refresh()
     }
 
-    private fun selectionVoiceCloudSubtitle(): String {
-        if (!SelectionVoiceCloudConsent.isGranted(this)) {
-            return "Off — Ramblr will ask before sending selected text to a cloud provider"
-        }
-        return when (val plan = SelectionVoiceCloudRewriter.plan(this)) {
-            is SelectionVoiceCloudPlan.Ready ->
-                "On — sends selected text and your spoken edit to ${CleanupDestination.consentHost(plan.chain)}"
-            is SelectionVoiceCloudPlan.Unavailable -> when (plan.reason) {
-                SelectionVoiceCloudUnavailableReason.CLOUD_DISABLED ->
-                    "On, but cloud cleanup above is turned off"
-                SelectionVoiceCloudUnavailableReason.NO_CLOUD_PROVIDER ->
-                    "On, but no cloud cleanup provider is configured yet"
-                SelectionVoiceCloudUnavailableReason.NO_KEY ->
-                    "On, but no key is set for a cloud cleanup provider yet"
-            }
-        }
-    }
+    private fun selectionVoiceCloudSubtitle(): String =
+        selectionVoiceCloudSubtitleFor(
+            consentGranted = SelectionVoiceCloudConsent.isGranted(this),
+            plan = SelectionVoiceCloudRewriter.plan(this),
+        )
 
     private fun onToggleSelectionVoiceCloud(enabled: Boolean) {
         if (enabled) SelectionVoiceCloudConsent.grant(this) else SelectionVoiceCloudConsent.revoke(this)
@@ -867,6 +855,40 @@ class CloudProviderActivity : BaseSettingsActivity() {
          *  really configurable/removable here at all. */
         fun subtitle(context: android.content.Context): String =
             subtitleFor(ProviderChainStore.load(context))
+
+        /** Pure half of [selectionVoiceCloudSubtitle], naming every distinct cloud host in [plan]
+         *  when ready so fallback providers are disclosed alongside the primary provider. */
+        internal fun selectionVoiceCloudSubtitleFor(
+            consentGranted: Boolean,
+            plan: SelectionVoiceCloudPlan,
+        ): String {
+            if (!consentGranted) {
+                return when (plan) {
+                    is SelectionVoiceCloudPlan.Ready ->
+                        "Off — Ramblr will ask before sending selected text to ${CleanupDestination.consentHostsSummary(plan.chain)}"
+                    is SelectionVoiceCloudPlan.Unavailable ->
+                        "Off — Ramblr will ask before sending selected text to your cloud providers"
+                }
+            }
+            return when (plan) {
+                is SelectionVoiceCloudPlan.Ready -> {
+                    val hosts = CleanupDestination.cloudHosts(plan.chain)
+                    if (hosts.size > 1) {
+                        "On — may send selected text and your spoken edit to ${hosts.joinToString(", ")} (in fallback order)"
+                    } else {
+                        "On — sends selected text and your spoken edit to ${CleanupDestination.consentHostsSummary(plan.chain)}"
+                    }
+                }
+                is SelectionVoiceCloudPlan.Unavailable -> when (plan.reason) {
+                    SelectionVoiceCloudUnavailableReason.CLOUD_DISABLED ->
+                        "On, but cloud cleanup above is turned off"
+                    SelectionVoiceCloudUnavailableReason.NO_CLOUD_PROVIDER ->
+                        "On, but no cloud cleanup provider is configured yet"
+                    SelectionVoiceCloudUnavailableReason.NO_KEY ->
+                        "On, but no key is set for a cloud cleanup provider yet"
+                }
+            }
+        }
 
         /** Pure half of [subtitle], split out so the LOCAL-filtering logic is unit-testable
          *  without a [android.content.Context]/SharedPreferences. */

@@ -44,6 +44,21 @@ object CleanupDestination {
     fun consentHost(chain: ProviderChain): String =
         firstCloudEntry(chain)?.let { hostFor(it) } ?: PostProcessor.destinationHost(PostProcessor.DEFAULT_BASE_URL)
 
+    /** All distinct network hosts cloud cleanup may contact in [chain], in failover order
+     *  (skipping LOCAL, disabled, and cleanup-opted-out entries via [ProviderChain.capableEntriesFor]). */
+    fun cloudHosts(chain: ProviderChain): List<String> =
+        chain.capableEntriesFor(needsTranscription = false)
+            .filter { it.kind != ProviderKind.LOCAL }
+            .map(::hostFor)
+            .distinct()
+
+    /** Formatted list of all distinct cloud hosts [chain] may send text to (e.g.
+     *  "api.openai.com" or "api.openai.com, api.anthropic.com"), falling back to the default
+     *  OpenAI host when no cloud entry exists. */
+    fun consentHostsSummary(chain: ProviderChain): String =
+        cloudHosts(chain).ifEmpty { listOf(PostProcessor.destinationHost(PostProcessor.DEFAULT_BASE_URL)) }
+            .joinToString(", ")
+
     /** The "<provider> · <model>" detail for the Cleanup row's "Cloud · …" subtitle. */
     fun cloudSubtitleDetail(chain: ProviderChain): String {
         val entry = firstCloudEntry(chain)

@@ -48,15 +48,30 @@ internal class SelectionVoiceDialog(
         }
         readyChain = ready.chain
         if (!SelectionVoiceCloudConsent.isGranted(activity)) {
-            showConsent(CleanupDestination.consentHost(ready.chain))
+            showConsent(CleanupDestination.cloudHosts(ready.chain))
             return
         }
         showInstructions()
     }
 
-    private fun showConsent(host: String) {
-        showDialog(activity.getString(R.string.selection_voice_consent_title, host)) {
-            setMessage(activity.getString(R.string.selection_voice_consent_body, host))
+    private fun showConsent(hosts: List<String>) {
+        val summary = if (hosts.isEmpty()) {
+            CleanupDestination.consentHost(readyChain ?: ProviderChain(emptyList()))
+        } else {
+            hosts.joinToString(", ")
+        }
+        val title = if (hosts.size > 1) {
+            activity.getString(R.string.selection_voice_consent_title_multiple)
+        } else {
+            activity.getString(R.string.selection_voice_consent_title, summary)
+        }
+        val body = if (hosts.size > 1) {
+            activity.getString(R.string.selection_voice_consent_body_multiple, summary)
+        } else {
+            activity.getString(R.string.selection_voice_consent_body, summary)
+        }
+        showDialog(title) {
+            setMessage(body)
             setPositiveButton(R.string.selection_voice_consent_allow) { _, _ ->
                 if (closed || !canApply()) return@setPositiveButton finish()
                 SelectionVoiceCloudConsent.grant(activity)
@@ -83,7 +98,10 @@ internal class SelectionVoiceDialog(
             if (capture === take) {
                 take.cancel()
                 capture = null
-                showFailure(R.string.selection_voice_timeout)
+                if (!closed) {
+                    if (canApply()) showFailure(R.string.selection_voice_timeout)
+                    else finish()
+                }
             }
         }, CAPTURE_TIMEOUT_MS)
         take.start(
@@ -132,6 +150,15 @@ internal class SelectionVoiceDialog(
             showFailure(R.string.selection_voice_no_speech)
             return
         }
+        val appContext = activity.applicationContext
+        if (!SelectionVoiceCloudConsent.isGranted(appContext)) {
+            showFailure(R.string.selection_voice_consent_required)
+            return
+        }
+        if (!CloudFeatureToggle.cleanupEnabled(appContext)) {
+            showFailure(R.string.selection_voice_cloud_disabled)
+            return
+        }
         val chain = readyChain ?: when (val plan = SelectionVoiceCloudRewriter.plan(activity)) {
             is SelectionVoiceCloudPlan.Ready -> plan.chain
             is SelectionVoiceCloudPlan.Unavailable -> {
@@ -148,19 +175,28 @@ internal class SelectionVoiceDialog(
 
         val original = selection
         val request = SelectionVoiceCloudRewriter.rewrite(
-            context = activity.applicationContext,
+            context = appContext,
             selection = original,
             instruction = instruction,
             chain = chain,
+            consentGranted = {
+                SelectionVoiceCloudConsent.isGranted(appContext) &&
+                    CloudFeatureToggle.cleanupEnabled(appContext)
+            },
             executor = executor,
             delivery = mainDelivery,
         ) { result ->
             rewrite = null
+            shutdownRewriteExecutor()
             handler.removeCallbacksAndMessages(null)
-            if (!closed && canApply()) {
-                when (result) {
-                    is SelectionVoiceRewriteResult.Proposal -> showPreview(result.text, result.warnings)
-                    is SelectionVoiceRewriteResult.Failure -> showFailure(failureMessageFor(result))
+            if (!closed) {
+                if (canApply()) {
+                    when (result) {
+                        is SelectionVoiceRewriteResult.Proposal -> showPreview(result.text, result.warnings)
+                        is SelectionVoiceRewriteResult.Failure -> showFailure(failureMessageFor(result))
+                    }
+                } else {
+                    finish()
                 }
             }
         }
@@ -169,9 +205,18 @@ internal class SelectionVoiceDialog(
             if (rewrite === request) {
                 request.cancel()
                 rewrite = null
-                if (!closed && canApply()) showFailure(R.string.selection_voice_timeout)
+                shutdownRewriteExecutor()
+                if (!closed) {
+                    if (canApply()) showFailure(R.string.selection_voice_timeout)
+                    else finish()
+                }
             }
         }, REWRITE_TIMEOUT_MS)
+    }
+
+    private fun shutdownRewriteExecutor() {
+        rewriteExecutor?.shutdown()
+        rewriteExecutor = null
     }
 
     private fun unavailableMessageFor(reason: SelectionVoiceCloudUnavailableReason): Int = when (reason) {
@@ -181,6 +226,7 @@ internal class SelectionVoiceDialog(
     }
 
     private fun failureMessageFor(failure: SelectionVoiceRewriteResult.Failure): Int = when (failure.reason) {
+        SelectionVoiceRewriteFailureReason.CONSENT_REQUIRED -> R.string.selection_voice_consent_required
         SelectionVoiceRewriteFailureReason.PROVIDER_FAILED -> R.string.selection_voice_provider_failed
         SelectionVoiceRewriteFailureReason.NO_USABLE_REPLY -> R.string.selection_voice_invalid_proposal
         SelectionVoiceRewriteFailureReason.NO_CHANGE -> R.string.selection_voice_no_change
@@ -274,8 +320,7 @@ internal class SelectionVoiceDialog(
         capture = null
         rewrite?.cancel()
         rewrite = null
-        rewriteExecutor?.shutdown()
-        rewriteExecutor = null
+        shutdownRewriteExecutor()
         readyChain = null
         handler.removeCallbacksAndMessages(null)
         dialog?.dismiss()

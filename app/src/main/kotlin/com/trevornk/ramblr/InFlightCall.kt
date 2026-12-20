@@ -15,7 +15,9 @@ import java.util.concurrent.atomic.AtomicReference
  * waterfall run, scoping "cancelled" to one logical cleanup call the same way the [Call]
  * reference is.
  */
-class InFlightCall {
+class InFlightCall(
+    private val clearCancelOnBeginWork: Boolean = true,
+) {
     private val ref = AtomicReference<Call?>(null)
 
     @Volatile private var cancelled = false
@@ -30,9 +32,10 @@ class InFlightCall {
      *  (a Gemini overload retry waiting out its backoff has no [Call] for [cancel] to abort). */
     val cancelCount: Int get() = cancels.get()
 
-    /** Marks the start of a new logical unit of cancellable work, clearing any stale cancel. */
+    /** Marks the start of a new logical unit of cancellable work, clearing any stale cancel
+     *  unless [clearCancelOnBeginWork] is false (one-shot request handles). */
     fun beginWork() {
-        cancelled = false
+        if (clearCancelOnBeginWork) cancelled = false
     }
 
     fun set(call: Call) {

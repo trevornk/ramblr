@@ -18,6 +18,7 @@ sealed class SelectionVoiceCloudPlan {
 }
 
 enum class SelectionVoiceRewriteFailureReason {
+    CONSENT_REQUIRED,
     PROVIDER_FAILED,
     NO_USABLE_REPLY,
     BLOCKED_BY_GUARD,
@@ -85,8 +86,15 @@ class SelectionVoiceRewriteRequest(
 object SelectionVoiceCloudRewriter {
 
     fun hasCredential(context: Context, entry: ProviderChainEntry): Boolean =
-        ProviderCredentialStore.get(context, entry.id).isNotBlank() ||
-            ProviderCredentialStore.getLegacyByKind(context, entry.kind).isNotBlank()
+        ProviderCredentialStore.isConfiguredOrLegacy(context, entry)
+
+    internal fun resolveCredential(
+        entry: ProviderChainEntry,
+        credentialLookup: (ProviderKind) -> String,
+        entryCredentialLookup: (String) -> String,
+    ): String =
+        if (entry.id.isNotBlank()) entryCredentialLookup(entry.id)
+        else credentialLookup(entry.kind)
 
     fun plan(context: Context): SelectionVoiceCloudPlan = plan(
         chain = ProviderChainStore.load(context),
@@ -119,6 +127,7 @@ object SelectionVoiceCloudRewriter {
         selection: String,
         instruction: String,
         chain: ProviderChain,
+        consentGranted: () -> Boolean,
         executor: Executor,
         delivery: Executor,
         transport: CleanupHttpTransport = RealCleanupHttpTransport,
@@ -129,6 +138,7 @@ object SelectionVoiceCloudRewriter {
             selection = selection,
             instruction = instruction,
             chain = chain,
+            consentGranted = consentGranted,
             credentialLookup = { kind -> ProviderCredentialStore.getLegacyByKind(appContext, kind) },
             entryCredentialLookup = { entryId -> ProviderCredentialStore.get(appContext, entryId) },
             temperatureCacheContext = appContext,
@@ -143,6 +153,7 @@ object SelectionVoiceCloudRewriter {
         selection: String,
         instruction: String,
         chain: ProviderChain,
+        consentGranted: () -> Boolean,
         credentialLookup: (ProviderKind) -> String,
         entryCredentialLookup: (String) -> String = { "" },
         temperatureCacheContext: Context? = null,
@@ -151,8 +162,14 @@ object SelectionVoiceCloudRewriter {
         delivery: Executor = Executor { it.run() },
         onResult: (SelectionVoiceRewriteResult) -> Unit,
     ): SelectionVoiceRewriteRequest {
-        val inFlightCall = InFlightCall()
+        val inFlightCall = InFlightCall(clearCancelOnBeginWork = false)
         val request = SelectionVoiceRewriteRequest(inFlightCall, delivery, onResult)
+        if (!consentGranted()) {
+            request.complete(
+                SelectionVoiceRewriteResult.Failure(SelectionVoiceRewriteFailureReason.CONSENT_REQUIRED)
+            )
+            return request
+        }
         val cloudOnlyEntries = chain.capableEntriesFor(needsTranscription = false)
             .filter { it.kind != ProviderKind.LOCAL }
         if (cloudOnlyEntries.isEmpty()) {
@@ -161,10 +178,39 @@ object SelectionVoiceCloudRewriter {
             )
             return request
         }
-        val cloudOnlyChain = ProviderChain(cloudOnlyEntries)
 
         executor.execute {
             if (request.isCancelled()) return@execute
+            if (!consentGranted()) {
+                request.complete(
+                    SelectionVoiceRewriteResult.Failure(SelectionVoiceRewriteFailureReason.CONSENT_REQUIRED)
+                )
+                return@execute
+            }
+            val resolvedById = mutableMapOf<String, String>()
+            val resolvedByKindForBlankId = mutableMapOf<ProviderKind, String>()
+            val executableEntries = cloudOnlyEntries.filter { entry ->
+                val key = resolveCredential(entry, credentialLookup, entryCredentialLookup)
+                if (key.isBlank()) {
+                    false
+                } else {
+                    if (entry.id.isNotBlank()) {
+                        resolvedById[entry.id] = key
+                    } else {
+                        resolvedByKindForBlankId[entry.kind] = key
+                    }
+                    true
+                }
+            }
+            if (executableEntries.isEmpty()) {
+                if (!request.isCancelled()) {
+                    request.complete(
+                        SelectionVoiceRewriteResult.Failure(SelectionVoiceRewriteFailureReason.PROVIDER_FAILED)
+                    )
+                }
+                return@execute
+            }
+            val cloudOnlyChain = ProviderChain(executableEntries)
             val userMessage = SelectionVoiceRewritePrompt.buildUserMessage(selection, instruction)
             try {
                 PostProcessor.processProviderChain(
@@ -173,8 +219,8 @@ object SelectionVoiceCloudRewriter {
                     chain = cloudOnlyChain,
                     cursor = CleanupWaterfallCursor(),
                     cancelHolder = inFlightCall,
-                    credentialLookup = credentialLookup,
-                    entryCredentialLookup = entryCredentialLookup,
+                    credentialLookup = { kind -> resolvedByKindForBlankId[kind] ?: "" },
+                    entryCredentialLookup = { entryId -> resolvedById[entryId] ?: "" },
                     temperatureCacheContext = temperatureCacheContext,
                     transport = transport,
                     fidelityGuard = false,

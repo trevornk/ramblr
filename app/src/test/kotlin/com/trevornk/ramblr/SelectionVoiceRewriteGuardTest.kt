@@ -182,4 +182,233 @@ class SelectionVoiceRewriteGuardTest {
         )
         assertEquals(Ok(emptySet()), verdict)
     }
+
+    @Test fun bareNegationWordsInInstructionDoNotBypassNegationCheck() {
+        assertEquals(
+            Rejected(NEGATION_CHANGED),
+            SelectionVoiceRewriteGuard.check(
+                selection = "I cannot attend the meeting tomorrow.",
+                instruction = "shorten this, don't change the meaning",
+                output = "I can attend tomorrow.",
+            ),
+        )
+        assertEquals(
+            Rejected(NEGATION_CHANGED),
+            SelectionVoiceRewriteGuard.check(
+                selection = "We will not renew the contract.",
+                instruction = "make this friendlier, not rude, and never alter the facts",
+                output = "We will renew the contract!",
+            ),
+        )
+        assertEquals(
+            Rejected(NEGATION_CHANGED),
+            SelectionVoiceRewriteGuard.check(
+                selection = "I cannot attend tomorrow.",
+                instruction = "reverse the order of the phrasing",
+                output = "Tomorrow I can attend.",
+            ),
+        )
+        assertEquals(
+            Rejected(NEGATION_CHANGED),
+            SelectionVoiceRewriteGuard.check(
+                selection = "I cannot attend tomorrow.",
+                instruction = "shorten this, don't flip the meaning",
+                output = "I can attend tomorrow.",
+            ),
+        )
+    }
+
+    @Test fun explicitPolarityFlipInstructionsAllowNegationChanges() {
+        for (instruction in listOf(
+            "negate this",
+            "reverse the meaning",
+            "flip the meaning",
+            "say I can't attend",
+            "say I won't be able to attend",
+            "say I don't want to attend",
+        )) {
+            assertEquals(
+                "expected '$instruction' to allow polarity flip",
+                Ok(emptySet()),
+                SelectionVoiceRewriteGuard.check(
+                    selection = "The team can attend the meeting tomorrow.",
+                    instruction = instruction,
+                    output = "The team cannot attend the meeting tomorrow.",
+                ),
+            )
+        }
+    }
+
+    @Test fun negatedRemovalAndKeepDatesInstructionsDoNotDowngradeDroppedNumber() {
+        val selection =
+            "The meeting is on 2027-01-12 and your reply is due by 2027-01-15."
+        val dropped = "Meeting 2027-01-12; please reply soon."
+
+        for (instruction in listOf(
+            "shorten this, don't drop the second date",
+            "shorten this, do not remove or cut any numbers",
+            "shorten this without losing the dates",
+            "shorten this without dropping the second date",
+            "shorten this without removing the deadline",
+            "cut the fluff and keep both dates",
+            "remove filler words, keep both dates",
+        )) {
+            assertEquals(
+                "expected '$instruction' to reject DROPPED_NUMBER",
+                Rejected(DROPPED_NUMBER),
+                SelectionVoiceRewriteGuard.check(selection, instruction, dropped),
+            )
+        }
+
+        // Genuine "without <noun>" removal still downgrades to warning.
+        assertEquals(
+            Ok(setOf(SelectionVoiceRewriteWarning.DROPPED_NUMBER)),
+            SelectionVoiceRewriteGuard.check(
+                selection = selection,
+                instruction = "rewrite without the second date",
+                output = dropped,
+            ),
+        )
+    }
+
+    @Test fun droppedNameRequiresWholeTokenMatchAllowingPossessive() {
+        // "Tim" must NOT be satisfied by substring "time".
+        assertEquals(
+            Ok(setOf(SelectionVoiceRewriteWarning.NAME_DROPPED)),
+            SelectionVoiceRewriteGuard.check(
+                selection = "Please tell Tim about the plan.",
+                instruction = "shorten this",
+                output = "Let's discuss the plan next time.",
+            ),
+        )
+        // Possessive forms satisfy the whole-token check.
+        assertEquals(
+            Ok(emptySet()),
+            SelectionVoiceRewriteGuard.check(
+                selection = "Please tell Tim about the plan.",
+                instruction = "shorten this",
+                output = "Tim's plan needs review.",
+            ),
+        )
+        assertEquals(
+            Ok(emptySet()),
+            SelectionVoiceRewriteGuard.check(
+                selection = "Please tell Tim\u2019s manager about the plan.",
+                instruction = "shorten this",
+                output = "Tell Tim about the plan.",
+            ),
+        )
+    }
+
+    @Test fun sentenceInitialModalMayQuestionIsNotTreatedAsDate() {
+        assertEquals(
+            Ok(emptySet()),
+            SelectionVoiceRewriteGuard.check(
+                selection = "May the team reschedule?",
+                instruction = "make this friendlier",
+                output = "Could the team reschedule?",
+            ),
+        )
+        assertEquals(
+            Ok(emptySet()),
+            SelectionVoiceRewriteGuard.check(
+                selection = "Hello. May our group join?",
+                instruction = "make this friendlier",
+                output = "Hello. Could our group join?",
+            ),
+        )
+        // Real month "May" is still protected.
+        assertEquals(
+            Rejected(DROPPED_NUMBER),
+            SelectionVoiceRewriteGuard.check(
+                selection = "May 12 is the deadline?",
+                instruction = "make this shorter",
+                output = "Is that the deadline?",
+            ),
+        )
+        assertEquals(
+            Rejected(DROPPED_NUMBER),
+            SelectionVoiceRewriteGuard.check(
+                selection = "Does May work for you?",
+                instruction = "make this shorter",
+                output = "Does next month work for you?",
+            ),
+        )
+        assertEquals(
+            Rejected(DROPPED_NUMBER),
+            SelectionVoiceRewriteGuard.check(
+                selection = "May works for me.",
+                instruction = "make this shorter",
+                output = "That month works for me.",
+            ),
+        )
+    }
+
+    @Test fun monthAbbreviationsAndThousandsGroupingMatchEquivalently() {
+        assertEquals(
+            Ok(emptySet()),
+            SelectionVoiceRewriteGuard.check(
+                selection = "The deadline is January 3.",
+                instruction = "shorten this",
+                output = "Due Jan 3.",
+            ),
+        )
+        assertEquals(
+            Ok(emptySet()),
+            SelectionVoiceRewriteGuard.check(
+                selection = "Meetings on September 15 and December 2.",
+                instruction = "shorten this",
+                output = "Meet Sept. 15 and Dec 2.",
+            ),
+        )
+        assertEquals(
+            Ok(emptySet()),
+            SelectionVoiceRewriteGuard.check(
+                selection = "The meeting is on Sep 15.",
+                instruction = "spell it out",
+                output = "The meeting is on September 15.",
+            ),
+        )
+        assertEquals(
+            Ok(emptySet()),
+            SelectionVoiceRewriteGuard.check(
+                selection = "The invoice total is $1,000 for February 10.",
+                instruction = "shorten this",
+                output = "Invoice: $1000, Feb 10.",
+            ),
+        )
+        assertEquals(
+            Ok(emptySet()),
+            SelectionVoiceRewriteGuard.check(
+                selection = "Budget is 1000 dollars.",
+                instruction = "format cleanly",
+                output = "Budget: $1,000.",
+            ),
+        )
+        // Changed or dropped month/number still blocks.
+        assertEquals(
+            Rejected(INVENTED_NUMBER),
+            SelectionVoiceRewriteGuard.check(
+                selection = "The deadline is January 3.",
+                instruction = "shorten this",
+                output = "Due Feb 3.",
+            ),
+        )
+        assertEquals(
+            Rejected(DROPPED_NUMBER),
+            SelectionVoiceRewriteGuard.check(
+                selection = "The deadline is Jan 3.",
+                instruction = "shorten this",
+                output = "Due soon.",
+            ),
+        )
+        assertEquals(
+            Rejected(INVENTED_NUMBER),
+            SelectionVoiceRewriteGuard.check(
+                selection = "The invoice total is $1,000.",
+                instruction = "shorten this",
+                output = "Invoice: $100.",
+            ),
+        )
+    }
 }

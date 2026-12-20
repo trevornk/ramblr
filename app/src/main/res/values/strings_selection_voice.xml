@@ -3,9 +3,12 @@
     <string name="selection_voice_selection_actions">Selection actions</string>
     <string name="selection_voice_action">Edit by voice</string>
     <string name="selection_voice_consent_title">Send selected text to %1$s?</string>
+    <string name="selection_voice_consent_title_multiple">Send selected text to your cloud providers?</string>
     <string name="selection_voice_consent_body">Your spoken instruction is recognized on this phone, but the selected text and what you said are sent to %1$s to write the edit, only after you tap Start mic. Nothing is saved by Ramblr. You can turn this off in Cloud provider settings.</string>
+    <string name="selection_voice_consent_body_multiple">Your spoken instruction is recognized on this phone, but the selected text and what you said may be sent to %1$s (in fallback order) to write the edit, only after you tap Start mic. Nothing is saved by Ramblr. You can turn this off in Cloud provider settings.</string>
     <string name="selection_voice_consent_allow">Allow</string>
     <string name="selection_voice_consent_decline">Not now</string>
+    <string name="selection_voice_consent_required">Cloud permission is turned off for Edit by voice. Allow it in Ramblr → Settings → Cloud providers and try again.</string>
     <string name="selection_voice_instructions">Say what to change in your selection. Try “Make this friendlier” or “Shorten this, but keep both dates”. You’ll review the proposed text before copying it.</string>
     <string name="selection_voice_example_command">Try “Make this friendlier” or “Shorten this, but keep both dates”.</string>
     <string name="selection_voice_start">Start mic</string>
