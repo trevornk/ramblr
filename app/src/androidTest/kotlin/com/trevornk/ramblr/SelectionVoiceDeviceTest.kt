@@ -217,6 +217,95 @@ class SelectionVoiceDeviceTest {
         return instruction
     }
 
+    /**
+     * Pixel proof for the cloud edit pipeline. The mic and on-device ASR are bypassed by invoking the
+     * production dialog's private `onInstructionRecognized` with a typed instruction, so consent,
+     * the real configured provider chain, the rewrite guard, the preview and Apply all run as shipped.
+     * Modes (`-e proofMode`): consentOff, apply, cancelTap, rotate, failure. `-e instruction "..."`.
+     */
+    @Test fun cloudProof() {
+        val args = InstrumentationRegistry.getArguments()
+        val mode = args.getString("proofMode") ?: return assumeTrue(false)
+        val instruction = args.getString("instruction") ?: "Shorten this, but keep both dates"
+        val previousConsent = SelectionVoiceCloudConsent.isGranted(context)
+        if (mode == "consentOff") SelectionVoiceCloudConsent.revoke(context) else SelectionVoiceCloudConsent.grant(context)
+        try {
+            withHost { host, editor ->
+                seedClipboard()
+                var applied = ""
+                try {
+                    withSelection(host, false) { activity ->
+                        tap("Edit by voice")
+                        if (mode == "consentOff") {
+                            node("Send selected text to")
+                            Log.i(TAG, "CLOUD_PROOF consentOff prompt visible; declining")
+                            tap("Not now")
+                            return@withSelection
+                        }
+                        node("Start mic", clickable = true)
+                        val voiceField = ProcessTextActivity::class.java.getDeclaredField("voice").apply { isAccessible = true }
+                        val recognized = voiceField.type.getDeclaredMethod("onInstructionRecognized", String::class.java)
+                            .apply { isAccessible = true }
+                        instrumentation.runOnMainSync { recognized.invoke(checkNotNull(voiceField.get(activity)), instruction) }
+                        node("Rewriting")
+                        when (mode) {
+                            "cancelTap" -> {
+                                tap("Cancel")
+                                Log.i(TAG, "CLOUD_PROOF cancelTap tapped Cancel during Rewriting")
+                            }
+                            "rotate" -> {
+                                try {
+                                    assertTrue(automation.setRotation(Surface.ROTATION_90))
+                                    assertTrue(activity.isFinishing || activity.isDestroyed)
+                                } finally {
+                                    automation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
+                                }
+                                Log.i(TAG, "CLOUD_PROOF rotate closed the session during Rewriting")
+                            }
+                            "failure" -> {
+                                node("Nothing was changed", 30_000)
+                                Log.i(TAG, "CLOUD_PROOF failure message shown")
+                                tap("Cancel")
+                            }
+                            else -> {
+                                node("Review voice edit", 45_000)
+                                val proposed = nodeById("selection_voice_proposed_text").text.toString()
+                                Log.i(TAG, "CLOUD_PROOF proposal=[" + proposed + "]")
+                                if (visible("Note:")) Log.i(TAG, "CLOUD_PROOF warning shown")
+                                applied = proposed
+                                tap("Apply (copy)")
+                            }
+                        }
+                    }
+                } finally {
+                    automation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
+                }
+                if (mode == "cancelTap" || mode == "rotate") {
+                    SystemClock.sleep(20_000)
+                    assertFalse("late result must not surface", visible("Review voice edit"))
+                    Log.i(TAG, "CLOUD_PROOF no late result after 20s")
+                }
+                if (mode == "apply") {
+                    assertHost(host, editor, ORIGINAL, applied, sensitive = true)
+                    instrumentation.runOnMainSync {
+                        editor.selectAll()
+                        assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
+                        assertEquals(applied, editor.text.toString())
+                        assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
+                        assertEquals(ORIGINAL, editor.text.toString())
+                    }
+                    Log.i(TAG, "CLOUD_PROOF apply: copy, paste, host Undo verified")
+                } else {
+                    assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
+                    Log.i(TAG, "CLOUD_PROOF $mode: editor and clipboard untouched")
+                }
+                saveHostScreenshot("cloud-proof-$mode.png")
+            }
+        } finally {
+            if (previousConsent) SelectionVoiceCloudConsent.grant(context) else SelectionVoiceCloudConsent.revoke(context)
+        }
+    }
+
     private fun withInjectedPreview(host: Activity, editor: EditText, block: () -> Unit) {
         instrumentation.runOnMainSync { editor.selectAll() }
         withSelection(host, false) { activity ->
@@ -416,6 +505,12 @@ class SelectionVoiceDeviceTest {
         throw AssertionError("Missing visible view: $fullId")
     }
 
+    private fun texts(root: AccessibilityNodeInfo?): List<String> {
+        if (root == null) return emptyList()
+        val own = if (root.isVisibleToUser) listOfNotNull(root.text?.toString()) else emptyList()
+        return own + (0 until root.childCount).flatMap { texts(root.getChild(it)) }
+    }
+
     private fun visible(text: String): Boolean = findNode(automation.rootInActiveWindow, text) != null
 
     private fun node(text: String, timeoutMs: Long = 5_000, clickable: Boolean = false): AccessibilityNodeInfo {
@@ -424,7 +519,7 @@ class SelectionVoiceDeviceTest {
             findNode(automation.rootInActiveWindow, text, clickable)?.let { return it }
             SystemClock.sleep(50)
         } while (SystemClock.elapsedRealtime() < deadline)
-        throw AssertionError("Missing visible text: $text")
+        throw AssertionError("Missing visible text: $text; visible=" + texts(automation.rootInActiveWindow))
     }
 
     private fun findNode(root: AccessibilityNodeInfo?, text: String, clickable: Boolean = false): AccessibilityNodeInfo? {
