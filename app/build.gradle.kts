@@ -117,6 +117,7 @@ android {
         versionName = "1.1.1"
 
         buildConfigField("String", "OMNIROUTE_BASE_URL", "\"$omniRouteBaseUrl\"")
+        buildConfigField("boolean", "LOCAL_BENCH_440", localBench440.toString())
 
         // Instrumentation infra exists solely for the on-device ASR decode benchmark
         // (AsrDecodeBenchmark, #198) -- there were no androidTest sources at all before it.

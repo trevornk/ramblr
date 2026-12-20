@@ -37,6 +37,21 @@ interface VadHandle {
     fun flush()
 }
 
+/** A [VadHandle] that owns a closable native or test resource. */
+internal interface ClosableVadHandle : VadHandle, AutoCloseable
+
+/**
+ * One emitted speech segment with exact absolute sample boundaries over the VAD input stream.
+ * [preRollStart] is the first sample included in [samples] (equal to [vadStart] when no pre-roll
+ * was prepended); [vadStart]..[vadEnd] is the half-open span reported by the VAD itself.
+ */
+internal class EmittedSegment(
+    val preRollStart: Int,
+    val vadStart: Int,
+    val vadEnd: Int,
+    val samples: FloatArray,
+)
+
 /**
  * Splits a recording into speech segments so each one can be decoded in its own offline stream
  * (#132).
@@ -120,12 +135,19 @@ class SpeechSegmenter(
      *  its length), so pre-roll never re-emits audio the previous segment already carried. */
     private var previousSegmentEnd = 0
 
+    /** Total samples fed to the VAD across all full windows (including any zero-padded tail). */
+    internal var totalSamplesFed: Int = 0
+        private set
+
     /**
      * Feeds one chunk of samples to the VAD and invokes [onSegment] for every speech segment that
      * completes as a result. Segments are handed over one at a time and are not retained here, so
      * the caller can decode and release each before the next arrives.
      */
-    fun accept(samples: FloatArray, onSegment: (FloatArray) -> Unit) {
+    fun accept(samples: FloatArray, onSegment: (FloatArray) -> Unit) =
+        acceptDetailed(samples) { onSegment(it.samples) }
+
+    internal fun acceptDetailed(samples: FloatArray, onSegment: (EmittedSegment) -> Unit) {
         check(!finished) { "accept() after finish()" }
         if (samples.isEmpty() && pending.isEmpty()) return
 
@@ -146,7 +168,10 @@ class SpeechSegmenter(
      * (dropping it would silently lose up to [windowSize] samples of trailing speech -- ~32ms at
      * 16kHz), then [VadHandle.flush] closes any still-open segment and the queue is drained.
      */
-    fun finish(onSegment: (FloatArray) -> Unit) {
+    fun finish(onSegment: (FloatArray) -> Unit) =
+        finishDetailed { onSegment(it.samples) }
+
+    internal fun finishDetailed(onSegment: (EmittedSegment) -> Unit) {
         if (finished) return
         finished = true
 
@@ -164,6 +189,7 @@ class SpeechSegmenter(
      *  front once the capacity is exceeded, so memory stays bounded on arbitrarily long takes). */
     private fun feed(window: FloatArray) {
         vad.acceptWaveform(window)
+        totalSamplesFed += window.size
         history.addLast(window)
         historySize += window.size
         while (history.isNotEmpty() && historySize - history.first().size >= historyCapacitySamples) {
@@ -182,9 +208,9 @@ class SpeechSegmenter(
      * unreachable, but a shorter prepend beats an exception mid-dictation if that reasoning ever
      * rots -- the pre-fix behavior was effectively an always-empty prepend anyway.
      */
-    private fun preRollFor(segmentStart: Int): FloatArray {
+    private fun preRollWithStart(segmentStart: Int): Pair<Int, FloatArray> {
         val from = maxOf(segmentStart - preRollSamples, 0, previousSegmentEnd, historyStart)
-        if (from >= segmentStart) return FloatArray(0)
+        if (from >= segmentStart) return segmentStart to FloatArray(0)
 
         val out = FloatArray(segmentStart - from)
         var absolute = historyStart
@@ -202,16 +228,18 @@ class SpeechSegmenter(
         }
         // written == out.size whenever the range is fully inside history, which clamp (c)
         // guarantees; sized exactly, so no trimming step is needed.
-        return out
+        return from to out
     }
 
-    private fun drain(onSegment: (FloatArray) -> Unit) {
+    private fun drain(onSegment: (EmittedSegment) -> Unit) {
         while (!vad.isEmpty()) {
             val segment = vad.front()
             vad.pop()
-            val preRoll = preRollFor(segment.start)
-            previousSegmentEnd = segment.start + segment.samples.size
-            onSegment(if (preRoll.isEmpty()) segment.samples else preRoll + segment.samples)
+            val (preRollStart, preRoll) = preRollWithStart(segment.start)
+            val vadEnd = segment.start + segment.samples.size
+            previousSegmentEnd = vadEnd
+            val combined = if (preRoll.isEmpty()) segment.samples else preRoll + segment.samples
+            onSegment(EmittedSegment(preRollStart, segment.start, vadEnd, combined))
         }
     }
 }

@@ -165,7 +165,15 @@ internal class TranscriberHooks(
     val decodeLocal: (LocalTranscriber, FloatArray, Int) -> String = { t, samples, rate -> t.transcribe(samples, rate) },
     val createStreaming: (Context, Model) -> StreamingTranscriber? = { ctx, model -> StreamingTranscriber.create(ctx, model) },
     val releaseStreaming: (StreamingTranscriber) -> Unit = { it.release() },
+    val beginStreamingSession: (StreamingTranscriber) -> Unit = { it.beginSession() },
+    val acceptStreamingChunk: (StreamingTranscriber, FloatArray, Int) -> String? = { s, samples, rate -> s.acceptChunk(samples, rate) },
+    val endStreamingSession: (StreamingTranscriber) -> Unit = { it.endSession() },
     val runOffMain: (() -> Unit) -> Unit = { work -> thread { work() } },
+    val isParakeetLocal: (LocalTranscriber) -> Boolean = { it.isParakeetModel },
+    val createVad: (File) -> ClosableVadHandle? = { SherpaVadHandle.create(it) },
+    val createSilenceAutoStop: (File, Long, () -> Unit) -> SilenceAutoStopHandle? = { modelFile, thresholdMs, onExceeded ->
+        SilenceAutoStopSession(modelFile, thresholdMs, onExceeded)
+    },
 )
 
 /**
@@ -232,10 +240,22 @@ class DictationRuntime internal constructor(
     private val transcriberHooks: TranscriberHooks = TranscriberHooks(),
     /** #385: start/stop haptic tick. Lazy-safe: with the setting off (the default) it never touches the vibrator. */
     private val haptics: HapticFeedback = DictationHaptics.forContext(context),
+    /** Bench-only capture & incremental telemetry gate; always false in production builds. */
+    private val benchCaptureInstrumentationEnabled: Boolean = IncrementalLocalDecodeConfig.isBenchBuild(),
+    /** Enables incremental completed-segment local decode (#440) on qualifying direct local routes
+     *  (always true in production builds; overridable in bench builds for A/B). */
+    private val incrementalLocalDecodeEnabled: () -> Boolean = {
+        IncrementalLocalDecodeConfig.isEnabled(context.getSharedPreferences("ramblr", Context.MODE_PRIVATE))
+    },
+    private val incrementalMaxQueuedChunks: Int = IncrementalLocalDecodeSession.DEFAULT_MAX_QUEUED_CHUNKS,
+    private val incrementalMaxQueuedBytes: Int = IncrementalLocalDecodeSession.DEFAULT_MAX_QUEUED_BYTES,
     /** Test seam: lets host-side unit tests substitute a fake engine at the capture boundary.
-     *  The default is exactly the pre-extraction construction. */
+     *  The default is exactly the pre-extraction construction (with bench capture stats enabled
+     *  only in bench builds). Kept last so trailing-lambda test call sites stay source-compatible. */
     private val engineFactory: (File, RecordingStateMachine) -> RecordingEngine =
-        { cacheDir, stateMachine -> RecordingEngine(cacheDir, stateMachine) },
+        { cacheDir, stateMachine ->
+            RecordingEngine(cacheDir, stateMachine, captureInstrumentationEnabled = benchCaptureInstrumentationEnabled)
+        },
 ) {
 
     companion object {
@@ -299,13 +319,22 @@ class DictationRuntime internal constructor(
      *  progress -- see [startRecording]/[onRecordingFinished]. Zero-cost when the feature is off
      *  or the VAD model isn't installed: this field simply stays null, no [SilenceAutoStopSession]
      *  (and therefore no native [com.k2fsa.sherpa.onnx.Vad]) is ever created. */
-    @Volatile private var silenceAutoStopSession: SilenceAutoStopSession? = null
+    @Volatile private var silenceAutoStopSession: SilenceAutoStopHandle? = null
 
     /** Non-null only while a recording with compressed-upload encoding (#109) active is in
      *  progress -- see [startRecording]/[onRecordingFinished]. Zero-cost when [CompressedUploadToggle]
      *  is off: this field simply stays null, no [AacEncoderSession] (and therefore no MediaCodec/
      *  MediaMuxer) is ever created. */
     @Volatile private var aacEncoderSession: AacEncoderSession? = null
+
+    /** Incremental completed-segment local decode session (#440) for the active recording. Null on
+     *  ineligible routes (cloud, cloud-live, streaming preview, silence auto-stop) or when the
+     *  local model/VAD is not ready. */
+    @Volatile private var activeIncrementalSession: IncrementalLocalDecodeSession? = null
+
+    /** Single lazy bounded serial worker for incremental completed-segment local decode (#440).
+     *  Allocates no thread unless a qualifying local recording session starts. */
+    private val incrementalWorker = IncrementalLocalDecodeWorker()
 
     private val guard = TranscriptionGuard()
 
@@ -614,6 +643,7 @@ class DictationRuntime internal constructor(
             // settings started with an empty slot. Keep the (much larger) cleanup-model release
             // above as-is; only the transcribers are exempt.
             if (!TranscriberTrimPolicy.shouldReleaseTranscribers(level)) return
+            activeIncrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_MODEL_CHANGED)
             transcribersTrimmed = true
             releaseTranscribersOffMain()
         }
@@ -731,6 +761,7 @@ class DictationRuntime internal constructor(
         cancelIdleUnload()
         var recordingStarted = false
         var liveAttempt: CloudLiveAttempt? = null
+        var incrementalSession: IncrementalLocalDecodeSession? = null
         try {
             if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -751,22 +782,22 @@ class DictationRuntime internal constructor(
             val liveFactory = cloudLiveFactory()
             liveAttempt = liveFactory?.let { beginCloudLiveAttempt(lease, it) }
             val streamingActive = streamingTranscriberSlot.get() != null
-            if (streamingActive) streamingTranscriberSlot.use { it.beginSession() }
+            if (streamingActive) streamingTranscriberSlot.use { transcriberHooks.beginStreamingSession(it) }
 
         // Silence-based auto-stop (#108, mode 1): additive and opt-in -- a session (and the
         // native Vad it owns) is only ever created when the toggle is on AND the model is
         // actually installed. Either condition being false means zero VAD instantiation and
         // byte-for-byte identical recording behavior to before this feature existed.
-            val autoStopSession = if (SilenceAutoStopToggle.isEnabled(context)) {
+            val silenceAutoStopEnabled = SilenceAutoStopToggle.isEnabled(context)
+            val autoStopSession = if (silenceAutoStopEnabled) {
             ModelDownloader.vadModelFile(context, SILERO_VAD_MODEL)?.let { modelFile ->
                 try {
-                    SilenceAutoStopSession(
-                        modelFile = modelFile,
-                        thresholdMs = SilenceAutoStopThreshold.millisOrDefault(context),
-                        onSilenceThresholdExceeded = {
-                            handler.post { if (sessionLease === lease) stopAndTranscribe(StopOrigin.SILENCE) }
-                        },
-                    )
+                    transcriberHooks.createSilenceAutoStop(
+                        modelFile,
+                        SilenceAutoStopThreshold.millisOrDefault(context),
+                    ) {
+                        handler.post { if (sessionLease === lease) stopAndTranscribe(StopOrigin.SILENCE) }
+                    }
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to start silence auto-stop VAD session", e)
                     null
@@ -775,6 +806,64 @@ class DictationRuntime internal constructor(
         } else null
             silenceAutoStopSession = autoStopSession
             lease.prerecordedLocalInput = liveFactory == null && !streamingActive && autoStopSession == null
+
+            // Incremental completed-segment local decode (#440), scoped to qualifying direct local
+            // recording routes (on-device mode with no cloud-live, streaming preview, or silence
+            // auto-stop). Both keyboard IME and floating overlay/bubble routes qualify.
+            val useLocalAtStart = prefs().getBoolean("use_local", true)
+            val incrementalEnabledForRun = incrementalLocalDecodeEnabled()
+            var incrementalSkipStatus: IncrementalDecodeStatus? = null
+            incrementalSession = when {
+                !incrementalEnabledForRun -> {
+                    if (benchCaptureInstrumentationEnabled) incrementalSkipStatus = IncrementalDecodeStatus.DISABLED
+                    null
+                }
+                !useLocalAtStart || !lease.prerecordedLocalInput || silenceAutoStopEnabled -> {
+                    if (benchCaptureInstrumentationEnabled) incrementalSkipStatus = IncrementalDecodeStatus.INELIGIBLE_ROUTE
+                    null
+                }
+                else -> {
+                    val expectedTranscriber = transcriberSlot.get()
+                    val vadFile = ModelDownloader.vadModelFile(context, SILERO_VAD_MODEL)
+                    when {
+                        expectedTranscriber == null -> {
+                            incrementalSkipStatus = IncrementalDecodeStatus.SKIPPED_MODEL_NOT_READY
+                            null
+                        }
+                        vadFile == null -> {
+                            incrementalSkipStatus = IncrementalDecodeStatus.SKIPPED_VAD_MISSING
+                            null
+                        }
+                        else -> {
+                            val session = IncrementalLocalDecodeSession(
+                                lease = lease,
+                                expectedTranscriber = expectedTranscriber,
+                                prerecordedLive = true,
+                                isParakeet = transcriberHooks.isParakeetLocal(expectedTranscriber),
+                                sampleRate = SAMPLE_RATE,
+                                createVad = { transcriberHooks.createVad(vadFile) },
+                                decodeSegment = { segment, expected ->
+                                    transcriberSlot.use { current ->
+                                        if (current !== expected) return@use null
+                                        transcriberHooks.decodeLocal(current, segment, SAMPLE_RATE)
+                                    }
+                                },
+                                maxQueuedChunks = incrementalMaxQueuedChunks,
+                                maxQueuedBytes = incrementalMaxQueuedBytes,
+                            )
+                            if (incrementalWorker.submit(Runnable { session.runWorker() })) {
+                                session
+                            } else {
+                                session.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+                                incrementalSkipStatus = IncrementalDecodeStatus.FALLBACK_CANCELLED
+                                null
+                            }
+                        }
+                    }
+                }
+            }
+            activeIncrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            activeIncrementalSession = incrementalSession
 
         // Compressed-upload AAC encoding (#109): additive and opt-in -- a session (and the
         // MediaCodec/MediaMuxer it owns) is only ever created when CompressedUploadToggle is on.
@@ -832,12 +921,16 @@ class DictationRuntime internal constructor(
                 }
             }
 
+            val sessionForRecording = incrementalSession
+            val skipStatusForRecording = incrementalSkipStatus
             // Reader-owned marks captured by this recording's callbacks only.
             var lastAudioAt: Long? = null
             val engine = engineFactory(context.cacheDir, stateMachine)
             val started = engine.start(
             onFinished = { result ->
                 val drainedAt = android.os.SystemClock.elapsedRealtime()
+                sessionForRecording?.markStopRequested()
+                if (activeIncrementalSession === sessionForRecording) activeIncrementalSession = null
                 // H1 (#193): release the per-recording LOCALS captured by this closure, never the
                 // fields. A reader stalled in AudioRecord.read() can outlive a rapid
                 // cancel->restart; by the time its onFinished runs, the fields already hold the
@@ -851,10 +944,14 @@ class DictationRuntime internal constructor(
                 aacSession?.release()
                 if (aacEncoderSession === aacSession) aacEncoderSession = null
                 val finalResult = if (compressedFile != null) result.copy(compressedFile = compressedFile) else result
-                onRecordingFinished(engine, finalResult, lease, lastAudioAt, drainedAt)
+                onRecordingFinished(
+                    engine, finalResult, lease, lastAudioAt, drainedAt,
+                    sessionForRecording, skipStatusForRecording,
+                )
             },
             onChunk = { buffer, size ->
                 if (size > 0) lastAudioAt = android.os.SystemClock.elapsedRealtime()
+                sessionForRecording?.offerPcm(buffer, size)
                 meteredOnChunk(buffer, size)
             }
         )
@@ -866,6 +963,8 @@ class DictationRuntime internal constructor(
             silenceAutoStopSession = null
             aacSession?.release()
             aacEncoderSession = null
+            sessionForRecording?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            if (activeIncrementalSession === sessionForRecording) activeIncrementalSession = null
             toast("Couldn't start recording — mic busy?")
                 return
             }
@@ -884,6 +983,8 @@ class DictationRuntime internal constructor(
             haptics.onRecordingStarted()
         } finally {
             if (!recordingStarted) {
+                incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+                if (activeIncrementalSession === incrementalSession) activeIncrementalSession = null
                 cancelCloudLiveAttempt(liveAttempt)
                 releaseSessionLease(lease)
                 // #305: a start that fails never reaches resetToIdle; the window must not stay cancelled.
@@ -955,6 +1056,7 @@ class DictationRuntime internal constructor(
         // (which posts here). There is no cancel-while-recording: a long-press while recording is
         // just a stop tap. Shutdown / keyboard dismissal mid-recording deliberately gives no tick.
         haptics.onRecordingStopped()
+        activeIncrementalSession?.takeIf { it.lease === lease }?.markStopRequested()
         val token = guard.start()
         startTiming(token, stop, origin)
         activeToken = token
@@ -1189,6 +1291,10 @@ class DictationRuntime internal constructor(
         if (sessionLease !== expectedLease) return
         try {
             haptics.reset()
+            activeIncrementalSession?.takeIf { it.lease === expectedLease }?.let { session ->
+                session.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+                if (activeIncrementalSession === session) activeIncrementalSession = null
+            }
             cancelCloudLiveAttempt()
             cancelWatchdog()
             settleTiming(activeToken, DeliveryOutcome.CANCELLED)
@@ -1229,7 +1335,7 @@ class DictationRuntime internal constructor(
         } else {
             handler.post { listener.onStreamingTeardown() }
         }
-        streamingTranscriberSlot.use { it.endSession() }
+        streamingTranscriberSlot.use { transcriberHooks.endStreamingSession(it) }
     }
 
     /** Called on the reader thread once the AudioRecord has been drained and released. */
@@ -1239,12 +1345,15 @@ class DictationRuntime internal constructor(
         lease: DictationSessionLease,
         lastAudioAt: Long?,
         drainedAt: Long,
+        incrementalSession: IncrementalLocalDecodeSession? = null,
+        incrementalSkipStatus: IncrementalDecodeStatus? = null,
     ) {
         // Clear the reference only if it still points at THIS engine (H2): a late old-session
         // handoff must not null out the *new* engine's reference, or shutdown would skip its
         // teardown and leave the new reader keeping the mic hot after the service appears off.
         if (recordingEngine === engine) recordingEngine = null
         if (result.discarded) {
+            incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
             // The attempt is abandoned with it: nothing downstream will ever claim or time it out
             // (setupTimeout is cancelled once setup lands, finalTimeout is only armed by
             // endActivity, and stopAndTranscribe never ran), so without this the authenticated
@@ -1264,6 +1373,7 @@ class DictationRuntime internal constructor(
 
         val candidateToken = activeToken
         if (sessionLease !== lease) {
+            incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
             cancelCloudLiveAttemptForLeaseOnMain(lease)
             result.pcmFile?.delete()
             result.compressedFile?.delete()
@@ -1272,7 +1382,9 @@ class DictationRuntime internal constructor(
         val token = when {
             candidateToken != 0 && guard.isCurrent(candidateToken) -> candidateToken
             result.stopReason == RecordingEngine.StopReason.MAX_DURATION -> {
-                startMaxDurationTranscription(result, lease, lastAudioAt, drainedAt)
+                startMaxDurationTranscription(
+                    result, lease, lastAudioAt, drainedAt, incrementalSession, incrementalSkipStatus,
+                )
                 return
             }
             else -> {
@@ -1281,12 +1393,16 @@ class DictationRuntime internal constructor(
                 // CAS this reader thread reacted to, so deciding to discard here could silently
                 // drop a real dictation. Resolve on the main thread instead, where token/state
                 // are authoritative — mirroring startMaxDurationTranscription's pattern.
-                handler.post { resolveLateRecordingOnMain(result, lease, lastAudioAt, drainedAt) }
+                handler.post {
+                    resolveLateRecordingOnMain(
+                        result, lease, lastAudioAt, drainedAt, incrementalSession, incrementalSkipStatus,
+                    )
+                }
                 return
             }
         }
         pipelineTiming.markDrained(drainedAt, correlationIdFor(token), lastAudioAt)
-        continueWithCloudLiveOrBatch(result, token, lease)
+        continueWithCloudLiveOrBatch(result, token, lease, incrementalSession, incrementalSkipStatus)
     }
 
     /** Main-thread resolution for a recording that finished without a token (#66/#90) — see
@@ -1296,6 +1412,8 @@ class DictationRuntime internal constructor(
         lease: DictationSessionLease,
         lastAudioAt: Long?,
         drainedAt: Long,
+        incrementalSession: IncrementalLocalDecodeSession? = null,
+        incrementalSkipStatus: IncrementalDecodeStatus? = null,
     ) {
         val token = activeToken
         val resolution = if (sessionLease !== lease) {
@@ -1306,9 +1424,14 @@ class DictationRuntime internal constructor(
         when (resolution) {
             LateRecordingResolution.CONTINUE_TRANSCRIPTION -> {
                 pipelineTiming.markDrained(drainedAt, correlationIdFor(token), lastAudioAt)
-                thread { continueWithCloudLiveOrBatch(result, token, lease) }
+                thread {
+                    continueWithCloudLiveOrBatch(
+                        result, token, lease, incrementalSession, incrementalSkipStatus,
+                    )
+                }
             }
             LateRecordingResolution.DISCARD -> {
+                incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
                 // Abandoned without reaching resetToIdle: the attempt would otherwise keep an
                 // authenticated, un-timed-out microphone socket open with no owner.
                 cloudLiveAttempt?.takeIf { it.lease === lease }?.let(::cancelCloudLiveAttempt)
@@ -1317,6 +1440,8 @@ class DictationRuntime internal constructor(
                 releaseSessionLease(lease)
             }
             LateRecordingResolution.DISCARD_AND_RESET -> {
+                incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_BYTE_MISMATCH)
+                logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.FALLBACK_BYTE_MISMATCH)
                 // Mic error mid-recording (#90): the reader thread self-claimed TRANSCRIBING but
                 // no transcription will run and no watchdog was armed — without this reset the
                 // overlay stays stuck in TRANSCRIBING with taps as no-ops forever.
@@ -1342,9 +1467,12 @@ class DictationRuntime internal constructor(
         lease: DictationSessionLease,
         lastAudioAt: Long?,
         drainedAt: Long,
+        incrementalSession: IncrementalLocalDecodeSession? = null,
+        incrementalSkipStatus: IncrementalDecodeStatus? = null,
     ) {
         handler.post {
             if (sessionLease !== lease || stateMachine.current() != RecordingStateMachine.State.TRANSCRIBING || activeToken != 0) {
+                incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
                 // Same abandon-without-resetToIdle shape as the other discard paths.
                 cloudLiveAttempt?.takeIf { it.lease === lease }?.let(::cancelCloudLiveAttempt)
                 result.pcmFile?.delete()
@@ -1364,7 +1492,11 @@ class DictationRuntime internal constructor(
             armWatchdog(token, lease)
             listener.onEnterTranscribingUi()
             toast("Recording limit reached (10 min) — transcribing…")
-            thread { continueWithCloudLiveOrBatch(result, token, lease) }
+            thread {
+                continueWithCloudLiveOrBatch(
+                    result, token, lease, incrementalSession, incrementalSkipStatus,
+                )
+            }
         }
     }
 
@@ -1372,12 +1504,15 @@ class DictationRuntime internal constructor(
         result: RecordingEngine.Result,
         token: Int,
         lease: DictationSessionLease,
+        incrementalSession: IncrementalLocalDecodeSession? = null,
+        incrementalSkipStatus: IncrementalDecodeStatus? = null,
     ) {
         val attempt = cloudLiveAttempt
         if (attempt == null || attempt.lease !== lease) {
-            continueTranscription(result, token, lease)
+            continueTranscription(result, token, lease, incrementalSession, incrementalSkipStatus)
             return
         }
+        incrementalSession?.abort(IncrementalDecodeStatus.INELIGIBLE_ROUTE)
         handler.post {
             if (cloudLiveAttempt !== attempt || sessionLease !== lease || !guard.isCurrent(token)) {
                 // This attempt can never be claimed now (recordingResult was never set and no
@@ -1510,13 +1645,52 @@ class DictationRuntime internal constructor(
         handler.post { cloudLiveAttempt?.takeIf { it.lease === lease }?.let(::cancelCloudLiveAttempt) }
     }
 
+    private fun logBenchEarlyExit(
+        token: Int,
+        captureStats: RecordingEngine.CaptureStats?,
+        incrementalSession: IncrementalLocalDecodeSession?,
+        incrementalSkipStatus: IncrementalDecodeStatus?,
+        defaultStatus: IncrementalDecodeStatus,
+    ) {
+        if (!benchCaptureInstrumentationEnabled) return
+        val stage = incrementalSession?.snapshotAbortedStage(defaultStatus)
+            ?: IncrementalLocalStage(
+                enabled = false,
+                usedIncremental = false,
+                status = (incrementalSkipStatus ?: defaultStatus).name,
+                fallbackTriggered = false,
+                preStopDecodedSegments = 0,
+                inFlightAtStopSegments = 0,
+                postStopDecodedSegments = 0,
+                totalSegments = 0,
+                wastedPreStopDecodedSegments = 0,
+                maxQueuedChunks = 0,
+                maxQueuedBytes = 0,
+                preStopDecodeMs = 0L,
+                reconcileWaitMs = null,
+            )
+        val correlationId = if (token != 0) correlationIdFor(token) else "bench-notok-${java.util.UUID.randomUUID()}"
+        BenchmarkLogger.log(
+            context = context,
+            correlationId = correlationId,
+            localBench = LocalBenchStage(capture = captureStats, incremental = stage),
+        )
+    }
+
     private fun continueTranscription(
         result: RecordingEngine.Result,
         token: Int,
         lease: DictationSessionLease,
+        incrementalSession: IncrementalLocalDecodeSession? = null,
+        incrementalSkipStatus: IncrementalDecodeStatus? = null,
     ) {
         val file = result.pcmFile
-        if (file == null) { reset("No audio captured", token, lease); return }
+        if (file == null) {
+            incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            reset("No audio captured", token, lease)
+            return
+        }
         if (result.errorMessage != null) Log.e(TAG, "Recording ended with error: ${result.errorMessage}")
 
         // M3a (#192): a recording under the minimum duration floor (~300ms of PCM) cannot contain
@@ -1524,6 +1698,8 @@ class DictationRuntime internal constructor(
         // for a full local decode or cloud upload that would only ever produce a blank transcript.
         if (isBelowMinimumDuration(file.length(), SAMPLE_RATE)) {
             Log.i(TAG, "Recording below ${MIN_RECORDING_DURATION_MS}ms floor (${file.length()} bytes); discarding")
+            incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.FALLBACK_CANCELLED)
             file.delete()
             result.compressedFile?.delete()
             reset(NO_SPEECH_MESSAGE, token, lease)
@@ -1548,7 +1724,16 @@ class DictationRuntime internal constructor(
         when {
             localReady -> {
                 compressedFile?.delete()
-                transcribeLocal(file, token, lease, timing = timing, prerecordedLive = lease.prerecordedLocalInput)
+                transcribeLocal(
+                    file, token, lease,
+                    timing = timing,
+                    prerecordedLive = lease.prerecordedLocalInput,
+                    bytesRecorded = result.bytesRecorded,
+                    stopReason = result.stopReason,
+                    captureStats = result.captureStats,
+                    incrementalSession = incrementalSession,
+                    incrementalSkipStatus = incrementalSkipStatus,
+                )
             }
             // #98 UX follow-up: previously this fell straight through to transcribeApi() whenever
             // the local model wasn't loaded yet, regardless of *why* -- including the real-world
@@ -1561,8 +1746,13 @@ class DictationRuntime internal constructor(
             // configured -- unless #100's "fall back to cloud if on-device fails" toggle is on,
             // in which case a not-yet-downloaded local model is exactly the case that toggle
             // exists for.
-            useLocal && allowCloudFallback -> transcribeApi(file, token, compressedFile, lease)
+            useLocal && allowCloudFallback -> {
+                incrementalSession?.abort(IncrementalDecodeStatus.INELIGIBLE_ROUTE)
+                transcribeApi(file, token, compressedFile, lease)
+            }
             useLocal -> {
+                incrementalSession?.abort(IncrementalDecodeStatus.SKIPPED_MODEL_NOT_READY)
+                logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.SKIPPED_MODEL_NOT_READY)
                 compressedFile?.delete()
                 // #408: the model isn't ready and fallback is off -- keep the recording so the
                 // user can transcribe it once the model is installed.
@@ -1570,7 +1760,10 @@ class DictationRuntime internal constructor(
                 val reason = localUnavailableMessage()
                 reset(if (saved) FinishedDictation.savedWithReason(reason) else reason, token, lease)
             }
-            else -> transcribeApi(file, token, compressedFile, lease)
+            else -> {
+                incrementalSession?.abort(IncrementalDecodeStatus.INELIGIBLE_ROUTE)
+                transcribeApi(file, token, compressedFile, lease)
+            }
         }
     }
 
@@ -1659,6 +1852,11 @@ class DictationRuntime internal constructor(
         timing: PipelineMeasurement? = null,
         prerecordedLive: Boolean = false,
         onChainFailure: ((String) -> Unit)? = null,
+        bytesRecorded: Long = file.length(),
+        stopReason: RecordingEngine.StopReason = RecordingEngine.StopReason.USER,
+        captureStats: RecordingEngine.CaptureStats? = null,
+        incrementalSession: IncrementalLocalDecodeSession? = null,
+        incrementalSkipStatus: IncrementalDecodeStatus? = null,
     ) {
         // #414: the direct path's recording is registered up front so a watchdog timeout and this
         // path's own late failure share one FinishedDictation (one job, truthful saved status).
@@ -1668,53 +1866,187 @@ class DictationRuntime internal constructor(
             // but possible on a corrupt/truncated PCM file) still gets an honest latency instead
             // of one measured from a t0 that never ran (GH #100 benchmark logger).
             val benchmarkStartMs = System.currentTimeMillis()
+            var localBenchStage: LocalBenchStage? = null
+            var incrementalFallback: IncrementalReconcileResult.Fallback? = null
             try {
-                val vadStarted = timing?.now()
-                val vadModelFile = ModelDownloader.vadModelFile(context, SILERO_VAD_MODEL)
-                // #139: provision the VAD model for local transcription itself, rather than
-                // leaving it to the unrelated silence-auto-stop toggle (#108). Without this the
-                // segmented decode below is unreachable for anyone who never enabled that
-                // feature, silently pinning them to the unsegmented path #132 was filed to fix.
-                // Asynchronous by design: this take still falls back below, and a later one gets
-                // segmented decode once the ~644KB download lands.
-                if (VadModelProvisioning.shouldFetch(
-                        modelInstalled = vadModelFile != null,
-                        downloadInFlight = ModelDownloadWorker.isInFlight(
-                            vadDownloadStateFor(SILERO_VAD_MODEL)
-                        ),
-                    )
-                ) {
-                    Log.i(TAG, "VAD model missing — enqueueing download for segmented decode (#139)")
-                    ModelDownloadWorker.enqueue(context, SILERO_VAD_MODEL)
-                }
-                val vad = vadModelFile?.let { SherpaVadHandle.create(it) }
-                if (vadStarted != null) timing.addLocalTime(LocalTimingStage.VAD_SETUP, vadStarted)
-
                 val t0 = System.currentTimeMillis()
                 val durationSeconds = (file.length() / 2 / SAMPLE_RATE).toInt()
                 val dictationLanguage = DictationLanguage.languageOrNull(context)
-                val (text, spokenLanguage) = try {
-                    val lockStarted = timing?.now()
-                    transcriberSlot.use { transcriber ->
-                        if (lockStarted != null) timing.addLocalTime(LocalTimingStage.RECOGNIZER_READ_LOCK, lockStarted)
-                        val transcript = if (vad != null) {
-                            timing.measureLocal(LocalTimingStage.SEGMENTED_PASS) {
-                                transcriber.transcribeSegmented(
-                                    file, vad, SAMPLE_RATE, LocalTranscriber.SEGMENT_READ_CHUNK_SAMPLES, timing,
-                                    prerecordedLive = prerecordedLive,
+
+                // Attempt incremental completed-segment reconciliation first on qualifying direct
+                // local recording routes (#440). Any speculative failure, queue overflow, model
+                // swap/trim, or inexact partition immediately falls through to the untouched 1.1.1
+                // post-stop whole-file decode path.
+                var committedResult: Pair<String, String?>? = null
+                var committedStage: IncrementalLocalStage? = null
+
+                if (incrementalSession != null && onChainFailure == null && prerecordedLive) {
+                    val reconcile = timing.measureLocal(LocalTimingStage.SEGMENTED_PASS) {
+                        incrementalSession.awaitReconciled(
+                            expectedPcmBytes = file.length(),
+                            resultBytesRecorded = bytesRecorded,
+                            stopReason = stopReason,
+                            timing = timing,
+                            checkAbortReason = {
+                                when {
+                                    !guard.isCurrent(token) || shuttingDown -> IncrementalDecodeStatus.FALLBACK_CANCELLED
+                                    transcriberSlot.get() !== incrementalSession.expectedTranscriber -> IncrementalDecodeStatus.FALLBACK_MODEL_CHANGED
+                                    else -> null
+                                }
+                            },
+                        )
+                    }
+                    when (reconcile) {
+                        is IncrementalReconcileResult.Committed -> {
+                            val matched = transcriberSlot.use { current ->
+                                if (current === incrementalSession.expectedTranscriber) {
+                                    true to current.spokenLanguage(dictationLanguage)
+                                } else {
+                                    false to null
+                                }
+                            }
+                            if (matched?.first == true) {
+                                committedResult = reconcile.text to matched.second
+                                committedStage = reconcile.stage
+                            } else {
+                                incrementalFallback = IncrementalReconcileResult.Fallback(
+                                    status = IncrementalDecodeStatus.FALLBACK_MODEL_CHANGED,
+                                    preStopDecodedBeforeFallback = reconcile.stage.preStopDecodedSegments + reconcile.stage.inFlightAtStopSegments,
+                                    maxQueuedChunks = reconcile.stage.maxQueuedChunks,
+                                    maxQueuedBytes = reconcile.stage.maxQueuedBytes,
+                                    preStopDecodeMs = reconcile.stage.preStopDecodeMs,
+                                    reconcileWaitMs = reconcile.stage.reconcileWaitMs,
                                 )
                             }
-                        } else {
-                            Log.i(TAG, "VAD model unavailable — decoding unsegmented (#132)")
-                            val samples = timing.measureLocal(LocalTimingStage.PCM_READ) { PcmFileBuffer.readAsFloatArray(file) }
-                            timing.measureLocal(LocalTimingStage.DECODE) {
-                                transcriberHooks.decodeLocal(transcriber, samples, SAMPLE_RATE)
+                        }
+                        is IncrementalReconcileResult.Fallback -> {
+                            incrementalFallback = reconcile
+                            if (reconcile.status == IncrementalDecodeStatus.FALLBACK_CANCELLED &&
+                                (!guard.isCurrent(token) || shuttingDown)
+                            ) {
+                                if (benchCaptureInstrumentationEnabled) {
+                                    localBenchStage = LocalBenchStage(
+                                        capture = captureStats,
+                                        incremental = IncrementalLocalStage(
+                                            enabled = true,
+                                            usedIncremental = false,
+                                            status = reconcile.status.name,
+                                            fallbackTriggered = true,
+                                            preStopDecodedSegments = reconcile.preStopDecodedBeforeFallback,
+                                            inFlightAtStopSegments = 0,
+                                            postStopDecodedSegments = 0,
+                                            totalSegments = 0,
+                                            wastedPreStopDecodedSegments = reconcile.preStopDecodedBeforeFallback,
+                                            maxQueuedChunks = reconcile.maxQueuedChunks,
+                                            maxQueuedBytes = reconcile.maxQueuedBytes,
+                                            preStopDecodeMs = reconcile.preStopDecodeMs,
+                                            reconcileWaitMs = reconcile.reconcileWaitMs,
+                                        ),
+                                    )
+                                }
+                                retainFailedDictation(directRec ?: finishedDictation(file), token, JobFailure.TIMED_OUT)
+                                return@thread
                             }
                         }
-                        transcript to transcriber.spokenLanguage(dictationLanguage)
-                    } ?: throw IllegalStateException("Local model was unloaded during transcription")
-                } finally {
-                    vad?.close()
+                    }
+                } else {
+                    incrementalSession?.abort(IncrementalDecodeStatus.INELIGIBLE_ROUTE)
+                }
+
+                val (text, spokenLanguage) = if (committedResult != null) {
+                    if (benchCaptureInstrumentationEnabled) {
+                        localBenchStage = LocalBenchStage(capture = captureStats, incremental = committedStage!!)
+                    }
+                    committedResult
+                } else {
+                    val vadStarted = timing?.now()
+                    val vadModelFile = ModelDownloader.vadModelFile(context, SILERO_VAD_MODEL)
+                    // #139: provision the VAD model for local transcription itself, rather than
+                    // leaving it to the unrelated silence-auto-stop toggle (#108). Without this the
+                    // segmented decode below is unreachable for anyone who never enabled that
+                    // feature, silently pinning them to the unsegmented path #132 was filed to fix.
+                    // Asynchronous by design: this take still falls back below, and a later one gets
+                    // segmented decode once the ~644KB download lands.
+                    if (VadModelProvisioning.shouldFetch(
+                            modelInstalled = vadModelFile != null,
+                            downloadInFlight = ModelDownloadWorker.isInFlight(
+                                vadDownloadStateFor(SILERO_VAD_MODEL)
+                            ),
+                        )
+                    ) {
+                        Log.i(TAG, "VAD model missing — enqueueing download for segmented decode (#139)")
+                        ModelDownloadWorker.enqueue(context, SILERO_VAD_MODEL)
+                    }
+                    val vad = vadModelFile?.let { transcriberHooks.createVad(it) }
+                    if (vadStarted != null) timing.addLocalTime(LocalTimingStage.VAD_SETUP, vadStarted)
+
+                    var fallbackSegmentCount = 0
+                    fun runFallbackDecode(): Pair<String, String?>? {
+                        val lockStarted = timing?.now()
+                        return transcriberSlot.use { transcriber ->
+                            if (timing != null && lockStarted != null) {
+                                timing.addLocalTime(LocalTimingStage.RECOGNIZER_READ_LOCK, lockStarted)
+                            }
+                            val transcript = if (vad != null) {
+                                timing.measureLocal(LocalTimingStage.SEGMENTED_PASS) {
+                                    val outcome = LocalTranscriber.decodeSegmentsWithOutcome(
+                                        file = file,
+                                        vad = vad,
+                                        sampleRate = SAMPLE_RATE,
+                                        chunkSamples = LocalTranscriber.SEGMENT_READ_CHUNK_SAMPLES,
+                                        prerecordedLive = prerecordedLive,
+                                        isParakeet = transcriberHooks.isParakeetLocal(transcriber),
+                                    ) { segment ->
+                                        timing.measureLocal(LocalTimingStage.DECODE) {
+                                            transcriberHooks.decodeLocal(transcriber, segment, SAMPLE_RATE)
+                                        }
+                                    }
+                                    fallbackSegmentCount = outcome.segmentCount
+                                    outcome.text
+                                }
+                            } else {
+                                Log.i(TAG, "VAD model unavailable — decoding unsegmented (#132)")
+                                val samples = timing.measureLocal(LocalTimingStage.PCM_READ) { PcmFileBuffer.readAsFloatArray(file) }
+                                fallbackSegmentCount = 1
+                                timing.measureLocal(LocalTimingStage.DECODE) {
+                                    transcriberHooks.decodeLocal(transcriber, samples, SAMPLE_RATE)
+                                }
+                            }
+                            transcript to transcriber.spokenLanguage(dictationLanguage)
+                        }
+                    }
+                    val decoded = try {
+                        runFallbackDecode()
+                            ?: if (!shuttingDown && guard.isCurrent(token) && awaitLocalTranscriber(timing)) {
+                                runFallbackDecode()
+                            } else {
+                                null
+                            }
+                            ?: throw IllegalStateException("Local model was unloaded during transcription")
+                    } finally {
+                        vad?.close()
+                    }
+                    if (benchCaptureInstrumentationEnabled) {
+                        val fb = incrementalFallback
+                        val status = fb?.status ?: incrementalSkipStatus ?: IncrementalDecodeStatus.DISABLED
+                        val stage = IncrementalLocalStage(
+                            enabled = fb != null,
+                            usedIncremental = false,
+                            status = status.name,
+                            fallbackTriggered = fb != null,
+                            preStopDecodedSegments = fb?.preStopDecodedBeforeFallback ?: 0,
+                            inFlightAtStopSegments = 0,
+                            postStopDecodedSegments = fallbackSegmentCount,
+                            totalSegments = fallbackSegmentCount,
+                            wastedPreStopDecodedSegments = fb?.preStopDecodedBeforeFallback ?: 0,
+                            maxQueuedChunks = fb?.maxQueuedChunks ?: 0,
+                            maxQueuedBytes = fb?.maxQueuedBytes ?: 0,
+                            preStopDecodeMs = fb?.preStopDecodeMs ?: 0L,
+                            reconcileWaitMs = fb?.reconcileWaitMs,
+                        )
+                        localBenchStage = LocalBenchStage(capture = captureStats, incremental = stage)
+                    }
+                    decoded
                 }
                 // Success: the transcript exists, so no candidate (chain or otherwise) needs the
                 // audio anymore -- mirrors the delete-on-success the cloud candidates do (M5).
@@ -1745,6 +2077,28 @@ class DictationRuntime internal constructor(
                 handleTranscriptionResult(text, token, lease, spokenLanguage)
             } catch (e: Exception) {
                 Log.e(TAG, "Local transcription failed", e)
+                if (benchCaptureInstrumentationEnabled && localBenchStage == null) {
+                    val fb = incrementalFallback
+                    val status = fb?.status ?: incrementalSkipStatus ?: IncrementalDecodeStatus.FALLBACK_SPECULATIVE_ERROR
+                    localBenchStage = LocalBenchStage(
+                        capture = captureStats,
+                        incremental = IncrementalLocalStage(
+                            enabled = fb != null || incrementalSession != null,
+                            usedIncremental = false,
+                            status = status.name,
+                            fallbackTriggered = fb != null,
+                            preStopDecodedSegments = fb?.preStopDecodedBeforeFallback ?: 0,
+                            inFlightAtStopSegments = 0,
+                            postStopDecodedSegments = 0,
+                            totalSegments = 0,
+                            wastedPreStopDecodedSegments = fb?.preStopDecodedBeforeFallback ?: 0,
+                            maxQueuedChunks = fb?.maxQueuedChunks ?: 0,
+                            maxQueuedBytes = fb?.maxQueuedBytes ?: 0,
+                            preStopDecodeMs = fb?.preStopDecodeMs ?: 0L,
+                            reconcileWaitMs = fb?.reconcileWaitMs,
+                        ),
+                    )
+                }
                 BenchmarkLogger.log(
                     context = context,
                     correlationId = correlationIdFor(token),
@@ -1787,6 +2141,15 @@ class DictationRuntime internal constructor(
                         reportFailure(BackgroundFailure.FAILED)
                         resetToIdle(lease)
                     }
+                }
+            } finally {
+                incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+                if (benchCaptureInstrumentationEnabled && localBenchStage != null) {
+                    BenchmarkLogger.log(
+                        context = context,
+                        correlationId = correlationIdFor(token),
+                        localBench = localBenchStage,
+                    )
                 }
             }
         }
@@ -2456,7 +2819,7 @@ class DictationRuntime internal constructor(
      */
     private fun handleStreamingChunk(buf: ByteArray, len: Int) {
         val samples = PcmFileBuffer.bytesToFloatArray(buf, len)
-        val text = streamingTranscriberSlot.use { it.acceptChunk(samples, SAMPLE_RATE) } ?: return
+        val text = streamingTranscriberSlot.use { transcriberHooks.acceptStreamingChunk(it, samples, SAMPLE_RATE) } ?: return
         handler.post { listener.onStreamingPartial(text) }
     }
 
@@ -2478,6 +2841,8 @@ class DictationRuntime internal constructor(
         prefs().unregisterOnSharedPreferenceChangeListener(batchPolicyPrefsListener)
         cancelIdleUnload()
         haptics.reset()
+        activeIncrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+        activeIncrementalSession = null
         val lease = sessionLease
         if (recordingEngine != null) shutdownLeaseAwaitingReader = lease
         cancelCloudLiveAttempt()
@@ -2526,6 +2891,9 @@ class DictationRuntime internal constructor(
             // and leave a partial .m4a temp file behind.
             aacEncoderSession?.release()
             aacEncoderSession = null
+            activeIncrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
+            activeIncrementalSession = null
+            incrementalWorker.shutdown()
             cancelWatchdog()
             guard.cancel()
         } finally {

@@ -18,12 +18,16 @@ class LocalTranscriber private constructor(
 ) {
     internal enum class ModelFiles { MISSING, INCOMPLETE, READY }
 
+    internal val isParakeetModel: Boolean get() = isParakeet
+
     // A loaded Canary model can override the current dictation-language preference.
     internal fun spokenLanguage(dictationLanguage: String?): String? =
         dictationLanguage?.takeIf { canarySourceLanguage == null || it == canarySourceLanguage }
 
-    /** Transcribe raw PCM float samples. Blocking — call from background thread. */
-    fun transcribe(samples: FloatArray, sampleRate: Int = 16000): String {
+    /** Transcribe raw PCM float samples. Blocking — call from background thread.
+     *  Synchronized on `this` so speculative and fallback/post-stop paths can never invoke the
+     *  same native [OfflineRecognizer] concurrently. */
+    fun transcribe(samples: FloatArray, sampleRate: Int = 16000): String = synchronized(this) {
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, sampleRate)
@@ -81,6 +85,18 @@ class LocalTranscriber private constructor(
          *  side flat, large enough not to churn one allocation per 512-sample VAD window. */
         const val SEGMENT_READ_CHUNK_SAMPLES = 16000
 
+        internal data class SegmentedDecodeOutcome(
+            val text: String,
+            val segmentCount: Int,
+        )
+
+        internal fun preRollSamplesFor(sampleRate: Int, prerecordedLive: Boolean): Int =
+            if (prerecordedLive) {
+                sampleRate * PRERECORDED_LIVE_PRE_ROLL_MS / 1000
+            } else {
+                SpeechSegmenter.PRE_ROLL_SAMPLES
+            }
+
         internal fun decodeSegments(
             file: File,
             vad: VadHandle,
@@ -89,13 +105,21 @@ class LocalTranscriber private constructor(
             prerecordedLive: Boolean,
             isParakeet: Boolean,
             decode: (FloatArray) -> String,
-        ): String {
+        ): String = decodeSegmentsWithOutcome(
+            file, vad, sampleRate, chunkSamples, prerecordedLive, isParakeet, decode,
+        ).text
+
+        internal fun decodeSegmentsWithOutcome(
+            file: File,
+            vad: VadHandle,
+            sampleRate: Int,
+            chunkSamples: Int,
+            prerecordedLive: Boolean,
+            isParakeet: Boolean,
+            decode: (FloatArray) -> String,
+        ): SegmentedDecodeOutcome {
             val results = mutableListOf<String>()
-            val preRollSamples = if (prerecordedLive) {
-                sampleRate * PRERECORDED_LIVE_PRE_ROLL_MS / 1000
-            } else {
-                SpeechSegmenter.PRE_ROLL_SAMPLES
-            }
+            val preRollSamples = preRollSamplesFor(sampleRate, prerecordedLive)
             val segmenter = SpeechSegmenter(vad, preRollSamples = preRollSamples)
             val onSegment: (FloatArray) -> Unit = { segment ->
                 if (prerecordedLive && isParakeet) boostQuietParakeetInput(segment)
@@ -105,10 +129,13 @@ class LocalTranscriber private constructor(
             PcmFileBuffer.forEachChunk(file, chunkSamples) { chunk -> segmenter.accept(chunk, onSegment) }
             segmenter.finish(onSegment)
 
-            return SegmentedTranscript.join(results)
+            return SegmentedDecodeOutcome(
+                text = SegmentedTranscript.join(results),
+                segmentCount = results.size,
+            )
         }
 
-        private fun boostQuietParakeetInput(samples: FloatArray) {
+        internal fun boostQuietParakeetInput(samples: FloatArray) {
             if (samples.isEmpty()) return
             var sumSquares = 0.0
             var peak = 0f
