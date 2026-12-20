@@ -14,6 +14,8 @@ import android.widget.TextView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.radiobutton.MaterialRadioButton
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * The unified "Cloud" provider-chain screen (#95 Phase 3): the single surface that replaces the
@@ -251,6 +253,15 @@ class CloudProviderActivity : BaseSettingsActivity() {
             setTextColor(attrColor(android.R.attr.textColorSecondary))
             setPadding(0, dp(2), 0, dp(2))
         })
+
+        RetiringModels.noticeFor(entry, LocalDate.now(ZoneId.of("America/Chicago")))?.let { notice ->
+            row.addView(TextView(this).apply {
+                text = notice
+                textSize = 13f
+                setTextColor(attrColor(androidx.appcompat.R.attr.colorError))
+                setPadding(0, dp(2), 0, dp(4))
+            })
+        }
 
         row.addView(TextView(this).apply {
             text = ProviderChainEditing.capabilityBadgeText(entry)

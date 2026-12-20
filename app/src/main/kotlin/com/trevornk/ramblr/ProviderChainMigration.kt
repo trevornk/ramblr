@@ -88,8 +88,9 @@ object ProviderChainMigration {
         (ProviderKind.OPENAI to "gpt-4o-mini-transcribe") to TranscriberClient.DEFAULT_MODEL,
         // v6: gemini-3.5-flash only (removed from the curated catalog). OpenRouter's
         // openai/whisper-1 is deliberately NOT migrated in either map: the replacement OpenRouter
-        // route (openai/gpt-transcribe) is not yet verified live, and openai/whisper-1 continues
-        // working on OpenRouter as a custom model id for existing users.
+        // route (openai/gpt-transcribe) is not yet verified live; saved OpenRouter
+        // openai/whisper-1 selections are handled by the [RetiringModels] notice/error rather
+        // than migration (#459).
         (ProviderKind.GEMINI to "gemini-3.5-flash") to GeminiCleanupProvider.DEFAULT_MODEL,
     )
 

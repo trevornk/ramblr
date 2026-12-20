@@ -103,4 +103,9 @@ class FailureReasonTest {
         assertNull(AudioJobMachine.apply(running, JobEvent.Failed(JobFailure.TRANSCRIPTION_FAILED)).failureReason)
         assertTrue(AudioJobMachine.canRetry(failed))
     }
+
+    @Test fun `model retired reason has a non-empty label`() {
+        assertTrue(FailureReason.MODEL_RETIRED.label.isNotBlank())
+        assertEquals("Model retired — pick another in Settings", FailureReason.MODEL_RETIRED.label)
+    }
 }
