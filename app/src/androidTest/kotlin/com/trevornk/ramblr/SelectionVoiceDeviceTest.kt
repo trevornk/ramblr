@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -30,7 +31,10 @@ class SelectionVoiceDeviceTest {
     private val context = instrumentation.targetContext
     private val automation = instrumentation.uiAutomation
 
-    @Test fun protectsReadOnlyAndUnknownSelections() = withHost { host, _ ->
+    // Note: VoiceDelivery.CLIPBOARD_ONLY is not exercised end-to-end via the production picker
+    // because read-only selections do not expose "Edit by voice" (verified below).
+    @Test fun protectsReadOnlyAndUnknownSelections() = withHost { host, editor ->
+        seedClipboard()
         for (readOnly in listOf(true, null)) {
             withSelection(host, readOnly) { activity ->
                 instrumentation.waitForIdleSync()
@@ -38,6 +42,8 @@ class SelectionVoiceDeviceTest {
                 // With no cleanup plan, the existing failure path may finish immediately.
                 if (!activity.isFinishing) tap("Cancel")
             }
+            assertResult(host as ResultHostActivity, Activity.RESULT_CANCELED, null)
+            assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
         }
     }
 
@@ -56,6 +62,7 @@ class SelectionVoiceDeviceTest {
                     assertFalse(visible("Apply"))
                     tap("Cancel")
                 }
+                assertResult(host as ResultHostActivity, Activity.RESULT_CANCELED, null)
                 assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
             } finally {
                 check(prefs.edit().putString("model_name", selected).commit())
@@ -77,6 +84,7 @@ class SelectionVoiceDeviceTest {
                     assertFalse(visible("Listening for an edit"))
                     tap("Cancel")
                 }
+                assertResult(host as ResultHostActivity, Activity.RESULT_CANCELED, null)
                 assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
             } finally {
                 ProcessDictationSessionLeaseRegistry.release(lease)
@@ -114,12 +122,15 @@ class SelectionVoiceDeviceTest {
                     Log.i(TAG, "Original and cloud proposal verified, both dates preserved")
                     tap(if (apply) "Apply" else "Cancel")
                 }
-                assertHost(host, editor, ORIGINAL, if (apply) appliedProposal else CLIPBOARD_SENTINEL, apply)
+                if (apply) {
+                    assertResult(host as ResultHostActivity, Activity.RESULT_OK, appliedProposal)
+                    assertHost(host, editor, appliedProposal, appliedProposal, sensitive = true)
+                } else {
+                    assertResult(host as ResultHostActivity, Activity.RESULT_CANCELED, null)
+                    assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
+                }
             }
             instrumentation.runOnMainSync {
-                editor.selectAll()
-                assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
-                assertEquals(appliedProposal, editor.text.toString())
                 assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
                 assertEquals(ORIGINAL, editor.text.toString())
             }
@@ -144,8 +155,9 @@ class SelectionVoiceDeviceTest {
                 withInjectedPreview(host, editor) {
                     tap("Cancel")
                 }
+                assertResult(host as ResultHostActivity, Activity.RESULT_CANCELED, null)
                 assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
-                Log.i(TAG, "OFFLINE_PCM_REPLAY Cancel preserved editor and clipboard")
+                Log.i(TAG, "OFFLINE_PCM_REPLAY Cancel returned RESULT_CANCELED and preserved editor and clipboard")
 
                 withInjectedPreview(host, editor) {
                     // Simulate a caller changing its text and selected range while the preview is open.
@@ -155,29 +167,32 @@ class SelectionVoiceDeviceTest {
                     }
                     tap("Apply")
                 }
-                assertHost(host, editor, STALE_EDITOR, SYNTHETIC_PROPOSED, sensitive = true)
+                assertResult(host as ResultHostActivity, Activity.RESULT_OK, SYNTHETIC_PROPOSED)
+                assertHost(
+                    host,
+                    editor,
+                    SYNTHETIC_PROPOSED + STALE_EDITOR.substring(STALE_SELECTION_END),
+                    SYNTHETIC_PROPOSED,
+                    sensitive = true,
+                )
                 instrumentation.runOnMainSync {
-                    assertEquals(0, editor.selectionStart)
-                    assertEquals(STALE_SELECTION_END, editor.selectionEnd)
                     editor.setText(ORIGINAL)
                 }
-                Log.i(TAG, "OFFLINE_PCM_REPLAY Apply preserved changed editor text and range, copied reviewed snapshot")
+                Log.i(TAG, "OFFLINE_PCM_REPLAY Apply returned RESULT_OK, replaced current host selection, and copied sensitive clip")
 
                 seedClipboard()
                 withInjectedPreview(host, editor) {
                     tap("Apply")
                 }
-                assertHost(host, editor, ORIGINAL, SYNTHETIC_PROPOSED, sensitive = true)
+                assertResult(host as ResultHostActivity, Activity.RESULT_OK, SYNTHETIC_PROPOSED)
+                assertHost(host, editor, SYNTHETIC_PROPOSED, SYNTHETIC_PROPOSED, sensitive = true)
                 instrumentation.runOnMainSync {
-                    editor.selectAll()
-                    assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
-                    assertEquals(SYNTHETIC_PROPOSED, editor.text.toString())
                     assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
                     assertEquals(ORIGINAL, editor.text.toString())
                     editor.setSelection(editor.length())
                 }
                 saveHostScreenshot("selection-voice-offline-undone.png")
-                Log.i(TAG, "OFFLINE_PCM_REPLAY Apply copied sensitive text, native paste and Undo verified")
+                Log.i(TAG, "OFFLINE_PCM_REPLAY Apply returned RESULT_OK, replaced selection, copied sensitive clip, and Undo verified")
             }
         }
     }
@@ -292,18 +307,17 @@ class SelectionVoiceDeviceTest {
                     Log.i(TAG, "CLOUD_PROOF no late result after 20s")
                 }
                 if (mode == "apply") {
-                    assertHost(host, editor, ORIGINAL, applied, sensitive = true)
+                    assertResult(host as ResultHostActivity, Activity.RESULT_OK, applied)
+                    assertHost(host, editor, applied, applied, sensitive = true)
                     instrumentation.runOnMainSync {
-                        editor.selectAll()
-                        assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
-                        assertEquals(applied, editor.text.toString())
                         assertTrue(editor.onTextContextMenuItem(android.R.id.undo))
                         assertEquals(ORIGINAL, editor.text.toString())
                     }
-                    Log.i(TAG, "CLOUD_PROOF apply: copy, paste, host Undo verified")
+                    Log.i(TAG, "CLOUD_PROOF apply: RESULT_OK replacement, sensitive clip, and host Undo verified")
                 } else {
+                    assertResult(host as ResultHostActivity, Activity.RESULT_CANCELED, null)
                     assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
-                    Log.i(TAG, "CLOUD_PROOF $mode: editor and clipboard untouched")
+                    Log.i(TAG, "CLOUD_PROOF $mode: RESULT_CANCELED, editor and clipboard untouched")
                 }
                 saveHostScreenshot("cloud-proof-$mode.png")
             }
@@ -363,6 +377,7 @@ class SelectionVoiceDeviceTest {
                     tap("Start mic")
                     node("Listening for an edit")
                     assertTrue(automation.setRotation(Surface.ROTATION_90))
+                    assertResult(host as ResultHostActivity, Activity.RESULT_CANCELED, null)
                     assertHost(host, editor, ORIGINAL, CLIPBOARD_SENTINEL)
                     assertTrue(activity.isFinishing || activity.isDestroyed)
                     assertFalse(visible("Review voice edit"))
@@ -430,28 +445,32 @@ class SelectionVoiceDeviceTest {
 
     private fun withHost(block: (Activity, EditText) -> Unit) {
         val host = instrumentation.startActivitySync(
-            Intent(context, SnippetManagerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        lateinit var editor: EditText
+            Intent()
+                .setComponent(ComponentName(context, ResultHostActivity::class.java))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ) as ResultHostActivity
         try {
             instrumentation.runOnMainSync {
-                editor = EditText(host).apply {
+                host.editor.apply {
                     setText(ORIGINAL)
                     showSoftInputOnFocus = false
                     requestFocus()
                 }
-                host.setContentView(editor)
             }
-            block(host, editor)
+            block(host, host.editor)
         } finally {
             instrumentation.runOnMainSync { host.finish() }
         }
     }
 
     private fun withSelection(host: Activity, readOnly: Boolean?, block: (Activity) -> Unit) {
+        val resultHost = host as ResultHostActivity
         val monitor = instrumentation.addMonitor(ProcessTextActivity::class.java.name, null, false)
         try {
             instrumentation.runOnMainSync {
+                resultHost.resultCode = null
+                resultHost.resultText = null
+                resultHost.editor.selectAll()
                 val request = Intent(Intent.ACTION_PROCESS_TEXT)
                     .setClass(context, ProcessTextActivity::class.java)
                     .setType("text/plain")
@@ -470,6 +489,15 @@ class SelectionVoiceDeviceTest {
         } finally {
             instrumentation.removeMonitor(monitor)
         }
+    }
+
+    private fun assertResult(host: ResultHostActivity, code: Int, text: String?) {
+        val deadline = SystemClock.elapsedRealtime() + 5_000
+        while (host.resultCode == null && SystemClock.elapsedRealtime() < deadline) {
+            SystemClock.sleep(50)
+        }
+        assertEquals(code, host.resultCode)
+        assertEquals(text, host.resultText)
     }
 
     private fun seedClipboard() {
