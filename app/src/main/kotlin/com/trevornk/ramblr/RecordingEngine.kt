@@ -321,6 +321,7 @@ open class RecordingEngine(
             val silenceCallback = if (audioManager != null) {
                 object : AudioManager.AudioRecordingCallback() {
                     override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                        if (sessionId <= 0) return
                         for (c in configs) {
                             if (c.clientAudioSessionId == sessionId) {
                                 callbackSilenced.set(c.isClientSilenced)
@@ -336,6 +337,13 @@ open class RecordingEngine(
                     audioManager.registerAudioRecordingCallback(silenceCallback, Handler(Looper.getMainLooper()))
                 } catch (e: Exception) {
                     Log.w(TAG, "registerAudioRecordingCallback failed; zero-chunk fallback only", e)
+                }
+                try {
+                    audioRecord.activeRecordingConfiguration?.isClientSilenced?.let {
+                        callbackSilenced.compareAndSet(null, it)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "activeRecordingConfiguration lookup failed", e)
                 }
             }
             val silenceDetector = ClientSilenceDetector()
@@ -377,9 +385,9 @@ open class RecordingEngine(
                             silenceCandidateBytes = -1L
                         }
                         if (silenceState == ClientSilenceDetector.State.SILENCED) {
-                            // Onset: earliest of the candidate start and any running zero run
-                            // (the callback can lag the first silenced buffers). Even-aligned.
-                            val onset = if (zeroRunStartBytes >= 0L) minOf(silenceCandidateBytes, zeroRunStartBytes) else silenceCandidateBytes
+                            // Onset: start of the running zero run when present, else candidate
+                            // start. Even-aligned.
+                            val onset = if (zeroRunStartBytes >= 0L) zeroRunStartBytes else silenceCandidateBytes
                             silencedOnsetBytes = onset - (onset % 2)
                             stopReason = StopReason.SILENCED
                             break // this and later chunks are neither teed nor written

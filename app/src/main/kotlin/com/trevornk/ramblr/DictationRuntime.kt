@@ -1509,13 +1509,13 @@ class DictationRuntime internal constructor(
             pipelineTiming.markDrained(drainedAt, correlationIdFor(token), lastAudioAt)
             armWatchdog(token, lease)
             listener.onEnterTranscribingUi()
-            toast(
-                if (result.stopReason == RecordingEngine.StopReason.SILENCED) {
-                    context.getString(R.string.dictation_silenced_by_other_app)
-                } else {
-                    "Recording limit reached (10 min) — transcribing…"
+            if (result.stopReason == RecordingEngine.StopReason.SILENCED) {
+                if (result.pcmFile != null) {
+                    toast(context.getString(R.string.dictation_silenced_by_other_app))
                 }
-            )
+            } else {
+                toast("Recording limit reached (10 min) — transcribing…")
+            }
             thread {
                 continueWithCloudLiveOrBatch(
                     result, token, lease, incrementalSession, incrementalSkipStatus,
