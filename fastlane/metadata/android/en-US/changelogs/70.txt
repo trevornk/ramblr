@@ -1,0 +1,2 @@
+If another app takes the microphone while you dictate, Ramblr now stops, keeps what you said before the cutoff, and tells you, instead of silently recording nothing.
+OpenRouter whisper-1 users now see a warning to pick another model before it shuts down on Feb 26, 2027, and a clear error afterwards.
