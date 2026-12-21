@@ -11,7 +11,7 @@ app, talk however you actually talk, tap again — and polished text appears in 
 already typing in. No keyboard swap, no separate transcript window, no copy-paste.
 
 <p align="center">
-  <img src="docs/screenshots/hero.png" width="260" alt="Ramblr's floating mic ring and voice keyboard over an ordinary text field">
+  <img src="docs/screenshots/hero.png" width="260" alt="Dictating into a Google Keep note with the Ramblr Voice keyboard showing Ready to dictate and the floating mic ring tucked at the screen edge">
 </p>
 
 - **Tap, ramble, tap.** One button, everywhere. No mode switching, no transcript to copy-paste.
@@ -34,9 +34,9 @@ already typing in. No keyboard swap, no separate transcript window, no copy-past
 Ramblr isn't just the floating button. Pick whichever fits the moment — most can be active at once.
 
 <p align="center">
-  <img src="docs/screenshots/invocation.png" width="230" alt="Invocation settings: mode, floating ring, Quick Settings tile, voice keyboard">
-  <img src="docs/screenshots/overlay-idle.png" width="230" alt="The floating mic ring idle over a text field">
-  <img src="docs/screenshots/overlay-recording.png" width="230" alt="The floating ring while actively recording">
+  <img src="docs/screenshots/invocation.png" width="230" alt="Other ways to start settings: Floating icon or System controls mode, system accessibility button, volume-keys hold, Quick Settings tile, and direct shortcut control">
+  <img src="docs/screenshots/overlay-idle.png" width="230" alt="The floating mic ring expanded and idle at the edge of a Google Keep note">
+  <img src="docs/screenshots/overlay-recording.png" width="230" alt="The floating ring recording in a Google Keep note, with Android's green microphone indicator in the status bar">
 </p>
 
 | # | Method | Needs Accessibility? | Best for |
@@ -68,7 +68,7 @@ keyboard is open or a text field is selected.
 ### 2. Ramblr Voice keyboard — no Accessibility required
 
 <p align="center">
-  <img src="docs/screenshots/voice-keyboard.png" width="230" alt="The Ramblr Voice keyboard panel showing dictation status">
+  <img src="docs/screenshots/voice-keyboard.png" width="230" alt="The Ramblr Voice keyboard in an empty Google Keep note: Ready to dictate, cleanup style menu, and mic button">
 </p>
 
 A voice-only input method: mic, live status, a cleanup-style picker, three quick edit keys,
@@ -172,9 +172,9 @@ Ramblr never reads your screen to make it work.
    add an API key** (Settings → Cloud providers) for cloud transcription or cleanup.
 
 <p align="center">
-  <img src="docs/screenshots/main.png" width="230" alt="Ramblr main settings screen">
-  <img src="docs/screenshots/transcription.png" width="230" alt="Transcription model settings">
-  <img src="docs/screenshots/cloud-providers.png" width="230" alt="Cloud provider chain settings">
+  <img src="docs/screenshots/main.png" width="230" alt="Ramblr main settings screen: Status, Advanced, Dictation mode, Speech recognition, AI cleanup, Words and snippets, Cloud providers, Floating icon, Voice keyboard">
+  <img src="docs/screenshots/transcription.png" width="230" alt="Speech recognition settings: Use cloud transcription switch, local models (Parakeet, Canary), language, and on-device tuning">
+  <img src="docs/screenshots/cloud-providers.png" width="230" alt="Cloud providers settings: ordered provider chain, Add provider, and fallback behavior toggles">
 </p>
 
 ### How a dictation actually flows
@@ -268,9 +268,9 @@ Ramblr is not English-only, but "language" means three different things here:
   needs a cloud AI provider; with none, text is inserted untranslated and Ramblr says why.
 
 <p align="center">
-  <img src="docs/screenshots/transcription-language.png" width="230" alt="Dictation language and Canary language settings">
-  <img src="docs/screenshots/dictation-language-picker.png" width="230" alt="Dictation language picker">
-  <img src="docs/screenshots/translation-languages-picker.png" width="230" alt="Translation languages picker">
+  <img src="docs/screenshots/transcription-language.png" width="230" alt="Language and on-device tuning settings: Dictation language, local transcription threads, Canary language, and cloud transcription options">
+  <img src="docs/screenshots/dictation-language-picker.png" width="230" alt="Dictation language picker with Auto-detect selected">
+  <img src="docs/screenshots/translation-languages-picker.png" width="230" alt="Translate into picker: checklist of languages to offer for translation">
 </p>
 
 ---
@@ -278,9 +278,9 @@ Ramblr is not English-only, but "language" means three different things here:
 ## Cleanup styles, vocabulary, and per-app behavior
 
 <p align="center">
-  <img src="docs/screenshots/cleanup.png" width="230" alt="Cleanup settings">
-  <img src="docs/screenshots/styles.png" width="230" alt="Style manager with built-in and custom styles">
-  <img src="docs/screenshots/vocabulary.png" width="230" alt="Personal vocabulary editor">
+  <img src="docs/screenshots/cleanup.png" width="230" alt="AI cleanup settings: Improve my dictation with AI, cleanup options, Translation languages, and effective routing">
+  <img src="docs/screenshots/styles.png" width="230" alt="Manage styles screen listing the built-in cleanup styles (Natural, Formal, Casual, Notes & lists, Email, Concise, Diplomatic) with a New style option">
+  <img src="docs/screenshots/vocabulary.png" width="230" alt="Words and snippets settings: Personal vocabulary, Import & export vocabulary, Smart vocabulary suggestions, and Snippets">
 </p>
 
 | Built-in style | Behavior |
@@ -333,7 +333,7 @@ transcript text — and turning the feature off erases every accumulated candida
 ## Live preview while you speak
 
 <p align="center">
-  <img src="docs/screenshots/live-preview.png" width="230" alt="Live Preview settings">
+  <img src="docs/screenshots/live-preview.png" width="230" alt="Live Preview settings: Streaming live preview switch and Streaming Zipformer2 (EN) model download">
 </p>
 
 There are **two different "live" behaviors** in Ramblr, and they are not the same thing:
@@ -358,9 +358,14 @@ Ramblr Voice keyboard and the floating icon
 ## Everything else you can tune
 
 <p align="center">
-  <img src="docs/screenshots/behavior.png" width="230" alt="Behavior settings">
-  <img src="docs/screenshots/overlay-appearance.png" width="230" alt="Overlay appearance customization">
-  <img src="docs/screenshots/data-logs.png" width="230" alt="Data and logs settings">
+  <img src="docs/screenshots/floating-icon.png" width="230" alt="Floating icon settings: floating ring, size and colors, auto-hide when idle, long-press cancel and undo">
+  <img src="docs/screenshots/overlay-appearance.png" width="230" alt="Size and colors settings for the floating icon: icon size, border, fill and microphone colors, custom icon image">
+  <img src="docs/screenshots/recording.png" width="230" alt="Recording settings: auto-stop after silence, silence threshold, vibrate on start and stop">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/privacy.png" width="230" alt="Privacy settings: App exclusions, Turn Ramblr off, Let automation apps turn Ramblr off">
+  <img src="docs/screenshots/diagnostics.png" width="230" alt="Diagnostics settings: Debug / visibility, benchmark log and quality log sharing">
 </p>
 
 **Recording** — auto-stop after silence (off by default, on-device VAD, 2.0 s threshold by default;
