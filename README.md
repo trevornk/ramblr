@@ -17,9 +17,9 @@ already typing in. No keyboard swap, no separate transcript window, no copy-past
 - **Tap, ramble, tap.** One button, everywhere. No mode switching, no transcript to copy-paste.
 - **Fully offline if you want it.** On-device transcription *and* on-device cleanup — nothing ever
   has to touch the network.
-- **Or route it through the best cloud models.** OpenAI and Gemini for transcription; OpenAI,
-  Anthropic, and Gemini for cleanup — chained in whatever fallback order you configure, with your
-  own API keys and no relay server in between.
+- **Or route it through the best cloud models.** OpenAI, Gemini, Groq, OpenRouter, or any
+  OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained in
+  whatever fallback order you configure, with your own API keys and no relay server in between.
 - **Fastest of both worlds.** Instant on-device transcription plus cloud-grade cleanup, so
   dictation feels immediate and still reads like you meant to write it.
 - **Cleanup styles that match how you talk.** Natural, Formal, Casual, Notes & lists, Email, Concise — or
@@ -45,21 +45,25 @@ Ramblr isn't just the floating button. Pick whichever fits the moment — most c
 | 2 | **Ramblr Voice keyboard** | **No** | Apps where accessibility insertion is blocked, and anywhere you'd rather use a normal IME. |
 | 3 | **System controls** (accessibility button / volume-key hold) | Yes | Hands-on-screen triggering without a visible ring. |
 | 4 | **Quick Settings tile** | Yes | Starting dictation from the notification shade, ring or no ring. |
-| 5 | **Select text → "Ramblr"** | **No** | Cleaning up text that's *already written*, in any app. |
+| 5 | **Select text → "Ramblr"** | **No** | Cleaning up, translating, or voice-editing text that's *already written*, in any app. |
 
-**Settings → Invocation** is where you choose between them.
+**Floating icon**, **Voice keyboard**, and **Other ways to start** on the main settings screen are
+where you choose between them.
 
 ### 1. Floating icon (default)
 
 A draggable mic ring floats above other apps. Tap to record, tap to stop; the cleaned text is
 inserted into whatever field had focus. Long-press does something useful depending on state — cancel
-while transcribing, undo a just-inserted result, or open the style quick-menu when idle. If you'd
-rather an accidental hold never throw away a dictation, turn off **Long-press cancels and undoes**
-in Settings → Floating icon: holding then only opens the style menu (and does nothing while
-transcribing).
+while transcribing, undo a just-inserted result, or open the style quick-menu when idle. Holding
+while recording opens a Discard / Continue / Stop and transcribe menu (**Long-press opens recording
+menu**, on by default). If you'd rather an accidental hold never throw away a dictation, turn off
+**Long-press cancels and undoes** in Settings → Floating icon: holding then only opens the style
+menu (and does nothing while transcribing).
 
 It auto-hides ("peeks") to the screen edge when idle so it isn't in your way, and both the delay and
 the look — size, border, fill, glyph color, or a fully custom icon image — are configurable.
+**Show the icon** (Settings → Floating icon) can keep it always visible, or show it only while the
+keyboard is open or a text field is selected.
 
 ### 2. Ramblr Voice keyboard — no Accessibility required
 
@@ -123,13 +127,21 @@ system to add the tile for you; below that you'll get instructions to add it by 
 tells an app whether its tile was actually placed, so that settings row is a "how to add it" helper,
 not a live status readout.
 
-### 5. Select text → "Ramblr" (clean up existing text)
+### 5. Select text → "Ramblr" (clean up or edit existing text)
 
 Select text in *any* app, tap **Ramblr** in Android's selection menu, pick a style, and the cleaned
 text replaces it (or lands on your clipboard if the field is read-only). Great for tightening a
 message you already typed. Any translation languages you've configured also appear in the list as
 **Translate → <language>** (a one-off translation of just that selection; it needs a cloud AI
 provider).
+
+In editable fields there's also **Edit by voice**: tap **Start mic**, say what to change ("make this
+friendlier", "shorten this but keep both dates"), and review an Original / Proposed preview.
+**Apply** replaces the selection in place; Cancel changes nothing. Your instruction is transcribed
+on-device, but the selected text and the recognized instruction are sent to your cloud cleanup
+providers to write the edit, so it is off until you allow it under Settings → Cloud providers →
+Mix and match, and it needs a configured cloud cleanup provider. Nothing is saved to History. Details:
+[`docs/selection-voice-edit.md`](docs/selection-voice-edit.md).
 
 This path touches the accessibility service **not at all** — it doesn't need to be enabled, and
 Ramblr never reads your screen to make it work.
@@ -138,17 +150,26 @@ Ramblr never reads your screen to make it work.
 
 ## Getting started
 
-1. **Install** — grab the APK from [Releases](https://github.com/trevornk/ramblr/releases) and
-   sideload it, or [build from source](#build-from-source).
-2. **Open Ramblr and pick how you want to dictate** — enable the Accessibility service for the
-   floating icon, or enable **Ramblr Voice** in Android's keyboard settings if you'd rather not.
-3. **Grant microphone permission.** Every mode needs it.
-4. **Choose a dictation mode** (Settings → Cloud):
-   - **Local** — on-device transcription + on-device cleanup, fully offline
-   - **Cloud** — cloud transcription + cloud cleanup
-   - **Fastest** — on-device transcription (near-instant) + cloud cleanup (best text quality)
-5. **Download a model** (Settings → Transcription) if you chose Local or Fastest, **or add an API
-   key** (Settings → Cloud) if you chose Cloud or Fastest.
+1. **Install** — from [F-Droid](https://f-droid.org/packages/com.trevornk.ramblr/), from the APK on
+   [Releases](https://github.com/trevornk/ramblr/releases), or [build from source](#build-from-source).
+   F-Droid builds the `storefront` flavor (no self-update; updates come through F-Droid) and
+   usually lags GitHub releases.
+2. **Open Ramblr and follow the setup walkthrough.** It starts offline-friendly: you pick the
+   floating button (needs the Accessibility service) or **Ramblr Voice** (enable it in Android's
+   keyboard settings), grant microphone permission (every mode needs it), and can download an
+   on-device model or skip it — no provider account or API key is required to get through it. It also
+   offers a guided example, and you can rerun it any time from Settings → Setup.
+3. **Choose where transcription and cleanup run.** **Dictation mode** on the main settings screen
+   has guided presets, each paired with a cleanup style (Verbatim, Natural, or Structured):
+   - **Fast** — prefers on-device transcription, with cloud cleanup
+   - **Best quality** — prefers cloud transcription, with cloud cleanup
+
+   A **Private** (fully offline) row is shown but currently unavailable as a preset. You can still
+   run fully offline by hand under **Advanced**: turn off cloud transcription in Speech
+   recognition and choose **Local** under AI cleanup. Anything the presets don't cover is a manual
+   setting under **Advanced**.
+4. **Download a model** (Settings → Speech recognition) if you want on-device transcription, **or
+   add an API key** (Settings → Cloud providers) for cloud transcription or cleanup.
 
 <p align="center">
   <img src="docs/screenshots/main.png" width="230" alt="Ramblr main settings screen">
@@ -175,10 +196,17 @@ a perfectly normal setup.
 | Provider | Transcription | Cleanup | Notes |
 |---|:---:|:---:|---|
 | **Local (on-device)** | ✅ | ✅ | sherpa-onnx STT + llama.cpp cleanup. No key, no network, always available as the floor under every chain. |
-| **OpenAI** | ✅ | ✅ | `gpt-transcribe` / `gpt-4o-transcribe` / `whisper-1` for audio; chat models for cleanup. |
-| **Gemini** | ✅ | ✅ | Dedicated transcription (`gemini-transcribe-1`) or multimodal audio-in; Flash-Lite for cleanup. |
+| **OpenAI** | ✅ | ✅ | `gpt-transcribe` for audio (older `whisper-1` and `gpt-4o-*-transcribe` entries on OpenAI's own endpoint are migrated to it, since OpenAI retires them on 2027-02-26); GPT-5.6 Luna by default for cleanup. |
+| **Gemini** | ✅ | ✅ | `gemini-transcribe-1` (Google's dedicated transcription model, via the Interactions API) by default for batch transcription; Gemini 3.5 Flash-Lite for cleanup. |
 | **Anthropic** | — | ✅ | Cleanup only; the API has no audio-input capability. |
+| **Groq** | ✅ | ✅ | Preset: Whisper Large v3 Turbo for transcription, GPT-OSS for cleanup. |
+| **OpenRouter** | ✅ | ✅ | Preset: `openai/gpt-transcribe` for transcription, GPT-OSS 120B for cleanup. Ramblr warns on a saved `openai/whisper-1` selection, which OpenRouter retires on 2027-02-26. |
+| **Any OpenAI-compatible endpoint** | ✅ | ✅ | Add an OpenAI provider with a base URL override (Open WebUI, a local Whisper server, …) and your own model ids. |
 | **Self-hosted OpenAI-compatible gateway** | — | ✅ | Opt-in, off by default ([see below](#optional-your-own-self-hosted-gateway)). |
+
+Each provider entry keeps its own API key and its own "use for transcription" / "use for cleanup"
+switches, so one chain can send audio to one provider and text to another (Settings → Advanced →
+Cloud provider chain). You can also type a custom model id there; those are untested.
 
 Pair local transcription with local cleanup and **nothing ever leaves the device**. In every cloud
 mode, requests go straight from your phone to the provider with your own key — there is no relay
@@ -188,10 +216,11 @@ Full policy: [PRIVACY.md](PRIVACY.md)
 
 ### The cleanup waterfall
 
-Cleanup isn't one provider. **Settings → Cloud** builds an ordered chain — "try Gemini Flash, fall
-back to OpenAI, fall back to Anthropic, fall back to on-device" — and Ramblr walks it on any
-timeout, non-2xx, or network error. If every step fails, you get the raw transcript; your words are
-never silently dropped.
+Cleanup isn't one provider. **Settings → Advanced → Cloud provider chain** builds an ordered
+chain — "try Gemini Flash, fall back to OpenAI, fall back to Anthropic, fall back to on-device" — and
+Ramblr walks it on any timeout, non-2xx, or network error. If every step fails, you get the raw
+transcript; your words are never silently dropped. **Fallback behavior** (same place) controls
+whether a failed cloud step may fall back to on-device and vice versa.
 
 - Consecutive steps on the **same host fail together** as one unit, instead of retrying a dead host.
 - The whole chain is capped at **8 seconds**, tuned from 34 days of field data (p99 3828 ms) so it
@@ -208,7 +237,7 @@ APK.
 
 | Model | Size | Notes |
 |---|---:|---|
-| Parakeet 0.6B (v3) | 487 MB | **Recommended default** · 2.38% WER · CC-BY-4.0 · 25 languages |
+| Parakeet 0.6B (v3) | 488 MB | **Recommended default** · 2.38% WER · CC-BY-4.0 · 25 languages |
 | Parakeet Unified 0.6B | 501 MB | Best quality (1.67% WER) · non-free NVIDIA license, consent-gated |
 | Canary 180M Flash | 153 MB | Multilingual (en/es/de/fr), punctuated · 2.44% WER |
 | Parakeet 110M | 104 MB | Smallest and fastest · 3.02% WER · occasional garbage tokens |
@@ -223,16 +252,16 @@ Ramblr is not English-only, but "language" means three different things here:
 
 - **App interface: English only.** Menus, settings, and messages have no translations yet. Only
   your *speech* and *output* can be another language.
-- **Dictating in another language.** Set **Settings → Transcription → Dictation language**
-  (default: auto-detect). Cloud transcription sends it to OpenAI, Gemini, Groq, and other
+- **Dictating in another language.** Set **Settings → Advanced → Language and on-device tuning →
+  Dictation language** (default: auto-detect). Cloud transcription sends it to OpenAI, Gemini, Groq, and other
   OpenAI-compatible servers as a language hint, which stops short or accented clips from being
-  mistaken for English; it also stops cleanup from translating your text. The picker offers about
-  55 languages, limited to ones those models transcribe well. Accuracy is whatever your chosen
+  mistaken for English; it also stops cleanup from translating your text. The picker offers 57
+  languages, limited to ones those models transcribe well. Accuracy is whatever your chosen
   model delivers in that language. On-device, Parakeet 0.6B (v3) covers 25 European languages and
   Canary 180M Flash covers English, Spanish, German, and French (it follows Dictation language).
   Parakeet Unified and Parakeet 110M are English-only. A server-side language setting (for
   example Open WebUI's) overrides the hint Ramblr sends.
-- **Translating what you say.** Pick up to about 30 target languages under **Settings → AI
+- **Translating what you say.** Pick from about 30 target languages under **Settings → AI
   cleanup → Translation**. They appear under **Translate to** on the keyboard and in the floating
   ring's long-press menu; the next dictation comes out translated, and the choice sticks until you
   pick Original. Select text and tap Ramblr for a one-off **Translate → <language>**. Translation
@@ -265,15 +294,30 @@ Ramblr is not English-only, but "language" means three different things here:
 
 Beyond the six built-ins you can **write custom styles**, **fork a built-in** (editing one creates
 a copy rather than mutating the preset), **choose which styles appear in the long-press quick
-menu**, and **set a per-app style** — Email in Gmail, Notes & lists in your scratchpad. Ramblr
-remembers the style you pick in a given app and reuses it there next time (on by default).
+menu** (Settings → Advanced → Prompts and styles), and **set a per-app style** — Email in Gmail,
+Notes & lists in your scratchpad (Settings → Advanced → Per-app styles). Ramblr remembers the
+style you pick in a given app and reuses it there next time (**Remember cleanup style per app**
+under Settings → AI cleanup, on by default).
+
+You can also list apps where Ramblr won't record or insert (Settings → Privacy → App exclusions) —
+a convenience, not a security boundary.
 
 Natural, Formal, and Casual are meant to keep your wording, so for cloud cleanup Ramblr checks the
 model's answer against what you said (numbers, names, length, no invented phrases, no chatty
 replies). If the answer fails the check, it inserts your raw transcript and tells you cleanup was
 skipped instead of typing words you didn't say.
 
-**Personal vocabulary** teaches cleanup your project names and jargon. On the local cleanup path a
+When Natural or Structured cleanup finishes cleanly, spoken formatting commands are applied too
+(English, or auto-detected English patterns):
+"question mark", "new paragraph", "bullet point …", "slash", "underscore", and spoken URLs, plus
+explicit English controls such as "start bullet list" and "insert emoji thumbs up". It's skipped
+for Verbatim, translation, or when cleanup is off or failed. Full list:
+[`docs/spoken-formatting.md`](docs/spoken-formatting.md).
+
+**Personal vocabulary** (Settings → Words and snippets) teaches cleanup your project names and
+jargon, and you can export or import it as a JSON file (**Import & export vocabulary**; see
+[`docs/vocabulary-transfer.md`](docs/vocabulary-transfer.md)). **Snippets** on the same screen
+expand short phrases into canned text. On the local cleanup path a
 deterministic post-pass fixes near-misses ("clawed code" → "Claude Code") — done *after* the model
 rather than by prompting it, because interpolating a long term list into a small local model made it
 echo the list back as output. Cloud cleanup interpolates the list into the prompt, where that works
@@ -294,18 +338,20 @@ transcript text — and turning the feature off erases every accumulated candida
 
 There are **two different "live" behaviors** in Ramblr, and they are not the same thing:
 
-**Local streaming preview** (Settings → Live Preview, off by default) shows partial text updating as
+**Local streaming preview** (Settings → Speech recognition → Live preview, off by default) shows partial text updating as
 you talk, using a small on-device streaming model. It works with the **floating icon / accessibility
 mode** as well as the keyboard. The final inserted text still comes from the regular transcription
 pipeline — streaming only changes what you *see* while speaking. It's always local, never cloud. If
-"Preview before inject" is on, partials render in the floating bubble instead of your real field.
+"Preview before inserting" (Settings → AI cleanup) is on, partials render in the floating bubble
+instead of your real field.
 
-**Gemini Cloud Live** (Settings → Cloud, off by default) is an **experimental** cloud streaming
-path. It costs roughly 1.8× the batch price, hasn't completed real-device validation, and is
-currently wired into the **Ramblr Voice keyboard only** — the floating-icon route does not render
-cloud interim text and falls back to normal batch behavior. Tracked in
-[#233](https://github.com/trevornk/ramblr/issues/233) and
-[#245](https://github.com/trevornk/ramblr/issues/245).
+**Live cloud transcription**, a.k.a. Gemini Cloud Live (Settings → Speech recognition, off by
+default) is an **experimental** cloud streaming path. It needs cloud transcription and a Gemini key,
+costs roughly 1.8× the batch price, and hasn't completed real-device validation. If a stream fails,
+the recording still finishes over the normal batch path. Interim text is rendered by both the
+Ramblr Voice keyboard and the floating icon
+([#233](https://github.com/trevornk/ramblr/issues/233),
+[#245](https://github.com/trevornk/ramblr/issues/245)).
 
 ---
 
@@ -317,22 +363,43 @@ cloud interim text and falls back to normal batch behavior. Tracked in
   <img src="docs/screenshots/data-logs.png" width="230" alt="Data and logs settings">
 </p>
 
-**Behavior** — auto-stop after silence (off by default, on-device VAD, 2.0 s threshold);
-start/stop vibration tick (off by default, adjustable strength and length, with a Test button);
-auto-hide/peek delay; single-tap restore-and-record; the "tap to use raw text" undo bubble (on by
-default); preview-before-inject; per-app style memory; compressed audio uploads for cloud
-transcription (off by default — quality impact hasn't been measured yet, so it's opt-in).
+**Recording** — auto-stop after silence (off by default, on-device VAD, 2.0 s threshold by default;
+1.5 and 2.5 s presets); start/stop vibration tick (off by default, adjustable strength and length,
+with a Test button).
 
-**Overlay appearance** — ring size (44/56/76 dp or custom), border, idle fill, glyph color with an
-opacity slider, or a fully custom icon image. Recording and transcribing colors stay fixed because
-they convey real state.
+**Floating icon** — auto-hide/peek delay and sliver size; single-tap restore-and-record (off by
+default); long-press behavior; an optional long-press shortcut that launches an app you choose; and
+"Allow hiding the floating icon" (adds **Hide icon** to the long-press menu, with a notification to
+bring it back).
 
-**Data & logs** — your last 50 dictations are kept locally so a failed insertion is recoverable
-(on by default, tap to copy, long-press to delete). A benchmark log records timings and model IDs
-but **never transcript text**. A separate quality log *does* store your actual words for A/B
-review, so it's **off by default** and excluded from backups. Manual backup/restore exports history,
-benchmark log, and settings as a zip — API keys are deliberately excluded because their encryption
-is bound to the device keystore and couldn't be decrypted elsewhere anyway.
+**AI cleanup** — the "tap to use raw text" undo bubble (on by default); preview-before-inserting;
+per-app style memory.
+
+**Speech recognition** — compressed audio uploads for cloud transcription (off by default — quality
+impact hasn't been measured yet, so it's opt-in), dictation language, local transcription threads.
+
+**Overlay appearance** (Floating icon → Size and colors) — ring size (small 44 / medium 56 / large 76
+dp, or custom), border, idle fill, glyph color with an opacity slider, or a fully custom icon image.
+Recording and transcribing colors stay fixed because they convey real state.
+
+**History** — your last 50 dictations are kept locally so a failed insertion is recoverable (on by
+default, tap to open, long-press to delete). Open an entry to copy the saved raw or cleaned text,
+rerun cleanup on it with another style or provider (including on-device), translate it, or add a
+vocabulary correction from it; cloud actions ask before sending anything
+([`docs/HistoryReprocess.md`](docs/HistoryReprocess.md)).
+
+**Audio files** — transcribe an audio file from your phone, share one to Ramblr from another app
+(**Transcribe with Ramblr**), or record a note now and transcribe it later. It runs in the
+background, notifies you, and saves the result to History using your speech recognition, cleanup,
+and language settings.
+
+**Diagnostics** — a benchmark log records timings and model IDs but **never transcript text**. A
+separate quality log *does* store your actual words for A/B review, so it's **off by default** and
+excluded from backups.
+
+**Backup & restore** — exports history, benchmark log, and settings as a zip. API keys are
+deliberately excluded because their encryption is bound to the device keystore and couldn't be
+decrypted elsewhere anyway.
 
 Numbers spoken aloud get normalized on the local cleanup path ("four thirty" → "4:30"), and it
 stays conservative on purpose — ambiguous quantifiers like "half" or "a dozen" are left alone.
@@ -352,8 +419,13 @@ the bubble up and tappable.
 - Cloud modes require your own API key.
 - Ramblr Voice is not a replacement keyboard — no letters, numbers, symbols, swipe, or emoji.
 - Recording is capped at 10 minutes; clips under 300 ms are discarded rather than uploaded.
-- Google Play distribution hasn't been evaluated — Accessibility apps face real policy scrutiny
-  there; see [#99](https://github.com/trevornk/ramblr/issues/99). Sideload or build from source.
+- Ramblr is distributed on [F-Droid](https://f-droid.org/packages/com.trevornk.ramblr/) (a
+  `storefront` build with no self-update, usually a little behind) and as APKs on
+  [GitHub Releases](https://github.com/trevornk/ramblr/releases). It is not on Google Play, and I
+  don't plan to put it there — Accessibility apps face real policy scrutiny; see
+  [#99](https://github.com/trevornk/ramblr/issues/99). Or build from source.
+- If another app takes the microphone (or Android blocks it) mid-recording, dictation stops and
+  tells you.
 
 There's no table of tested apps here, because building one honestly means exercising each app on a
 real device — tracked in [#5](https://github.com/trevornk/ramblr/issues/5). Don't read a missing app
@@ -370,12 +442,12 @@ terminal normally.
 ### Why does it need Accessibility?
 
 For exactly one thing: inserting dictated text into the focused field across apps. Ramblr's
-`onAccessibilityEvent` handler is empty — it does not read your screen, and it does not run
-background automation. It acts only when you tap its mic. The keyboard and select-text paths don't
-use the service at all.
+`onAccessibilityEvent` handler does nothing by default — it does not read your screen, and it does
+not run background automation. It acts only when you tap its mic. The keyboard and select-text
+paths don't use the service at all.
 
-The one exception is a setting you have to turn on yourself. If you choose **Behavior → Show the
-icon → Only while the keyboard is open** (or **While a text field is selected**), Ramblr also
+The one exception is a setting you have to turn on yourself. If you choose **Settings → Floating
+icon → Show the icon → Only while the keyboard is open** (or **While a text field is selected**), Ramblr also
 listens for window and focus changes to know when a text field or keyboard is showing. It never
 reads what's on screen. With the default (**Always**) it listens for nothing extra, and switching
 back to Always stops it right away.
@@ -406,11 +478,12 @@ make clean
 
 - **`github`** (default) — the sideload build on
   [Releases](https://github.com/trevornk/ramblr/releases). The only flavor with self-update.
-- **`storefront`** — for Google Play / F-Droid. Self-update code is **physically absent** from the
-  compiled classes, not runtime-disabled: `make build FLAVOR=storefront`.
+- **`storefront`** — what F-Droid builds, and the flavor to use for any app store. Self-update code
+  is **physically absent** from the compiled classes, not runtime-disabled:
+  `make build FLAVOR=storefront`.
 
-That split exists because Play's policy forbids an app updating itself outside Play's own mechanism,
-and F-Droid assumes the client controls updates. Keeping self-update in its own source set means it
+That split exists because store policies (Play's, F-Droid's) assume the store, not the app, controls
+updates. Keeping self-update in its own source set means it
 can't violate that policy in a storefront build at all.
 
 ### Self-update (github flavor only)
@@ -450,9 +523,9 @@ make test
 ```
 
 Runs the full JVM unit test suite — no emulator or device required — covering the provider chain,
-cleanup waterfall, model catalog, persona system, and dictation state machine. As of this commit
-that's **1,751 tests across 166 test classes**, all passing. CI (`.github/workflows/ci.yml`) runs
-the same suite plus `assembleDebug` on every push and PR against `main`.
+cleanup waterfall, model catalog, persona system, and dictation state machine. CI
+(`.github/workflows/ci.yml`) runs the unit tests for both flavors plus a debug assemble of each on
+every push and PR against `main`.
 
 ### Prompt eval harness
 
