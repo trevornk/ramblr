@@ -22,6 +22,7 @@ enum class FailureReason(val label: String) {
     TIMEOUT("Timed out"),
     NO_PROVIDER("No API key set — add one in Settings"),
     SERVER_ERROR("Provider error — try again"),
+    MODEL_RETIRED("Model retired — pick another in Settings"),
     UNKNOWN("Transcription failed");
 
     /** Lower-case-first form for sentence slots such as "Failed · %s". */

@@ -10,6 +10,8 @@ import okio.source
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.time.LocalDate
+import java.time.ZoneId
 
 object TranscriberClient {
     data class Result(val text: String?, val error: String?, val reason: FailureReason? = null)
@@ -227,6 +229,18 @@ object TranscriberClient {
             }
             override fun onResponse(call: Call, response: Response) {
                 cancelHolder.clear(call)
+                val today = LocalDate.now(ZoneId.of("America/Chicago"))
+                if (!response.isSuccessful && RetiringModels.retiredFailure(effectiveModel, baseUrl, response.code, today)) {
+                    response.close()
+                    callback(
+                        Result(
+                            null,
+                            "OpenRouter has retired openai/whisper-1. Open Settings > Cloud providers and pick another transcription model.",
+                            FailureReason.MODEL_RETIRED,
+                        )
+                    )
+                    return
+                }
                 // Read via HttpBodyReader (#62): a body read that throws inside onResponse is
                 // swallowed by OkHttp, so the callback (and the temp PCM file's deletion in it)
                 // would otherwise never run and the dictation would hang until the watchdog.
