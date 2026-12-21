@@ -147,6 +147,7 @@
     <string name="audio_files_section_jobs">Recent</string>
     <string name="audio_files_empty">Nothing yet</string>
     <string name="audio_files_picker_none">No audio picker available on this device</string>
+    <string name="dictation_silenced_by_other_app">Another app is using the microphone — dictation stopped.</string>
     <string name="audio_files_added">Added to the transcription queue</string>
     <string name="audio_files_mic_denied">Microphone permission is needed to record</string>
     <string name="audio_files_record_failed">Couldn\'t start recording</string>

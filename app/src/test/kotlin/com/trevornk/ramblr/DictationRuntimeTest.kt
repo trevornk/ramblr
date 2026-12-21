@@ -575,6 +575,39 @@ class DictationRuntimeTest {
         assertFalse(pcm.exists())
     }
 
+    // --- #464: another app silenced our recorder ---
+
+    @Test
+    fun `silenced stop with pre-cutoff audio surfaces message transcribes and returns to idle`() {
+        val pcm = realSizedPcm() // already trimmed to the pre-onset bytes by the engine
+        runtime.onTap() // RECORDING; no stop tap
+        engines.single().finishAs(pcm, RecordingEngine.StopReason.SILENCED)
+        idleMainLooper()
+
+        assertEquals(
+            app.getString(R.string.dictation_silenced_by_other_app),
+            ShadowToast.getTextOfLatestToast(),
+        )
+        assertTrue(listener.events.contains("transcribingUi"))
+        awaitIdle()
+        assertFalse("pre-cutoff PCM went through the pipeline and was consumed", pcm.exists())
+    }
+
+    @Test
+    fun `silenced stop with nothing but silence reports the message and does not hang`() {
+        runtime.onTap()
+        engines.single().finishAs(null, RecordingEngine.StopReason.SILENCED)
+        idleMainLooper()
+        awaitIdle()
+
+        assertEquals(
+            app.getString(R.string.dictation_silenced_by_other_app),
+            ShadowToast.getTextOfLatestToast(),
+        )
+        assertTrue(listener.delivered.isEmpty())
+        assertTrue(listener.events.contains("idleUi"))
+    }
+
     // --- failed recorder start ---
 
     @Test
