@@ -1,8 +1,12 @@
 package com.trevornk.ramblr
 
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import java.io.File
@@ -22,8 +26,13 @@ open class RecordingEngine(
     private val cacheDir: File,
     private val stateMachine: RecordingStateMachine,
     private val captureInstrumentationEnabled: Boolean = false,
+    /** Used only to observe client silencing (#464); null disables the callback signal and the
+     *  zero-chunk fallback in [ClientSilenceDetector] still applies. */
+    private val audioManager: AudioManager? = null,
 ) {
-    enum class StopReason { USER, MAX_DURATION, ERROR }
+    /** [SILENCED]: another (privacy-sensitive) recorder took the mic and the platform silenced our
+     *  AudioRecord for a sustained period (#464); audio from the silencing onset is trimmed. */
+    enum class StopReason { USER, MAX_DURATION, ERROR, SILENCED }
 
     /**
      * Bench-only capture health counters collected on the reader thread (zero cost and null in
@@ -186,6 +195,24 @@ open class RecordingEngine(
          *  A process-wide counter makes every new recording's start() supersede all prior readers,
          *  so a resurrected reader sees generation != myGeneration and exits at its next check. */
         private val sessionGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+
+        /**
+         * For a [StopReason.SILENCED] result with audio, truncates [pcmFile] to [onsetBytes]
+         * (clamped to what was written) and reports only that. Returns a null `pcmFile` when
+         * nothing before the onset remains (or the truncate fails -- never hand zeros on).
+         * Any other result is returned untouched.
+         */
+        internal fun trimSilencedTail(result: Result, pcmFile: File, onsetBytes: Long): Result {
+            if (result.stopReason != StopReason.SILENCED || result.pcmFile == null) return result
+            val keep = onsetBytes.coerceIn(0L, result.bytesRecorded).let { it - (it % 2) }
+            return try {
+                java.io.RandomAccessFile(pcmFile, "rw").use { it.setLength(keep) }
+                result.copy(pcmFile = if (keep > 0L) pcmFile else null, bytesRecorded = keep)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to trim silenced PCM tail", e)
+                result.copy(pcmFile = null, bytesRecorded = 0L)
+            }
+        }
     }
 
     @Volatile private var readerThread: Thread? = null
@@ -286,6 +313,44 @@ open class RecordingEngine(
                 return@thread
             }
 
+            // Client-silencing observation (#464). The callback only flips this volatile verdict.
+            // Own-app recording configurations are NOT redacted for unprivileged apps (the
+            // platform only withholds other apps' configs), so clientAudioSessionId is visible.
+            val callbackSilenced = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
+            val sessionId = audioRecord.audioSessionId
+            val silenceCallback = if (audioManager != null) {
+                object : AudioManager.AudioRecordingCallback() {
+                    override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                        if (sessionId <= 0) return
+                        for (c in configs) {
+                            if (c.clientAudioSessionId == sessionId) {
+                                callbackSilenced.set(c.isClientSilenced)
+                                return
+                            }
+                        }
+                    }
+                }
+            } else null
+            if (audioManager != null && silenceCallback != null) {
+                try {
+                    // Push-based and cheap; the callback runs on main and only stores a flag.
+                    audioManager.registerAudioRecordingCallback(silenceCallback, Handler(Looper.getMainLooper()))
+                } catch (e: Exception) {
+                    Log.w(TAG, "registerAudioRecordingCallback failed; zero-chunk fallback only", e)
+                }
+                try {
+                    audioRecord.activeRecordingConfiguration?.isClientSilenced?.let {
+                        callbackSilenced.compareAndSet(null, it)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "activeRecordingConfiguration lookup failed", e)
+                }
+            }
+            val silenceDetector = ClientSilenceDetector()
+            var silenceCandidateBytes = -1L // bytes written when the current candidate began
+            var zeroRunStartBytes = -1L     // bytes written when the current all-zero run began
+            var silencedOnsetBytes = -1L
+
             val result = fileBuffer.use { buffer ->
                 try {
                     while (stateMachine.isRecording() && sessionGeneration.get() == myGeneration) {
@@ -301,6 +366,31 @@ open class RecordingEngine(
                                 stopReason = StopReason.ERROR
                             }
                             break
+                        }
+                        val allZero = ClientSilenceDetector.isAllZero(buf, n)
+                        if (allZero) {
+                            if (zeroRunStartBytes < 0L) zeroRunStartBytes = buffer.bytesWritten
+                        } else {
+                            zeroRunStartBytes = -1L
+                        }
+                        val silenceState = silenceDetector.update(
+                            nowMs = SystemClock.elapsedRealtime(),
+                            callbackSilenced = callbackSilenced.get(),
+                            chunkAllZero = allZero,
+                            chunkAudioMs = (n / 2) * 1000L / SAMPLE_RATE,
+                        )
+                        if (silenceState != ClientSilenceDetector.State.CLEAR) {
+                            if (silenceCandidateBytes < 0L) silenceCandidateBytes = buffer.bytesWritten
+                        } else {
+                            silenceCandidateBytes = -1L
+                        }
+                        if (silenceState == ClientSilenceDetector.State.SILENCED) {
+                            // Onset: start of the running zero run when present, else candidate
+                            // start. Even-aligned.
+                            val onset = if (zeroRunStartBytes >= 0L) zeroRunStartBytes else silenceCandidateBytes
+                            silencedOnsetBytes = onset - (onset % 2)
+                            stopReason = StopReason.SILENCED
+                            break // this and later chunks are neither teed nor written
                         }
                         if (captureAccumulator != null) {
                             val chunkStartNs = SystemClock.elapsedRealtimeNanos()
@@ -318,6 +408,9 @@ open class RecordingEngine(
                     errorMessage = e.message
                     stopReason = StopReason.ERROR
                 } finally {
+                    if (audioManager != null && silenceCallback != null) {
+                        try { audioManager.unregisterAudioRecordingCallback(silenceCallback) } catch (_: Exception) {}
+                    }
                     try { audioRecord.stop() } catch (_: Exception) {}
                     audioRecord.release()
                 }
@@ -351,8 +444,11 @@ open class RecordingEngine(
             // The file-backed buffer must be closed before the handoff reads the file; otherwise
             // the reader thread can synchronously re-open the PCM file while its FileOutputStream
             // is still open.
-            if (result.pcmFile == null) pcmFile.delete()
-            onFinished(result)
+            // Drop everything from the silencing onset on (#464) so zeros are never transcribed.
+            // Done after close, before the handoff reads the file.
+            val finalResult = trimSilencedTail(result, pcmFile, silencedOnsetBytes)
+            if (finalResult.pcmFile == null) pcmFile.delete()
+            onFinished(finalResult)
         }
         return true
     }

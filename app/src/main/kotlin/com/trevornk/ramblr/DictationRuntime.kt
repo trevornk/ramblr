@@ -254,7 +254,11 @@ class DictationRuntime internal constructor(
      *  only in bench builds). Kept last so trailing-lambda test call sites stay source-compatible. */
     private val engineFactory: (File, RecordingStateMachine) -> RecordingEngine =
         { cacheDir, stateMachine ->
-            RecordingEngine(cacheDir, stateMachine, captureInstrumentationEnabled = benchCaptureInstrumentationEnabled)
+            RecordingEngine(
+                cacheDir, stateMachine,
+                captureInstrumentationEnabled = benchCaptureInstrumentationEnabled,
+                audioManager = context.getSystemService(android.media.AudioManager::class.java),
+            )
         },
 ) {
 
@@ -1390,7 +1394,8 @@ class DictationRuntime internal constructor(
         }
         val token = when {
             candidateToken != 0 && guard.isCurrent(candidateToken) -> candidateToken
-            result.stopReason == RecordingEngine.StopReason.MAX_DURATION -> {
+            result.stopReason == RecordingEngine.StopReason.MAX_DURATION ||
+                result.stopReason == RecordingEngine.StopReason.SILENCED -> {
                 startMaxDurationTranscription(
                     result, lease, lastAudioAt, drainedAt, incrementalSession, incrementalSkipStatus,
                 )
@@ -1504,7 +1509,13 @@ class DictationRuntime internal constructor(
             pipelineTiming.markDrained(drainedAt, correlationIdFor(token), lastAudioAt)
             armWatchdog(token, lease)
             listener.onEnterTranscribingUi()
-            toast("Recording limit reached (10 min) — transcribing…")
+            if (result.stopReason == RecordingEngine.StopReason.SILENCED) {
+                if (result.pcmFile != null) {
+                    toast(context.getString(R.string.dictation_silenced_by_other_app))
+                }
+            } else {
+                toast("Recording limit reached (10 min) — transcribing…")
+            }
             thread {
                 continueWithCloudLiveOrBatch(
                     result, token, lease, incrementalSession, incrementalSkipStatus,
@@ -1703,7 +1714,14 @@ class DictationRuntime internal constructor(
             incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
             clearActiveIncrementalSession(incrementalSession)
             logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.FALLBACK_CANCELLED)
-            reset("No audio captured", token, lease)
+            reset(
+                if (result.stopReason == RecordingEngine.StopReason.SILENCED) {
+                    context.getString(R.string.dictation_silenced_by_other_app)
+                } else {
+                    "No audio captured"
+                },
+                token, lease,
+            )
             return
         }
         if (result.errorMessage != null) Log.e(TAG, "Recording ended with error: ${result.errorMessage}")
@@ -1718,7 +1736,14 @@ class DictationRuntime internal constructor(
             logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.FALLBACK_CANCELLED)
             file.delete()
             result.compressedFile?.delete()
-            reset(NO_SPEECH_MESSAGE, token, lease)
+            reset(
+                if (result.stopReason == RecordingEngine.StopReason.SILENCED) {
+                    context.getString(R.string.dictation_silenced_by_other_app)
+                } else {
+                    NO_SPEECH_MESSAGE
+                },
+                token, lease,
+            )
             return
         }
 
