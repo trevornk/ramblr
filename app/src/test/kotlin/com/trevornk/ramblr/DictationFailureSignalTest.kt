@@ -40,9 +40,13 @@ class DictationFailureSignalTest {
     private lateinit var engines: MutableList<Engine>
     private lateinit var runtime: DictationRuntime
     private lateinit var server: MockWebServer
+    private lateinit var listener: Listener
     private val events = mutableListOf<String>()
 
     private class Listener(val delivered: MutableList<String>, val events: MutableList<String>) : RuntimeListener {
+        var showsInline = false
+        val inline = mutableListOf<String>()
+        override fun showFailureMessage(message: String): Boolean = showsInline.also { if (it) inline += message }
         override fun onRecordingStartRequested() {}
         override fun onRecordingStartFailed() {}
         override fun onRecordingStarted() { events += "recording" }
@@ -80,7 +84,8 @@ class DictationFailureSignalTest {
         delivered = mutableListOf()
         engines = mutableListOf()
         server = MockWebServer().apply { start() }
-        runtime = DictationRuntime(app, Listener(delivered, events), InMemoryDictationSessionLeaseRegistry()) { cacheDir, sm ->
+        listener = Listener(delivered, events)
+        runtime = DictationRuntime(app, listener, InMemoryDictationSessionLeaseRegistry()) { cacheDir, sm ->
             Engine(cacheDir, sm).also { engines += it }
         }
     }
@@ -309,6 +314,30 @@ class DictationFailureSignalTest {
         Thread.sleep(200); shadowOf(Looper.getMainLooper()).idle()
         assertEquals(listOf("failed:NO_PROVIDER:true"), failures())
         assertEquals(0, server.requestCount)
+    }
+
+    @Test fun `a reason the host shows inline is not also toasted`() {
+        listener.showsInline = true
+        failWith { code(401).body("{}") }
+        assertEquals(listOf(FinishedDictation.statusFor(true, FailureReason.AUTH)), listener.inline)
+        assertEquals(0, ShadowToast.shownToastCount())
+    }
+
+    @Test fun `a reason the host cannot show is toasted exactly once`() {
+        failWith { code(401).body("{}") }
+        assertEquals(1, ShadowToast.shownToastCount())
+    }
+
+    @Test fun `watchdog timeout shown inline is not also toasted`() {
+        listener.showsInline = true
+        configureCloud(respond { MockResponse.Builder().body("""{"text":"late"}""").headersDelay(30, TimeUnit.SECONDS).build() })
+        dictate(pcm())
+        assertTrue(until { server.requestCount == 1 })
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400_001))
+        assertTrue(until { listener.inline.isNotEmpty() })
+        Thread.sleep(300); shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(FinishedDictation.statusFor(true, FailureReason.TIMEOUT)), listener.inline)
+        assertEquals(0, ShadowToast.shownToastCount())
     }
 
     @Test fun `retry from Audio files is unchanged by the reason`() {
