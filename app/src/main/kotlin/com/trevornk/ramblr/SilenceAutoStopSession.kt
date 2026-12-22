@@ -10,6 +10,8 @@ import java.io.File
 internal interface SilenceAutoStopHandle {
     fun onChunk(buf: ByteArray, len: Int)
     fun release()
+    /** #474: capture is restarting after a pause; time spent paused is not silence. */
+    fun onResume() {}
 }
 
 /**
@@ -94,6 +96,13 @@ class SilenceAutoStopSession(
             }
         }
         pending = if (offset < samples.size) samples.copyOfRange(offset, samples.size) else FloatArray(0)
+    }
+
+    /** A resume is an explicit user act, so it gets a fresh silence window like a start does. Call
+     *  only while the reader thread is parked in a pause. */
+    override fun onResume() {
+        lastSpeechAtMs = nowMs()
+        triggered = false
     }
 
     /** Releases the native VAD instance. Safe to call more than once (e.g. from both an explicit

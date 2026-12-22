@@ -112,6 +112,13 @@ open class RecordingEngine(
             }
         }
 
+        /** #474: excludes a pause from the duration and inter-read gap figures. */
+        fun onPauseGap(gapNs: Long) {
+            startNs += gapNs
+            firstReadEndNs = firstReadEndNs?.let { it + gapNs }
+            lastPositiveReadEndNs += gapNs
+        }
+
         fun onChunkCompleted(durationNs: Long) {
             val us = durationNs.coerceAtLeast(0L) / 1_000L
             if (us > maxOnChunkUs) maxOnChunkUs = us
@@ -175,10 +182,13 @@ open class RecordingEngine(
         val compressedFile: File? = null,
         /** Bench-only capture stats; always null in production builds. */
         val captureStats: CaptureStats? = null,
+        /** #474: the recording was stopped (or discarded) while paused. */
+        val stoppedWhilePaused: Boolean = false,
     )
 
     companion object {
         private const val TAG = "RecordingEngine"
+        private const val PAUSE_POLL_MS = 50L
         const val SAMPLE_RATE = 16000
         const val MAX_DURATION_MS = 10 * 60 * 1000L
 
@@ -217,6 +227,83 @@ open class RecordingEngine(
 
     @Volatile private var readerThread: Thread? = null
 
+    // --- Pause (#474) ---
+    // The reader thread releases the AudioRecord itself and then waits; [resume] opens a new one
+    // and hands it to that same reader, so the PCM file, byte count and every tee carry on.
+    private enum class PauseState { LIVE, PAUSING, PAUSED }
+
+    private val pauseLock = Object()
+    @Volatile private var pauseState = PauseState.LIVE
+    private var resumedRecord: AudioRecord? = null // guarded by pauseLock
+    @Volatile private var onPaused: ((String?) -> Unit)? = null
+    @Volatile private var bufferBytes = 0
+
+    /** True only once the microphone has actually been released for a pause. */
+    open fun isPaused(): Boolean = pauseState == PauseState.PAUSED && stateMachine.isRecording()
+
+    /**
+     * Asks the reader thread to release the microphone and hold the recording open. [onPaused] runs
+     * on the reader thread once the recorder is released (argument null), and again if a later
+     * resumed recorder fails (argument = reason); it does not run if the recording ends first.
+     * Returns false if there is no live recording to pause.
+     */
+    open fun requestPause(onPaused: (String?) -> Unit): Boolean = synchronized(pauseLock) {
+        if (pauseState != PauseState.LIVE || readerThread?.isAlive != true || !stateMachine.isRecording()) {
+            return false
+        }
+        this.onPaused = onPaused
+        pauseState = PauseState.PAUSING
+        true
+    }
+
+    /**
+     * Re-acquires the microphone for a paused recording. Returns false, leaving the recording
+     * paused and its audio intact, if not paused or the mic can't be had.
+     */
+    open fun resume(): Boolean = synchronized(pauseLock) {
+        if (pauseState != PauseState.PAUSED || !stateMachine.isRecording()) return false
+        val record = openRecorder(bufferBytes) ?: return false
+        try {
+            record.startRecording()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to resume recording", e)
+            record.release()
+            return false
+        }
+        if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            Log.e(TAG, "AudioRecord did not start on resume (mic busy?)")
+            record.release()
+            return false
+        }
+        resumedRecord = record
+        pauseState = PauseState.LIVE
+        pauseLock.notifyAll()
+        true
+    }
+
+    /** Wall clock behind the duration cap; a seam for tests. */
+    internal open fun nowMs(): Long = System.currentTimeMillis()
+
+    /** A new, initialized (not yet started) recorder, or null. A seam for tests. */
+    internal open fun openRecorder(bufSize: Int): AudioRecord? {
+        val audioRecord = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "AudioRecord construction failed", e)
+            return null
+        }
+
+        if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
+            audioRecord.release()
+            Log.e(TAG, "AudioRecord failed to initialize (mic busy?)")
+            return null
+        }
+        return audioRecord
+    }
+
     /**
      * Validates the mic and starts the reader thread synchronously. Returns false with no side
      * effects if the AudioRecord could not be acquired (mic busy, permission race, bad
@@ -242,20 +329,8 @@ open class RecordingEngine(
             return false
         }
 
-        val audioRecord = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize
-            )
-        } catch (_: SecurityException) {
-            return false
-        }
-
-        if (audioRecord.state != AudioRecord.STATE_INITIALIZED) {
-            audioRecord.release()
-            Log.e(TAG, "AudioRecord failed to initialize (mic busy?)")
-            return false
-        }
+        bufferBytes = bufSize
+        val audioRecord = openRecorder(bufSize) ?: return false
 
         if (!stateMachine.tryStartRecording()) {
             audioRecord.release()
@@ -290,7 +365,7 @@ open class RecordingEngine(
             var stopReason = StopReason.USER
             var errorMessage: String? = null
             val buf = ByteArray(bufSize)
-            val startedAt = System.currentTimeMillis()
+            var startedAt = nowMs() // shifted forward over each pause (#474)
             val captureAccumulator = if (captureInstrumentationEnabled) {
                 CaptureStatsAccumulator(SAMPLE_RATE, bufSize).apply { onCaptureStarted(captureStartNs) }
             } else null
@@ -316,103 +391,145 @@ open class RecordingEngine(
             // Client-silencing observation (#464). The callback only flips this volatile verdict.
             // Own-app recording configurations are NOT redacted for unprivileged apps (the
             // platform only withholds other apps' configs), so clientAudioSessionId is visible.
-            val callbackSilenced = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
-            val sessionId = audioRecord.audioSessionId
-            val silenceCallback = if (audioManager != null) {
-                object : AudioManager.AudioRecordingCallback() {
-                    override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
-                        if (sessionId <= 0) return
-                        for (c in configs) {
-                            if (c.clientAudioSessionId == sessionId) {
-                                callbackSilenced.set(c.isClientSilenced)
-                                return
-                            }
-                        }
-                    }
-                }
-            } else null
-            if (audioManager != null && silenceCallback != null) {
-                try {
-                    // Push-based and cheap; the callback runs on main and only stores a flag.
-                    audioManager.registerAudioRecordingCallback(silenceCallback, Handler(Looper.getMainLooper()))
-                } catch (e: Exception) {
-                    Log.w(TAG, "registerAudioRecordingCallback failed; zero-chunk fallback only", e)
-                }
-                try {
-                    audioRecord.activeRecordingConfiguration?.isClientSilenced?.let {
-                        callbackSilenced.compareAndSet(null, it)
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "activeRecordingConfiguration lookup failed", e)
-                }
-            }
-            val silenceDetector = ClientSilenceDetector()
+            // One observation and one detector per recorder: a resume (#474) starts afresh.
+            var record: AudioRecord? = audioRecord
+            var observation = SilenceObservation(audioRecord)
+            var silenceDetector = ClientSilenceDetector()
             var silenceCandidateBytes = -1L // bytes written when the current candidate began
             var zeroRunStartBytes = -1L     // bytes written when the current all-zero run began
             var silencedOnsetBytes = -1L
+            var resumed = false
+            var stoppedWhilePaused = false
+
+            fun releaseRecorder() {
+                val current = record ?: return
+                record = null
+                observation.unregister()
+                try { current.stop() } catch (_: Exception) {}
+                current.release()
+            }
 
             val result = fileBuffer.use { buffer ->
+                // Silence check, tee and write for the [n] bytes in [buf]; false ends the recording.
+                fun consume(n: Int): Boolean {
+                    val allZero = ClientSilenceDetector.isAllZero(buf, n)
+                    if (allZero) {
+                        if (zeroRunStartBytes < 0L) zeroRunStartBytes = buffer.bytesWritten
+                    } else {
+                        zeroRunStartBytes = -1L
+                    }
+                    val silenceState = silenceDetector.update(
+                        nowMs = SystemClock.elapsedRealtime(),
+                        callbackSilenced = observation.silenced.get(),
+                        chunkAllZero = allZero,
+                        chunkAudioMs = (n / 2) * 1000L / SAMPLE_RATE,
+                    )
+                    if (silenceState != ClientSilenceDetector.State.CLEAR) {
+                        if (silenceCandidateBytes < 0L) silenceCandidateBytes = buffer.bytesWritten
+                    } else {
+                        silenceCandidateBytes = -1L
+                    }
+                    if (silenceState == ClientSilenceDetector.State.SILENCED) {
+                        // Onset: start of the running zero run when present, else candidate
+                        // start. Even-aligned.
+                        val onset = if (zeroRunStartBytes >= 0L) zeroRunStartBytes else silenceCandidateBytes
+                        silencedOnsetBytes = onset - (onset % 2)
+                        stopReason = StopReason.SILENCED
+                        return false // this and later chunks are neither teed nor written
+                    }
+                    if (captureAccumulator != null) {
+                        val chunkStartNs = SystemClock.elapsedRealtimeNanos()
+                        try { onChunk(buf, n) } catch (e: Exception) { Log.e(TAG, "onChunk failed", e) }
+                        captureAccumulator.onChunkCompleted(SystemClock.elapsedRealtimeNanos() - chunkStartNs)
+                    } else {
+                        try { onChunk(buf, n) } catch (e: Exception) { Log.e(TAG, "onChunk failed", e) }
+                    }
+                    if (!buffer.write(buf, 0, n)) {
+                        stopReason = StopReason.MAX_DURATION
+                        return false
+                    }
+                    return true
+                }
+
+                // The recorder is already released. Reports the pause and waits for resume(),
+                // or for the recording to end (stop, discard, teardown, supersession).
+                fun holdPaused(failure: String?) {
+                    val pausedAtMs = nowMs()
+                    val pausedAtNs = SystemClock.elapsedRealtimeNanos()
+                    synchronized(pauseLock) { pauseState = PauseState.PAUSED }
+                    if (stateMachine.isRecording() && sessionGeneration.get() == myGeneration) {
+                        onPaused?.invoke(failure)
+                    }
+                    val next = synchronized(pauseLock) {
+                        while (resumedRecord == null && stateMachine.isRecording() &&
+                            sessionGeneration.get() == myGeneration
+                        ) {
+                            pauseLock.wait(PAUSE_POLL_MS)
+                        }
+                        resumedRecord.also { resumedRecord = null }
+                    }
+                    if (next == null) {
+                        stoppedWhilePaused = true
+                        return
+                    }
+                    record = next
+                    resumed = true
+                    observation = SilenceObservation(next)
+                    silenceDetector = ClientSilenceDetector()
+                    silenceCandidateBytes = -1L
+                    zeroRunStartBytes = -1L
+                    startedAt += nowMs() - pausedAtMs
+                    captureAccumulator?.onPauseGap(SystemClock.elapsedRealtimeNanos() - pausedAtNs)
+                }
+
                 try {
                     while (stateMachine.isRecording() && sessionGeneration.get() == myGeneration) {
-                        if (RecordingDurationCap.exceeded(startedAt, System.currentTimeMillis(), MAX_DURATION_MS)) {
+                        if (RecordingDurationCap.exceeded(startedAt, nowMs(), MAX_DURATION_MS)) {
                             stopReason = StopReason.MAX_DURATION
                             break
                         }
-                        val n = audioRecord.read(buf, 0, buf.size)
+                        val current = record ?: break
+                        if (pauseState == PauseState.PAUSING) {
+                            // Keep what the recorder had already captured: its buffer is bufSize,
+                            // so one non-blocking read takes all of it.
+                            val tail = current.read(buf, 0, buf.size, AudioRecord.READ_NON_BLOCKING)
+                            if (tail > 0 && !consume(tail)) break
+                            releaseRecorder()
+                            holdPaused(null)
+                            continue
+                        }
+                        val n = current.read(buf, 0, buf.size)
                         captureAccumulator?.onReadReturned(n, SystemClock.elapsedRealtimeNanos())
                         if (n <= 0) {
+                            // #474: a resumed recorder that fails must not cost the audio already
+                            // captured -- fall back to paused so the user can still transcribe it.
+                            if (resumed && stateMachine.isRecording()) {
+                                releaseRecorder()
+                                holdPaused("AudioRecord.read returned $n")
+                                continue
+                            }
                             if (n < 0) {
                                 errorMessage = "AudioRecord.read returned $n"
                                 stopReason = StopReason.ERROR
                             }
                             break
                         }
-                        val allZero = ClientSilenceDetector.isAllZero(buf, n)
-                        if (allZero) {
-                            if (zeroRunStartBytes < 0L) zeroRunStartBytes = buffer.bytesWritten
-                        } else {
-                            zeroRunStartBytes = -1L
-                        }
-                        val silenceState = silenceDetector.update(
-                            nowMs = SystemClock.elapsedRealtime(),
-                            callbackSilenced = callbackSilenced.get(),
-                            chunkAllZero = allZero,
-                            chunkAudioMs = (n / 2) * 1000L / SAMPLE_RATE,
-                        )
-                        if (silenceState != ClientSilenceDetector.State.CLEAR) {
-                            if (silenceCandidateBytes < 0L) silenceCandidateBytes = buffer.bytesWritten
-                        } else {
-                            silenceCandidateBytes = -1L
-                        }
-                        if (silenceState == ClientSilenceDetector.State.SILENCED) {
-                            // Onset: start of the running zero run when present, else candidate
-                            // start. Even-aligned.
-                            val onset = if (zeroRunStartBytes >= 0L) zeroRunStartBytes else silenceCandidateBytes
-                            silencedOnsetBytes = onset - (onset % 2)
-                            stopReason = StopReason.SILENCED
-                            break // this and later chunks are neither teed nor written
-                        }
-                        if (captureAccumulator != null) {
-                            val chunkStartNs = SystemClock.elapsedRealtimeNanos()
-                            try { onChunk(buf, n) } catch (e: Exception) { Log.e(TAG, "onChunk failed", e) }
-                            captureAccumulator.onChunkCompleted(SystemClock.elapsedRealtimeNanos() - chunkStartNs)
-                        } else {
-                            try { onChunk(buf, n) } catch (e: Exception) { Log.e(TAG, "onChunk failed", e) }
-                        }
-                        if (!buffer.write(buf, 0, n)) {
-                            stopReason = StopReason.MAX_DURATION
-                            break
-                        }
+                        if (!consume(n)) break
                     }
                 } catch (e: Exception) {
                     errorMessage = e.message
                     stopReason = StopReason.ERROR
                 } finally {
-                    if (audioManager != null && silenceCallback != null) {
-                        try { audioManager.unregisterAudioRecordingCallback(silenceCallback) } catch (_: Exception) {}
+                    releaseRecorder()
+                    // A resume() that raced the end of the recording left a recorder behind.
+                    synchronized(pauseLock) {
+                        pauseState = PauseState.LIVE
+                        resumedRecord?.let { orphan ->
+                            try { orphan.stop() } catch (_: Exception) {}
+                            orphan.release()
+                        }
+                        resumedRecord = null
                     }
-                    try { audioRecord.stop() } catch (_: Exception) {}
-                    audioRecord.release()
                 }
 
                 // Claim the RECORDING -> TRANSCRIBING transition ourselves if nobody else has
@@ -438,6 +555,7 @@ open class RecordingEngine(
                     stopReason = stopReason,
                     errorMessage = errorMessage,
                     captureStats = captureStats,
+                    stoppedWhilePaused = stoppedWhilePaused,
                 )
             }
 
@@ -451,6 +569,49 @@ open class RecordingEngine(
             onFinished(finalResult)
         }
         return true
+    }
+
+    /** The #464 client-silencing observation for one recorder. */
+    private inner class SilenceObservation(audioRecord: AudioRecord) {
+        val silenced = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
+        private val sessionId = audioRecord.audioSessionId
+        private val callback = if (audioManager != null) {
+            object : AudioManager.AudioRecordingCallback() {
+                override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                    if (sessionId <= 0) return
+                    for (c in configs) {
+                        if (c.clientAudioSessionId == sessionId) {
+                            silenced.set(c.isClientSilenced)
+                            return
+                        }
+                    }
+                }
+            }
+        } else null
+
+        init {
+            if (audioManager != null && callback != null) {
+                try {
+                    // Push-based and cheap; the callback runs on main and only stores a flag.
+                    audioManager.registerAudioRecordingCallback(callback, Handler(Looper.getMainLooper()))
+                } catch (e: Exception) {
+                    Log.w(TAG, "registerAudioRecordingCallback failed; zero-chunk fallback only", e)
+                }
+                try {
+                    audioRecord.activeRecordingConfiguration?.isClientSilenced?.let {
+                        silenced.compareAndSet(null, it)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "activeRecordingConfiguration lookup failed", e)
+                }
+            }
+        }
+
+        fun unregister() {
+            if (audioManager != null && callback != null) {
+                try { audioManager.unregisterAudioRecordingCallback(callback) } catch (_: Exception) {}
+            }
+        }
     }
 
     /**

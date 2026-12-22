@@ -48,6 +48,12 @@ interface RuntimeListener {
     /** Recording is live: show the RECORDING ring state (red + pulse). Main thread. */
     fun onRecordingStarted()
 
+    /** #474: the microphone has been released; the recording is held open. Main thread. */
+    fun onRecordingPaused() {}
+
+    /** #474: the microphone is live again for the same recording. Main thread. */
+    fun onRecordingResumed() {}
+
     /** The pipeline entered TRANSCRIBING: show the busy ring state (grey + spinner). Main
      *  thread (called from `stopAndTranscribe` / the max-duration mint, both main-thread). */
     fun onEnterTranscribingUi()
@@ -795,6 +801,8 @@ class DictationRuntime internal constructor(
         // bubble throttle -- verbatim the pre-extraction startRecording prologue, now behind the
         // listener seam because every one of those pieces is host delivery state.
             recordingSerial++
+            paused = false
+            pauseSupported = false
             listener.onRecordingStartRequested()
             val (styleKey, rawPrompt) = selectedCleanupStyle()
             val styleIntent = PostProcessor.styleIntent(styleKey, rawPrompt)
@@ -804,6 +812,8 @@ class DictationRuntime internal constructor(
             val liveFactory = cloudLiveFactory()
             liveAttempt = liveFactory?.let { beginCloudLiveAttempt(lease, it) }
             val streamingActive = streamingTranscriberSlot.get() != null
+            // #474: live modes hold an open recognizer/socket across the recording; no pause there.
+            val pauseSupportedForRun = liveAttempt == null && !streamingActive
             if (streamingActive) streamingTranscriberSlot.use { transcriberHooks.beginStreamingSession(it) }
 
         // Silence-based auto-stop (#108, mode 1): additive and opt-in -- a session (and the
@@ -818,7 +828,7 @@ class DictationRuntime internal constructor(
                         modelFile,
                         SilenceAutoStopThreshold.millisOrDefault(context),
                     ) {
-                        handler.post { if (sessionLease === lease) stopAndTranscribe(StopOrigin.SILENCE) }
+                        handler.post { if (sessionLease === lease && !paused) stopAndTranscribe(StopOrigin.SILENCE) }
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to start silence auto-stop VAD session", e)
@@ -967,7 +977,9 @@ class DictationRuntime internal constructor(
                 if (aacEncoderSession === aacSession) aacEncoderSession = null
                 val finalResult = if (compressedFile != null) result.copy(compressedFile = compressedFile) else result
                 onRecordingFinished(
-                    engine, finalResult, lease, lastAudioAt, drainedAt,
+                    engine, finalResult, lease,
+                    // #474: stopped while paused, "last audio" is from before the pause.
+                    lastAudioAt.takeUnless { result.stoppedWhilePaused }, drainedAt,
                     sessionForRecording, skipStatusForRecording,
                 )
             },
@@ -993,6 +1005,7 @@ class DictationRuntime internal constructor(
 
             recordingStarted = true
             recordingEngine = engine
+            pauseSupported = pauseSupportedForRun
         // M6: recording is genuinely live -- open the bounded wakelock window that spans
         // recording + transcription; resetToIdle (the terminal-state funnel) closes it.
         // Placed after the `started` check so a failed recorder start never acquires.
@@ -1074,6 +1087,9 @@ class DictationRuntime internal constructor(
         val lease = sessionLease ?: return
         val stop = android.os.SystemClock.elapsedRealtime()
         if (!stateMachine.tryStartTranscribing()) return
+        // #474: a pause gave the wakelock back; transcription needs it again.
+        if (paused) acquireTranscriptionWakeLock()
+        paused = false
         // #385: the one stop path for the ring/IME/tile/automation taps AND silence auto-stop
         // (which posts here). There is no cancel-while-recording: a long-press while recording is
         // just a stop tap. Shutdown / keyboard dismissal mid-recording deliberately gives no tick.
@@ -1215,6 +1231,64 @@ class DictationRuntime internal constructor(
     fun stopRecording(expectedRecordingId: Long): Boolean {
         if (currentRecordingId() != expectedRecordingId) return false
         onTap()
+        return true
+    }
+
+    // --- Pause / resume (#474) ---
+    // The state machine stays RECORDING while paused: it is one recording, one lease, one file, and
+    // stop / discard / teardown work unchanged. [paused] is main-thread owned and only set once the
+    // engine has confirmed the microphone is released.
+
+    @Volatile private var paused = false
+    @Volatile private var pauseSupported = false
+
+    fun isPaused(): Boolean = paused && stateMachine.isRecording()
+
+    /** Whether the recording in progress can be paused (false in live/streaming modes). */
+    fun canPause(): Boolean = pauseSupported && !paused && stateMachine.isRecording()
+
+    /**
+     * Requests a pause of exactly [expectedRecordingId]. Returns false (no-op) if that recording is
+     * gone, already paused or pausing, or can't be paused. The host is told through
+     * [RuntimeListener.onRecordingPaused] once the mic is actually released.
+     */
+    fun pauseRecording(expectedRecordingId: Long): Boolean {
+        if (currentRecordingId() != expectedRecordingId || !canPause()) return false
+        val lease = sessionLease ?: return false
+        val engine = recordingEngine ?: return false
+        return engine.requestPause { failure -> handler.post { onEnginePaused(engine, lease, failure) } }
+    }
+
+    private fun onEnginePaused(engine: RecordingEngine, lease: DictationSessionLease, failure: String?) {
+        if (sessionLease !== lease || recordingEngine !== engine || !engine.isPaused()) return
+        paused = true
+        releaseTranscriptionWakeLock()
+        haptics.onRecordingStopped()
+        listener.onRecordingPaused()
+        if (failure != null) {
+            Log.e(TAG, "Resumed recording failed: $failure")
+            toast(context.getString(R.string.recording_resume_failed))
+        }
+    }
+
+    /**
+     * Turns the mic back on for the paused recording [expectedRecordingId]. Returns false if that
+     * recording is gone or not paused (silent no-op), or the mic can't be had (says so; the
+     * recording stays paused and can still be stopped and transcribed).
+     */
+    fun resumeRecording(expectedRecordingId: Long): Boolean {
+        if (currentRecordingId() != expectedRecordingId || !paused) return false
+        val engine = recordingEngine ?: return false
+        silenceAutoStopSession?.onResume()
+        acquireTranscriptionWakeLock()
+        if (!engine.resume()) {
+            releaseTranscriptionWakeLock()
+            toast(context.getString(R.string.recording_resume_failed))
+            return false
+        }
+        paused = false
+        haptics.onRecordingStarted()
+        listener.onRecordingResumed()
         return true
     }
 

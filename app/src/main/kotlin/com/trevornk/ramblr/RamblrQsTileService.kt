@@ -125,7 +125,11 @@ class RamblrQsTileService : TileService() {
             }
             RecordingStateMachine.State.RECORDING -> {
                 tile.state = Tile.STATE_ACTIVE
-                tile.subtitle = getString(R.string.tile_subtitle_recording)
+                // #474: never claim "Recording" while the mic is off. A tap still stops and transcribes.
+                tile.subtitle = getString(
+                    if (WhisperAccessibilityService.isRecordingPaused()) R.string.tile_subtitle_paused
+                    else R.string.tile_subtitle_recording
+                )
             }
             RecordingStateMachine.State.TRANSCRIBING -> {
                 tile.state = Tile.STATE_ACTIVE
