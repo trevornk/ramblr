@@ -295,8 +295,7 @@ class RamblrImeService : InputMethodService() {
             })
         }
 
-        main.addView(statusView, LinearLayout.LayoutParams(-1, dp(28)))
-        main.addView(partialView, LinearLayout.LayoutParams(-1, dp(44)))
+        main.addView(ImeStatusArea(context, statusView!!, partialView!!), LinearLayout.LayoutParams(-1, -2))
         main.addView(micRow, LinearLayout.LayoutParams(-1, -2))
         main.addView(actions, LinearLayout.LayoutParams(-1, dp(52)))
         root.addView(main, LinearLayout.LayoutParams(-1, -2))
