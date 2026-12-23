@@ -149,4 +149,69 @@ class OverlayFailureBubbleTest {
         val s = build(showOverlay = false)
         assertFalse(fail(s))
     }
+
+    // --- neutral "No speech detected" notice: same bubble, never a failure ---
+
+    private fun notice(s: WhisperAccessibilityService): Boolean {
+        listenerOf(s).onIdleUi()
+        return listenerOf(s).showNoticeMessage("No speech detected").also { idle() }
+    }
+
+    @Test fun `the notice shows in the bubble with no failure state`() {
+        val s = build()
+        assertTrue(notice(s))
+        assertEquals("No speech detected", bubble(s).text.toString())
+        assertEquals(1f, bubble(s).alpha)
+        assertFalse(touchable(s))
+        assertEquals(null, s.failureUi)
+        idleFor(4_000)
+        assertEquals(0f, bubble(s).alpha)
+    }
+
+    @Test fun `a new recording clears the notice at once`() {
+        val s = build(); notice(s); idleFor(500)
+        listenerOf(s).onRecordingStartRequested()
+        listenerOf(s).onRecordingStarted()
+        idleFor(500)
+        assertEquals(0f, bubble(s).alpha)
+    }
+
+    @Test fun `a new recording does not hide a later unrelated bubble`() {
+        val s = build(); notice(s); idleFor(500)
+        showOtherBubble(s, "tap to copy again", 20_000)
+        listenerOf(s).onRecordingStarted()
+        idleFor(400)
+        assertEquals("tap to copy again", bubble(s).text.toString())
+        assertEquals(1f, bubble(s).alpha)
+    }
+
+    @Test fun `the notice is left to the toast for a hidden ring, a locked device and no overlay`() {
+        val hidden = build()
+        IconHiddenState.setHidden(app, true)
+        hidden.applyOverlayVisibility(); idle()
+        assertFalse(notice(hidden))
+        assertEquals("", bubble(hidden).text.toString())
+        assertEquals(0f, field<View>(hidden, "overlayView").alpha)
+
+        IconHiddenState.setHidden(app, false)
+        val locked = build()
+        shadowOf(app.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
+        assertFalse(notice(locked))
+        shadowOf(app.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(false)
+
+        assertFalse(notice(build(showOverlay = false)))
+    }
+
+    @Test fun `a peeked ring is slid out for the notice`() {
+        val s = build()
+        WhisperAccessibilityService::class.java.getDeclaredField("isPeeked").apply { isAccessible = true }.setBoolean(s, true)
+        assertTrue(notice(s))
+        assertFalse(field<Boolean>(s, "isPeeked"))
+    }
+
+    @Test fun `the bubble is a polite live region so TalkBack announces the notice`() {
+        val s = build()
+        assertTrue(notice(s))
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, bubble(s).accessibilityLiveRegion)
+    }
 }

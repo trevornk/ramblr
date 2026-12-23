@@ -279,6 +279,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         /** Clipboard-fallback feedback stays up much longer than a normal success bubble (#5): it's
          *  the only record the user gets that injection didn't happen, so it shouldn't be easy to miss. */
         private const val FALLBACK_FEEDBACK_DURATION_MS = 6000L
+        private const val NOTICE_FEEDBACK_DURATION_MS = 3000L
         /** The "Not translated: ..." bubble is a sentence naming where to fix it, so it stays up
          *  longer than a routine confirmation. */
         private const val TRANSLATION_NOTICE_DURATION_MS = 5000L
@@ -425,6 +426,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
 
         // #414: a toast sits under the keyboard; the overlay bubble draws above it.
         override fun showFailureMessage(message: String): Boolean = showFailureBubble(message)
+
+        // A neutral notice (no "!"): the same bubble above the keyboard, never a failure state.
+        override fun showNoticeMessage(message: String): Boolean = showNoticeBubble(message)
 
         override fun onStreamingTeardown() {
             // The host half of the pre-extraction teardownStreamingPreview(): the node reference
@@ -815,7 +819,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
     /** True from [showFeedback] until [hideFeedback] runs; keeps the keyboard-only gate from
      *  hiding the ring under a bubble that may still need a tap. Main thread only. */
     private var feedbackShowing = false
-    /** True while the bubble holds a failure reason (#414), so only that one is cleared early. */
+    /** True while the bubble holds a failure reason (#414) or a no-speech notice, so only those
+     *  are cleared early by a new recording. */
     private var failureBubbleShowing = false
     /** Last "is the ring's anchor present" answer seen by [onAccessibilityEvent] (keyboard up, or
      *  a text field focused, per [RingVisibilityMode]), so the overlay is only re-laid-out when it
@@ -2373,7 +2378,23 @@ open class WhisperAccessibilityService : AccessibilityService() {
         return true
     }
 
-    /** A new recording drops a stale failure reason at once; other bubbles are left alone. */
+    /**
+     * Shows a neutral notice ("No speech detected") in the feedback bubble, or returns false so
+     * the caller toasts it. Same visibility gates as [showFailureBubble] but with no failure
+     * state: it never brings back a hidden ring, and a ring parked at the edge is slid out so
+     * the bubble is not anchored to a sliver. The bubble's live region makes TalkBack announce it
+     * like the toast it replaces.
+     */
+    private fun showNoticeBubble(message: String): Boolean {
+        if (pendingPreview != null || overlayView == null) return false
+        if (!ringShouldBeVisible(bubbleShowing = false, screenOff = isScreenOff(), keyguardLocked = isKeyguardLocked())) return false
+        if (!renderFeedback(message, NOTICE_FEEDBACK_DURATION_MS)) return false
+        failureBubbleShowing = true
+        if (isPeeked) restoreFromPeek()
+        return true
+    }
+
+    /** A new recording drops a stale failure reason or notice at once; other bubbles are left alone. */
     private fun clearFailureBubble() {
         if (!failureBubbleShowing) return
         handler.removeCallbacks(hideFeedback)
