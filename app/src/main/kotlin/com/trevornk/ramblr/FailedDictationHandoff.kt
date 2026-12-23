@@ -119,6 +119,7 @@ internal class FinishedDictation(
 
     companion object {
         const val SAVED_STATUS = "Transcription failed — recording saved to Audio files"
+        const val NOT_SAVED_STATUS = "Transcription failed — recording not saved"
 
         /** Keeps a specific, actionable reason in front of the "saved" notice (e.g. no model installed). */
         fun savedWithReason(reason: String): String = "$reason — recording saved to Audio files"

@@ -2194,12 +2194,11 @@ class DictationRuntime internal constructor(
                     // #408: keep the audio for an explicit retry instead (hand-off happens here,
                     // off the main thread, before anything deletes it).
                     val saved = retainFailedDictation(directRec ?: finishedDictation(file), token, JobFailure.TRANSCRIPTION_FAILED)
-                    handler.post {
-                        if (!guard.isCurrent(token)) return@post // cancelled or watchdog already reset the UI
-                        toast(if (saved) FinishedDictation.SAVED_STATUS else "Local error: ${e.message}")
-                        reportFailure(BackgroundFailure.FAILED)
-                        resetToIdle(lease)
-                    }
+                    // #414: typed failure; reset() ignores a cancelled or superseded session.
+                    reset(
+                        if (saved) FinishedDictation.SAVED_STATUS else FinishedDictation.NOT_SAVED_STATUS,
+                        token, lease, failure = DictationFailure(FailureReason.UNKNOWN, saved),
+                    )
                 }
             } finally {
                 incrementalSession?.abort(IncrementalDecodeStatus.FALLBACK_CANCELLED)
