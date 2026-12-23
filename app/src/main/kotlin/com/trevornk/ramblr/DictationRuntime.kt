@@ -1735,7 +1735,7 @@ class DictationRuntime internal constructor(
                 } else {
                     "No audio captured"
                 },
-                token, lease,
+                token, lease, failure = DictationFailure(FailureReason.UNKNOWN, saved = false),
             )
             return
         }
@@ -1751,13 +1751,11 @@ class DictationRuntime internal constructor(
             logBenchEarlyExit(token, result.captureStats, incrementalSession, incrementalSkipStatus, IncrementalDecodeStatus.FALLBACK_CANCELLED)
             file.delete()
             result.compressedFile?.delete()
+            val silenced = result.stopReason == RecordingEngine.StopReason.SILENCED
             reset(
-                if (result.stopReason == RecordingEngine.StopReason.SILENCED) {
-                    context.getString(R.string.dictation_silenced_by_other_app)
-                } else {
-                    NO_SPEECH_MESSAGE
-                },
+                if (silenced) context.getString(R.string.dictation_silenced_by_other_app) else NO_SPEECH_MESSAGE,
                 token, lease,
+                failure = if (silenced) DictationFailure(FailureReason.UNKNOWN, saved = false) else null,
             )
             return
         }
@@ -1816,7 +1814,10 @@ class DictationRuntime internal constructor(
                 // user can transcribe it once the model is installed.
                 val saved = retainFailedDictation(finishedDictation(file), token, JobFailure.LOCAL_UNAVAILABLE)
                 val reason = localUnavailableMessage()
-                reset(if (saved) FinishedDictation.savedWithReason(reason) else reason, token, lease)
+                reset(
+                    if (saved) FinishedDictation.savedWithReason(reason) else reason, token, lease,
+                    failure = DictationFailure(FailureReason.UNKNOWN, saved),
+                )
             }
             else -> {
                 incrementalSession?.abort(IncrementalDecodeStatus.INELIGIBLE_ROUTE)
@@ -2878,12 +2879,18 @@ class DictationRuntime internal constructor(
     /** Tokenless recorder-error reset, still compare-bound to the exact recording lease. */
     private fun resetRecordingError(msg: String, expectedLease: DictationSessionLease) {
         if (sessionLease !== expectedLease) return
-        toast(msg)
+        // Typed like reset(): the toast waits until the host has had a chance to show it inline.
+        handler.post { listener.onUserMessage(msg) }
         handler.post {
-            if (sessionLease !== expectedLease) return@post
+            if (sessionLease !== expectedLease) {
+                showToast(msg) // superseded: keep the old always-toast behavior
+                return@post
+            }
             settleTiming(activeToken, DeliveryOutcome.FAILED)
             reportFailure(BackgroundFailure.FAILED)
             resetToIdle(expectedLease)
+            listener.onDictationFailed(DictationFailure(FailureReason.UNKNOWN, saved = false))
+            if (!listener.showFailureMessage(msg)) showToast(msg)
         }
     }
 
