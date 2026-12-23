@@ -139,6 +139,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
          *  idle right now" without exposing the private [runtime] field itself. */
         fun currentRecordingState(): RecordingStateMachine.State? = instance?.runtime?.currentState()
 
+        /** #474: true while the RECORDING state above is paused (mic off). */
+        fun isRecordingPaused(): Boolean = instance?.runtime?.isPaused() == true
+
         /**
          * Cross-component entry point for the Quick Settings tile (#127): [RamblrQsTileService]
          * lives in its own component, not this AccessibilityService, so it can't call
@@ -294,6 +297,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
         private const val COLOR_IDLE = 0xDD1C1C1E.toInt()
         private const val COLOR_RECORDING = 0xDDEF4444.toInt()
         private const val COLOR_BUSY = 0xDD6B6B6B.toInt()
+        private const val COLOR_PAUSED = 0xFFFACC15.toInt()
+        private const val COLOR_PAUSED_GLYPH = 0xFF1C1C1E.toInt()
         private const val COLOR_FAILED = 0xFFB3261E.toInt()
         /** #414: how long the floating icon shows a terminal-failure state before returning to idle. */
         internal const val FAILURE_UI_MS = 4500L
@@ -387,6 +392,24 @@ open class WhisperAccessibilityService : AccessibilityService() {
             // A recording started from the QS tile or a11y button while the keyboard-only gate had
             // the ring hidden must bring it back -- the user needs it to see and stop recording.
             reapplyVisibilityModeGate()
+        }
+
+        override fun onRecordingPaused() {
+            dismissRecordingMenuSoon() // #474: a menu built for a live recording is out of date
+            handler.post {
+                stopPulse()
+                applyButtonAppearance(COLOR_PAUSED)
+                button?.announceForAccessibility(getString(R.string.recording_paused_announcement))
+            }
+        }
+
+        override fun onRecordingResumed() {
+            dismissRecordingMenuSoon()
+            handler.post {
+                applyButtonAppearance(COLOR_RECORDING)
+                startPulse()
+                button?.announceForAccessibility(getString(R.string.recording_resumed_announcement))
+            }
         }
 
         override fun onEnterTranscribingUi() {
@@ -1464,7 +1487,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
                 runtime.currentState(),
                 hasPendingInjection = pendingInjection != null,
                 cancelAndUndoEnabled = LongPressCancelUndoToggle.isEnabled(this),
-                recordingMenuEnabled = LongPressRecordingMenuToggle.isEnabled(this),
+                // #474: a paused recording keeps its menu even if the setting was just turned off.
+                recordingMenuEnabled = LongPressRecordingMenuToggle.isEnabled(this) || runtime.isPaused(),
             )
             // Drag wins (#57): a hold that already became a drag never fires a long-press. Either
             // way the touch can no longer end as a tap (#322).
@@ -1550,7 +1574,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
                         runtime.currentState(),
                         hasPendingInjection = pendingInjection != null,
                         cancelAndUndoEnabled = LongPressCancelUndoToggle.isEnabled(this),
-                        recordingMenuEnabled = LongPressRecordingMenuToggle.isEnabled(this),
+                        recordingMenuEnabled = LongPressRecordingMenuToggle.isEnabled(this) || runtime.isPaused(),
                     )
                     val armed = pendingAction != OverlayLongPressAction.NONE
                     // Honour a longer system long-press delay (accessibility) but never shorten
@@ -1607,7 +1631,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
                             "max=${gesture.maxDisplacementPx.toInt()}px longPressFired=${gesture.longPressFired} state=$stateAtUp"
                     )
                     when (outcome) {
-                        RingGestureOutcome.TAP -> onTap()
+                        RingGestureOutcome.TAP -> onRingTap()
                         RingGestureOutcome.DRAG -> settleRingAfterDrag(v)
                         RingGestureOutcome.HOLD_CONSUMED, RingGestureOutcome.HOLD_DUE -> Unit
                     }
@@ -2303,6 +2327,17 @@ open class WhisperAccessibilityService : AccessibilityService() {
             btn.background = circleWithBorder(COLOR_FAILED, Color.WHITE)
             return
         }
+        if (runtime.isPaused()) {
+            // #474: pause glyph AND yellow; replaces even a custom icon, like the failure state.
+            btn.contentDescription = getString(R.string.overlay_button_paused_description)
+            btn.clipToOutline = false
+            btn.outlineProvider = null
+            btn.scaleType = ImageView.ScaleType.FIT_CENTER
+            btn.imageTintList = ColorStateList.valueOf(COLOR_PAUSED_GLYPH)
+            btn.setImageResource(R.drawable.ic_recording_pause)
+            btn.background = circleWithBorder(COLOR_PAUSED, COLOR_PAUSED_GLYPH)
+            return
+        }
         val appearance = OverlayAppearancePrefs.load(this)
         btn.contentDescription = when (runtime.currentState()) {
             RecordingStateMachine.State.IDLE -> getString(R.string.overlay_button_idle_description)
@@ -2773,7 +2808,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * #415: opens the recording menu in the style menu's window (same scrim, outside-tap and Back
+     * #415: opens the recording (or paused, #474) menu in the style menu's window (same scrim, outside-tap and Back
      * dismissal, anchoring and theme). Recording keeps going underneath; this changes nothing
      * until a row is tapped. Bound to the recording in progress right now -- if none, no menu.
      */
@@ -2791,39 +2826,59 @@ open class WhisperAccessibilityService : AccessibilityService() {
     }
 
     private fun onRecordingMenuAction(action: RecordingMenuAction, boundId: Long) {
-        val effect = recordingMenuEffectFor(action, runtime.currentState(), boundId, runtime.currentRecordingId())
+        val effect = recordingMenuEffectFor(
+            action, runtime.currentState(), boundId, runtime.currentRecordingId(), runtime.isPaused(),
+        )
         dismissStyleMenu()
         when (effect) {
             RecordingMenuEffect.DISCARD -> runtime.discardRecording(boundId)
+            RecordingMenuEffect.PAUSE -> runtime.pauseRecording(boundId)
+            RecordingMenuEffect.RESUME -> resumeRecording(boundId)
             RecordingMenuEffect.STOP_AND_TRANSCRIBE -> runtime.stopRecording(boundId)
             RecordingMenuEffect.NONE -> Unit
         }
     }
 
     private fun buildRecordingMenuContent(boundId: Long): LinearLayout {
+        val paused = runtime.isPaused()
         val container = styleMenuContainer()
         container.addView(styleMenuRow(
             icon = null,
-            title = getString(R.string.recording_menu_header),
+            title = getString(if (paused) R.string.recording_menu_paused_header else R.string.recording_menu_header),
             subtitle = getString(R.string.recording_menu_header_subtitle),
             clickable = false,
         ) { })
         container.addView(styleMenuDivider())
-        container.addView(styleMenuRow(
-            icon = null,
-            title = getString(R.string.recording_menu_continue),
-            subtitle = getString(R.string.recording_menu_continue_subtitle),
-        ) { onRecordingMenuAction(RecordingMenuAction.CONTINUE_RECORDING, boundId) })
-        container.addView(styleMenuRow(
-            icon = null,
-            title = getString(R.string.recording_menu_stop),
-            subtitle = getString(R.string.recording_menu_stop_subtitle),
-        ) { onRecordingMenuAction(RecordingMenuAction.STOP_AND_TRANSCRIBE, boundId) })
-        container.addView(styleMenuRow(
-            icon = null,
-            title = getString(R.string.recording_menu_discard),
-            subtitle = getString(R.string.recording_menu_discard_subtitle),
-        ) { onRecordingMenuAction(RecordingMenuAction.DISCARD, boundId) })
+        for (action in recordingMenuActionsFor(paused, runtime.canPause())) {
+            val (icon, title, subtitle) = when (action) {
+                RecordingMenuAction.CONTINUE_RECORDING -> Triple(
+                    R.drawable.ic_recording_continue,
+                    R.string.recording_menu_continue, R.string.recording_menu_continue_subtitle,
+                )
+                RecordingMenuAction.RESUME -> Triple(
+                    R.drawable.ic_recording_continue,
+                    R.string.recording_menu_resume, R.string.recording_menu_resume_subtitle,
+                )
+                RecordingMenuAction.PAUSE -> Triple(
+                    R.drawable.ic_recording_pause,
+                    R.string.recording_menu_pause, R.string.recording_menu_pause_subtitle,
+                )
+                RecordingMenuAction.STOP_AND_TRANSCRIBE -> Triple(
+                    R.drawable.ic_recording_stop,
+                    R.string.recording_menu_stop,
+                    if (paused) R.string.recording_menu_stop_paused_subtitle else R.string.recording_menu_stop_subtitle,
+                )
+                RecordingMenuAction.DISCARD -> Triple(
+                    R.drawable.ic_recording_discard,
+                    R.string.recording_menu_discard, R.string.recording_menu_discard_subtitle,
+                )
+            }
+            container.addView(styleMenuRow(
+                icon = getDrawable(icon),
+                title = getString(title),
+                subtitle = getString(subtitle),
+            ) { onRecordingMenuAction(action, boundId) })
+        }
         return container
     }
 
@@ -3317,6 +3372,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
     }
 
     private fun startPulse() {
+        if (runtime.isPaused()) return // #474: nothing moves while the mic is off
         // Respect the OS "Remove animations" / Developer Options "Animator duration scale = Off"
         // preference (#accessibility pass): unlike the framework's own transition system, a
         // manually-built ViewPropertyAnimator like this one does NOT automatically honor that
@@ -3375,6 +3431,41 @@ open class WhisperAccessibilityService : AccessibilityService() {
             return
         }
         runtime.onTap()
+    }
+
+    private var lastResumeTapAtMs: Long? = null
+
+    /** A tap on the floating icon itself. Only this surface resumes a paused recording (#474); the
+     *  tile and accessibility button keep meaning "stop" and go straight to [onTap]. */
+    private fun onRingTap() {
+        val now = android.os.SystemClock.uptimeMillis()
+        val sinceResume = lastResumeTapAtMs?.let { now - it } ?: Long.MAX_VALUE
+        when (ringTapActionFor(runtime.isPaused(), sinceResume, ViewConfiguration.getDoubleTapTimeout().toLong())) {
+            RingTapAction.TOGGLE -> onTap()
+            RingTapAction.IGNORE -> Unit
+            RingTapAction.RESUME -> runtime.currentRecordingId()?.let {
+                lastResumeTapAtMs = now
+                resumeRecording(it)
+            }
+        }
+    }
+
+    /** #474: resume opens the mic again, so it honours the same refusals as a start (excluded app,
+     *  password field). Refused, the recording stays paused and can still be stopped. */
+    private fun resumeRecording(recordingId: Long) {
+        val asStart = RecordingStateMachine.State.IDLE
+        if (ExclusionGating.shouldBlockNewRecording(
+                asStart, PerAppExclusionStore.isExcluded(this, currentForegroundPackageName()),
+            )
+        ) {
+            toast("Ramblr is excluded in this app — see Settings > Privacy")
+            return
+        }
+        if (PasswordFieldGuard.shouldRefuseRecordingStart(asStart, focusedInputIsPassword())) {
+            toast(PASSWORD_FIELD_REFUSAL_MESSAGE)
+            return
+        }
+        runtime.resumeRecording(recordingId)
     }
 
     /** Long-press while TRANSCRIBING (see overlay.setOnTouchListener): abort the in-flight call and return to idle. */
