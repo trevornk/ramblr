@@ -346,6 +346,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         override fun onRecordingStartRequested() {
             dictationOwnedEditor = OwnedDelivery.bind()
             clearFailureUi()
+            clearFailureBubble()
             // A still-pending preview (#40) from the previous dictation shouldn't linger silently
             // while a new one starts -- resolve it the same safe way a timeout would.
             pendingPreview?.let { resolvePreview { p -> p.timeout() } }
@@ -370,6 +371,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
 
         override fun onRecordingStarted() {
             clearFailureUi()
+            clearFailureBubble()
             setBusy(false)
             // Deferred (Trevor-reported bug fix, see animateRingX's kdoc): with SingleTapRestoreToggle
             // on, this exact call site can run while restoreFromPeek()'s animator is still mid-flight
@@ -420,6 +422,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // onIdleUi of the same (validated, current-session) reset, so the error state overlays
         // idle; any newer recording clears it again via clearFailureUi().
         override fun onDictationFailed(failure: DictationFailure) = showFailureUi(failure)
+
+        // #414: a toast sits under the keyboard; the overlay bubble draws above it.
+        override fun showFailureMessage(message: String): Boolean = showFailureBubble(message)
 
         override fun onStreamingTeardown() {
             // The host half of the pre-extraction teardownStreamingPreview(): the node reference
@@ -810,6 +815,8 @@ open class WhisperAccessibilityService : AccessibilityService() {
     /** True from [showFeedback] until [hideFeedback] runs; keeps the keyboard-only gate from
      *  hiding the ring under a bubble that may still need a tap. Main thread only. */
     private var feedbackShowing = false
+    /** True while the bubble holds a failure reason (#414), so only that one is cleared early. */
+    private var failureBubbleShowing = false
     /** Last "is the ring's anchor present" answer seen by [onAccessibilityEvent] (keyboard up, or
      *  a text field focused, per [RingVisibilityMode]), so the overlay is only re-laid-out when it
      *  actually changes -- each re-layout itself fires another TYPE_WINDOWS_CHANGED. Reset on every
@@ -857,6 +864,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
     private val hideFeedback = Runnable {
         val wasShowing = feedbackShowing
         feedbackShowing = false
+        failureBubbleShowing = false
         setFeedbackTouchable(false)
         // alpha only, never GONE (real root cause, verified via UID/window-token-attributed
         // BLASTSyncEngine analysis on-device: this window's WindowToken is type=2032
@@ -1810,20 +1818,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         persistOverlayPosition(params.x, params.y)
     }
 
-    /**
-     * Applies [overlayShouldBeVisible] to the live overlay views (#35, Feature B): hides the ring
-     * (draw + touch) and dismisses the feedback bubble and any open style menu (#53) while
-     * MainActivity is foregrounded, the user has explicitly hidden the icon via the long-press
-     * "Hide icon" row ([IconHiddenState]), OR the device is currently locked at the keyguard (see
-     * [isKeyguardLocked] -- closes a real unauthorized-mic-activation gap, since
-     * TYPE_ACCESSIBILITY_OVERLAY windows otherwise draw on top of the lock screen by design). This
-     * only toggles presentation -- [layoutParams] and [feedbackLayoutParams] stay non-null
-     * throughout, so drag-to-reposition is untouched and the overlay reappears exactly where it
-     * was left. Recording/transcription state is never touched here. Internal (not private) so
-     * [RestoreIconReceiver] can re-apply visibility immediately after flipping [IconHiddenState]
-     * back off from outside this class.
-     */
-    internal fun applyOverlayVisibility() {
+    private fun ringShouldBeVisible(bubbleShowing: Boolean, screenOff: Boolean, keyguardLocked: Boolean): Boolean {
         // #256: only ever reads currentForegroundPackageName() at this same on-demand trigger
         // point applyOverlayVisibility() already runs at (app foreground change, screen/keyguard
         // events, hide-icon toggle, force-visible override) -- no new subscription or polling
@@ -1843,11 +1838,9 @@ open class WhisperAccessibilityService : AccessibilityService() {
             // runtimeInstance, not runtime: reading the lazy getter here would construct one.
             dictationIdle = (runtimeInstance?.currentState() ?: RecordingStateMachine.State.IDLE) ==
                 RecordingStateMachine.State.IDLE,
-            bubbleShowing = feedbackShowing || pendingPreview != null,
+            bubbleShowing = bubbleShowing,
         )
-        val screenOff = isScreenOff()
-        val keyguardLocked = isKeyguardLocked()
-        val visible = overlayShouldBeVisible(
+        return overlayShouldBeVisible(
             mainActivityForeground,
             IconHiddenState.isHidden(this),
             keyguardLocked,
@@ -1855,6 +1848,29 @@ open class WhisperAccessibilityService : AccessibilityService() {
             excludedForeground,
             hiddenByVisibilityMode,
             screenOff,
+        )
+    }
+
+    /**
+     * Applies [overlayShouldBeVisible] to the live overlay views (#35, Feature B): hides the ring
+     * (draw + touch) and dismisses the feedback bubble and any open style menu (#53) while
+     * MainActivity is foregrounded, the user has explicitly hidden the icon via the long-press
+     * "Hide icon" row ([IconHiddenState]), OR the device is currently locked at the keyguard (see
+     * [isKeyguardLocked] -- closes a real unauthorized-mic-activation gap, since
+     * TYPE_ACCESSIBILITY_OVERLAY windows otherwise draw on top of the lock screen by design). This
+     * only toggles presentation -- [layoutParams] and [feedbackLayoutParams] stay non-null
+     * throughout, so drag-to-reposition is untouched and the overlay reappears exactly where it
+     * was left. Recording/transcription state is never touched here. Internal (not private) so
+     * [RestoreIconReceiver] can re-apply visibility immediately after flipping [IconHiddenState]
+     * back off from outside this class.
+     */
+    internal fun applyOverlayVisibility() {
+        val screenOff = isScreenOff()
+        val keyguardLocked = isKeyguardLocked()
+        val visible = ringShouldBeVisible(
+            bubbleShowing = feedbackShowing || pendingPreview != null,
+            screenOff = screenOff,
+            keyguardLocked = keyguardLocked,
         )
         // #373: window-level alpha, only while hidden AND the screen is off. While the display is
         // off/dozing the app renders no frame, so the View-alpha hide below never reaches the
@@ -2325,6 +2341,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
      * Shows the failure on the floating icon for [FAILURE_UI_MS], then returns to idle. Not gated
      * on [reapplyVisibilityModeGate]: a ring the user's visibility mode has hidden stays hidden
      * (the toast and notification still report it) -- the ring never forces itself on screen.
+     * The reason itself follows in [showFailureBubble].
      */
     private fun showFailureUi(failure: DictationFailure) {
         if (runtime.currentState() != RecordingStateMachine.State.IDLE) return
@@ -2341,6 +2358,26 @@ open class WhisperAccessibilityService : AccessibilityService() {
             val d = 6 * dp
             ObjectAnimator.ofFloat(b, View.TRANSLATION_X, 0f, -d, d, -d, d, 0f).setDuration(400L).start()
         }
+    }
+
+    /**
+     * #414: shows the failure reason in the feedback bubble, or returns false so the caller toasts
+     * it instead. Only beside a "!" the user can already see: the bubble-less visibility check
+     * means this never brings back a ring that is hidden.
+     */
+    private fun showFailureBubble(message: String): Boolean {
+        if (failureUi == null || pendingPreview != null || overlayView == null) return false
+        if (!ringShouldBeVisible(bubbleShowing = false, screenOff = isScreenOff(), keyguardLocked = isKeyguardLocked())) return false
+        if (!renderFeedback(message, FALLBACK_FEEDBACK_DURATION_MS)) return false
+        failureBubbleShowing = true
+        return true
+    }
+
+    /** A new recording drops a stale failure reason at once; other bubbles are left alone. */
+    private fun clearFailureBubble() {
+        if (!failureBubbleShowing) return
+        handler.removeCallbacks(hideFeedback)
+        hideFeedback.run()
     }
 
     /** Ends the failure state at once (new recording) or back to idle (timeout). Main thread. */
@@ -2503,43 +2540,48 @@ open class WhisperAccessibilityService : AccessibilityService() {
     }
 
     private fun showFeedback(text: String, durationMs: Long = 2000, touchable: Boolean = false, isFallback: Boolean = false, targetBounds: Rect? = null) {
-        handler.post {
-            // #373: never draw (or make touchable) a bubble over the lock screen / AOD. Dropped,
-            // not queued, so nothing stale replays on wake. Dictation itself is unaffected.
-            if (!feedbackBubbleAllowed(isKeyguardLocked(), isScreenOff())) return@post
-            val view = feedbackView ?: return@post
-            val bubbleParams = layoutParams ?: return@post
-            val feedbackParams = feedbackLayoutParams ?: return@post
-            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        handler.post { renderFeedback(text, durationMs, touchable, isFallback, targetBounds) }
+    }
 
-            view.text = text
-            view.background = pill(if (isFallback) COLOR_FEEDBACK_FALLBACK_BG else COLOR_FEEDBACK_BG)
-            setFeedbackTouchable(touchable)
-            // view.height reflects the PREVIOUS text's measured size (0 before the bubble has
-            // ever been shown) -- close enough for the initial placement below, then corrected
-            // once this text's real layout is available, same two-pass approach as
-            // showStyleMenu's menu.post{} (WRAP_CONTENT's true size still isn't known until after
-            // the next layout pass actually runs).
+    /** [showFeedback]'s main-thread body; false when no bubble could be drawn. */
+    private fun renderFeedback(text: String, durationMs: Long, touchable: Boolean = false, isFallback: Boolean = false, targetBounds: Rect? = null): Boolean {
+        // #373: never draw (or make touchable) a bubble over the lock screen / AOD. Dropped,
+        // not queued, so nothing stale replays on wake. Dictation itself is unaffected.
+        if (!feedbackBubbleAllowed(isKeyguardLocked(), isScreenOff())) return false
+        val view = feedbackView ?: return false
+        val bubbleParams = layoutParams ?: return false
+        val feedbackParams = feedbackLayoutParams ?: return false
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+
+        view.text = text
+        view.background = pill(if (isFallback) COLOR_FEEDBACK_FALLBACK_BG else COLOR_FEEDBACK_BG)
+        setFeedbackTouchable(touchable)
+        // view.height reflects the PREVIOUS text's measured size (0 before the bubble has
+        // ever been shown) -- close enough for the initial placement below, then corrected
+        // once this text's real layout is available, same two-pass approach as
+        // showStyleMenu's menu.post{} (WRAP_CONTENT's true size still isn't known until after
+        // the next layout pass actually runs).
+        positionFeedback(feedbackParams, bubbleParams, view.height, targetBounds)
+        wm.updateViewLayout(view, feedbackParams)
+        view.post {
+            if (feedbackView !== view) return@post // hidden/replaced already
             positionFeedback(feedbackParams, bubbleParams, view.height, targetBounds)
             wm.updateViewLayout(view, feedbackParams)
-            view.post {
-                if (feedbackView !== view) return@post // hidden/replaced already
-                positionFeedback(feedbackParams, bubbleParams, view.height, targetBounds)
-                wm.updateViewLayout(view, feedbackParams)
-            }
-
-            handler.removeCallbacks(hideFeedback)
-            view.animate().cancel()
-            view.visibility = View.VISIBLE
-            view.alpha = 0f
-            view.animate().alpha(1f).setDuration(120).start()
-            handler.postDelayed(hideFeedback, durationMs)
-            feedbackShowing = true
-            // A bubble that appears while the keyboard-only gate has the ring hidden (e.g. the
-            // clipboard fallback, where no field and so no keyboard is up) brings the ring back
-            // with it, so a tappable bubble never floats next to an invisible ring.
-            if (RingVisibilityMode.read(this) != RingVisibilityMode.ALWAYS) applyOverlayVisibility()
         }
+
+        handler.removeCallbacks(hideFeedback)
+        view.animate().cancel()
+        view.visibility = View.VISIBLE
+        view.alpha = 0f
+        view.animate().alpha(1f).setDuration(120).start()
+        handler.postDelayed(hideFeedback, durationMs)
+        feedbackShowing = true
+        failureBubbleShowing = false
+        // A bubble that appears while the keyboard-only gate has the ring hidden (e.g. the
+        // clipboard fallback, where no field and so no keyboard is up) brings the ring back
+        // with it, so a tappable bubble never floats next to an invisible ring.
+        if (RingVisibilityMode.read(this) != RingVisibilityMode.ALWAYS) applyOverlayVisibility()
+        return true
     }
 
     /**

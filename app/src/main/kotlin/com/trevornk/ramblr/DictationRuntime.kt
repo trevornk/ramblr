@@ -62,6 +62,10 @@ interface RuntimeListener {
      *  don't render failures inherit the no-op. */
     fun onDictationFailed(failure: DictationFailure) {}
 
+    /** #414: offered right after [onDictationFailed] with the typed status text the toast would
+     *  show. Return true only if it is now on screen inline; false keeps the toast. Main thread. */
+    fun showFailureMessage(message: String): Boolean = false
+
     /** The host part of the pre-extraction `teardownStreamingPreview()`: flush the previous
      *  pending streaming handoff and move the live streaming session (if any) into the pending
      *  handoff slot. The runtime ends the streaming recognizer's session right after this
@@ -271,6 +275,7 @@ class DictationRuntime internal constructor(
         /** Backstop: two 180s callTimeouts (transcription + cleanup) plus 40s margin.
          * Connect timeouts are included in each whole-call budget (#363). */
         private const val WATCHDOG_TIMEOUT_MS = 400_000L
+        private const val TIMED_OUT_MESSAGE = "Transcription timed out"
         private const val CLOUD_LIVE_FINAL_WAIT_MS = 2_500L
 
         /**
@@ -1275,15 +1280,18 @@ class DictationRuntime internal constructor(
                 val rec = inFlightRec?.takeIf { it.first == token }?.second
                 val serial = recordingSerial
                 resetToIdle(lease)
-                toast("Transcription timed out")
+                handler.post { listener.onUserMessage(TIMED_OUT_MESSAGE) }
                 // #414: a timed-out finished recording is retained as TIMED_OUT (idempotent with the
                 // cancelled call's own late callback); report it only if no newer recording began.
                 thread {
                     val saved = rec != null && retainFailedDictation(rec, token, JobFailure.TIMED_OUT, FailureReason.TIMEOUT)
                     handler.post {
+                        var shownInline = false
                         if (!shuttingDown && recordingSerial == serial) {
                             listener.onDictationFailed(DictationFailure(FailureReason.TIMEOUT, saved))
+                            shownInline = listener.showFailureMessage(FinishedDictation.statusFor(saved, FailureReason.TIMEOUT))
                         }
+                        if (!shownInline) showToast(TIMED_OUT_MESSAGE)
                     }
                 }
             }
@@ -2835,7 +2843,9 @@ class DictationRuntime internal constructor(
         msg: String, token: Int, expectedLease: DictationSessionLease, failure: DictationFailure? = null,
     ) {
         if (!guard.isCurrent(token) || sessionLease !== expectedLease) return
-        toast(msg)
+        // #414: for a typed failure the toast waits until the host has had a chance to show the
+        // same text inline, so there is exactly one of the two.
+        if (failure == null) toast(msg) else handler.post { listener.onUserMessage(msg) }
         handler.post {
             if (!guard.isCurrent(token) || sessionLease !== expectedLease) return@post
             settleTiming(token, if (failure?.reason == FailureReason.TIMEOUT) DeliveryOutcome.TIMEOUT else DeliveryOutcome.FAILED)
@@ -2843,7 +2853,10 @@ class DictationRuntime internal constructor(
             resetToIdle(expectedLease)
             // #414: same main-thread block as the validated reset, so a newer recording cannot
             // have started in between; the host's error state then overlays the idle it just got.
-            if (failure != null) listener.onDictationFailed(failure)
+            if (failure != null) {
+                listener.onDictationFailed(failure)
+                if (!listener.showFailureMessage(msg)) showToast(msg)
+            }
         }
     }
 
@@ -3000,7 +3013,9 @@ class DictationRuntime internal constructor(
     private fun toast(msg: String) {
         handler.post {
             listener.onUserMessage(msg)
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            showToast(msg)
         }
     }
+
+    private fun showToast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 }
