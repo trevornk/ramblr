@@ -59,6 +59,8 @@ class DictationRuntimeTest {
         val delivered = mutableListOf<Delivery>()
         val streamingTeardownLoopers = mutableListOf<Looper?>()
         var timingRoute: DeliveryRoute? = null
+        var noticeVisible = false
+        val messages = mutableListOf<String>()
 
         data class Delivery(
             val text: String,
@@ -78,6 +80,11 @@ class DictationRuntimeTest {
             streamingTeardownLoopers += Looper.myLooper()
         }
         override fun onStreamingPartial(text: String) { events += "partial:$text" }
+        override fun onUserMessage(message: String) { messages += message }
+        override fun showNoticeMessage(message: String): Boolean {
+            events += "notice:$message"
+            return noticeVisible
+        }
         override fun onCloudLiveInterim(text: String) { events += "cloud:$text" }
         override fun deliverText(
             text: String,
@@ -606,6 +613,81 @@ class DictationRuntimeTest {
         )
         assertTrue(listener.delivered.isEmpty())
         assertTrue(listener.events.contains("idleUi"))
+    }
+
+    // --- no speech is a neutral notice, never a failure ---
+
+    @Test
+    fun `no speech from a blank transcript shows inline after idle and not as a toast`() {
+        listener.noticeVisible = true
+        stubBatchProvider("")
+        batchRuntime()
+        ShadowToast.reset()
+
+        runtime.onTap(); runtime.onTap()
+        engines.single().finishAs(realSizedPcm(), RecordingEngine.StopReason.USER)
+        awaitIdle()
+        idleMainLooper()
+
+        assertNull("exactly one of bubble or toast", ShadowToast.getLatestToast())
+        val e = listener.events
+        assertTrue(e.indexOf("idleUi") < e.indexOf("notice:No speech detected"))
+        assertTrue(listener.messages.contains("No speech detected"))
+        assertFalse(e.any { it.startsWith("failed") })
+    }
+
+    @Test
+    fun `no speech from a blank transcript toasts when the host declines the notice`() {
+        stubBatchProvider("")
+        batchRuntime()
+
+        runtime.onTap(); runtime.onTap()
+        engines.single().finishAs(realSizedPcm(), RecordingEngine.StopReason.USER)
+        awaitToast("No speech detected")
+        awaitIdle()
+
+        assertTrue(listener.messages.contains("No speech detected"))
+    }
+
+    @Test
+    fun `a below-minimum recording shows the notice inline after idle and not as a toast`() {
+        listener.noticeVisible = true
+        runtime.onTap()
+        ShadowToast.reset()
+        runtime.onTap()
+        engines.single().finishAs(tinyPcm(), RecordingEngine.StopReason.USER)
+        awaitIdle()
+        idleMainLooper()
+
+        assertNull(ShadowToast.getLatestToast())
+        val e = listener.events
+        assertTrue(listener.messages.contains("No speech detected"))
+        assertTrue(e.indexOf("idleUi") < e.indexOf("notice:No speech detected"))
+    }
+
+    @Test
+    fun `a below-minimum recording toasts when the host declines the notice`() {
+        runtime.onTap(); runtime.onTap()
+        engines.single().finishAs(tinyPcm(), RecordingEngine.StopReason.USER)
+        awaitToast("No speech detected")
+        awaitIdle()
+
+        assertTrue(listener.messages.contains("No speech detected"))
+    }
+
+    @Test
+    fun `a silenced short recording still toasts and never offers the notice`() {
+        listener.noticeVisible = true
+        runtime.onTap()
+        engines.single().finishAs(tinyPcm(), RecordingEngine.StopReason.SILENCED)
+        idleMainLooper()
+        awaitIdle()
+
+        assertEquals(
+            app.getString(R.string.dictation_silenced_by_other_app),
+            ShadowToast.getTextOfLatestToast(),
+        )
+        assertFalse(listener.events.any { it.startsWith("notice:") })
     }
 
     // --- failed recorder start ---

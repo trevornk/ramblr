@@ -66,6 +66,13 @@ interface RuntimeListener {
      *  show. Return true only if it is now on screen inline; false keeps the toast. Main thread. */
     fun showFailureMessage(message: String): Boolean = false
 
+    /** Offers a neutral notice ("No speech detected") for inline display; true only if it is now
+     *  visible, false keeps the toast. Deliberately NOT a failure ([onDictationFailed] /
+     *  [showFailureMessage]): nothing broke and no audio was saved to retry (it is discarded),
+     *  and it often follows an accidental tap, so it gets no red "!" and no shake and stays
+     *  distinct from a transcription error. Called on main after [onIdleUi]. */
+    fun showNoticeMessage(message: String): Boolean = false
+
     /** The host part of the pre-extraction `teardownStreamingPreview()`: flush the previous
      *  pending streaming handoff and move the live streaming session (if any) into the pending
      *  handoff slot. The runtime ends the streaming recognizer's session right after this
@@ -2596,9 +2603,10 @@ class DictationRuntime internal constructor(
             handler.post {
                 if (!guard.isCurrent(token)) return@post
                 settleTiming(token, DeliveryOutcome.FAILED)
-                toast("No speech detected")
                 reportFailure(BackgroundFailure.NO_SPEECH)
                 resetToIdle(lease)
+                listener.onUserMessage(NO_SPEECH_MESSAGE)
+                if (!listener.showNoticeMessage(NO_SPEECH_MESSAGE)) showToast(NO_SPEECH_MESSAGE)
             }
             return
         }
@@ -2844,9 +2852,15 @@ class DictationRuntime internal constructor(
         if (!guard.isCurrent(token) || sessionLease !== expectedLease) return
         // #414: for a typed failure the toast waits until the host has had a chance to show the
         // same text inline, so there is exactly one of the two.
-        if (failure == null) toast(msg) else handler.post { listener.onUserMessage(msg) }
+        // No-speech is a neutral notice: the host may show it inline after the idle reset
+        // (below); otherwise it is toasted there. Everything else keeps its toast.
+        val notice = failure == null && msg == NO_SPEECH_MESSAGE
+        if (notice || failure != null) handler.post { listener.onUserMessage(msg) } else toast(msg)
         handler.post {
-            if (!guard.isCurrent(token) || sessionLease !== expectedLease) return@post
+            if (!guard.isCurrent(token) || sessionLease !== expectedLease) {
+                if (notice) showToast(msg) // superseded: keep the old always-toast behavior
+                return@post
+            }
             settleTiming(token, if (failure?.reason == FailureReason.TIMEOUT) DeliveryOutcome.TIMEOUT else DeliveryOutcome.FAILED)
             reportFailure(if (msg == NO_SPEECH_MESSAGE) BackgroundFailure.NO_SPEECH else BackgroundFailure.FAILED)
             resetToIdle(expectedLease)
@@ -2855,6 +2869,8 @@ class DictationRuntime internal constructor(
             if (failure != null) {
                 listener.onDictationFailed(failure)
                 if (!listener.showFailureMessage(msg)) showToast(msg)
+            } else if (notice && !listener.showNoticeMessage(msg)) {
+                showToast(msg)
             }
         }
     }
