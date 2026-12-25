@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Cuts a signed Ramblr release and publishes it to GitHub Releases.
+# After publication, follow the release-owner gate in docs/model-source-monitor.md.
 #
 # WHY THIS SCRIPT EXISTS
 #

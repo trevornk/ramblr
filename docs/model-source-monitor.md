@@ -44,35 +44,102 @@ The validator stages the script below the disposable profile's `scripts/` direct
 
 The validator blocks cron mutations and live adapter use. The synthetic script fails on audited Python socket and process-launch operations. That guard is in-process and covers calls reported by Python's audit hooks. OS-level network isolation requires an external sandbox.
 
-## Public verification from reviewed commits
+## Release-owner catalog freshness gate
 
-Run from a checkout at the reviewed monitor commit. The public baseline below pins the shipped v1.0.60 Android catalog, which has two moving Hugging Face URLs. Record that full Git commit and the full reviewed monitor commit that supplied the staged fixture. Change the public baseline explicitly when the shipped build changes. Inspect both inputs before probing. The shell commands below require Git and Python 3.9 or newer.
+Run this handoff when the GitHub release first publishes its GitHub-flavor APK and repeat it when F-Droid actually publishes its build. At each checkpoint, record both channels in the release handoff. For each channel record the publication evidence, version name and version code, source tag if applicable, full peeled source commit, catalog blob ID, and coverage disposition. Record the reviewed monitor commit and scheduler job ID, workdir and observed file blob used for the decision.
 
-```sh
-shipped_commit=c14b50f36fe04b377986cf4582c19981dd8551a9
-monitor_commit=$(git rev-parse HEAD)
-shipped_path=app/src/main/kotlin/com/trevornk/ramblr/ModelDownloader.kt
-staged_path=tools/model_monitor/fixtures/parakeet-v3.kt
-mkdir -p "$PWD/build"
-inputs=$(mktemp -d "$PWD/build/ramblr-model-inputs.XXXXXX")
-git show "$shipped_commit:$shipped_path" > "$inputs/shipped.kt" &&
-git show "$monitor_commit:$staged_path" > "$inputs/staged.kt" &&
-test "$(git hash-object "$inputs/shipped.kt")" = "$(git rev-parse "$shipped_commit:$shipped_path")" &&
-test "$(git hash-object "$inputs/staged.kt")" = "$(git rev-parse "$monitor_commit:$staged_path")"
-```
+- On GitHub, use the published release and its APK, and verify the exact release tag against the source recorded for the published artifact.
+- On F-Droid, use the published repository index or the official package page and its downloadable APK to establish the published version and version code. Match that build to its source revision using F-Droid build metadata or provenance. At the GitHub checkpoint, use the version F-Droid is already serving. Evidence of publication takes precedence over repository `CurrentVersion` metadata or a suggested version label alone. Track pending builds separately until publication. If the published version cannot be tied to a source revision, record the unresolved coverage and leave the handoff open.
+- Verify any authoritative tag with `git rev-parse --verify "refs/tags/${release_tag}^{commit}"` and compare the result with the publication's source evidence. Use the full source commit directly when the published build names a commit. Branch tips, dates and inferred tags are never release inputs.
 
-Proceed after those commands succeed. Invoke the shipped and staged catalogs separately so their provenance and verdicts remain explicit.
+Run the following from the Ramblr Git checkout. `catalog_blob` resolves the catalog for a full source commit. `check_catalog` checks a snapshot against the recorded shipping blob. For the live check, set `job_workdir` to the absolute workdir read from the exact job in the deployed Hermes profile. Read it from the scheduler even if a newer snapshot directory is already present. Confirm that the configured script still resolves its catalog relative to that workdir. The check reads raw file bytes and leaves Git and Hermes state untouched.
 
 ```sh
-env -i PATH=/usr/bin:/bin /usr/bin/python3 -B tools/model_monitor/monitor.py \
-  --catalog "$inputs/shipped.kt" --report --canary silero-vad
-env -i PATH=/usr/bin:/bin /usr/bin/python3 -B tools/model_monitor/monitor.py \
-  --catalog "$inputs/staged.kt" --report --staged --canary parakeet-v3-staged/joiner.int8.onnx
+catalog_path=app/src/main/kotlin/com/trevornk/ramblr/ModelDownloader.kt
+
+catalog_blob() (
+  commit=${1-}
+  peeled=$(git --no-replace-objects rev-parse --verify --end-of-options "$commit^{commit}") || exit 1
+  if [ "$commit" != "$peeled" ]; then
+    printf 'Use the full peeled source commit: %s\n' "$peeled" >&2
+    exit 1
+  fi
+  blob=$(git --no-replace-objects rev-parse --verify "${commit}:$catalog_path") || exit 1
+  [ "$(git --no-replace-objects cat-file -t "$blob")" = blob ] || exit 1
+  printf '%s\n' "$blob"
+)
+
+check_catalog() (
+  [ "$#" -eq 3 ] || { printf 'Usage: check_catalog COMMIT BLOB WORKDIR\n' >&2; exit 2; }
+  commit=$1 expected=$2 workdir=$3
+  recorded=$(catalog_blob "$commit") || exit 1
+  if [ "$recorded" != "$expected" ]; then
+    printf 'Catalog record mismatch for %s: Git has %s, record has %s\n' \
+      "$commit" "$recorded" "$expected" >&2
+    exit 1
+  fi
+  case "$workdir" in
+    /*) ;;
+    *) printf 'An absolute scheduler workdir is required\n' >&2; exit 1 ;;
+  esac
+  file="$workdir/$catalog_path"
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    printf 'Catalog snapshot missing or unreadable: %s\n' "$file" >&2
+    exit 1
+  fi
+  actual=$(git hash-object --no-filters -- "$file") || exit 1
+  if [ "$actual" != "$expected" ]; then
+    printf 'Stale or wrong catalog at %s: found %s, expected %s (%s)\n' \
+      "$file" "$actual" "$expected" "$commit" >&2
+    exit 1
+  fi
+  printf 'Catalog verified at %s: %s (%s)\n' "$file" "$actual" "$commit"
+)
+
+# Set shipped_commit and shipped_blob from one channel's verified release record.
+check_catalog "$shipped_commit" "$shipped_blob" "$job_workdir"
 ```
 
-### Phase 1 development observations
+Run the check for each distinct shipping blob. If both channels have the same blob, record that verified snapshot as covering both, even when the tags and commits differ. A match needs no workdir update. Record the next natural occurrence and its outcome as described below, including when reusing a snapshot. A missing file, unreadable file, or wrong blob fails the gate for that channel. A snapshot directory name alone carries no coverage evidence.
 
-Anonymous probes on December 17, 2026 Chicago time found 8 of 8 shipped sources and 4 of 4 staged sources matching metadata on the first attempt. These were development observations. Repeat them from the reviewed commit to establish exact-tip evidence.
+When the channels differ, explicitly disposition both catalogs. Keep coverage for any still-supported shipped catalog and identify the verified job serving it. If the existing job covers one blob, leave it on that blob while arranging separately approved coverage with the same monitor for any other supported blob. Report any uncovered supported channel, version and blob, who owns the follow-up, and the interim verification plan. A manual `--report` probe is point-in-time evidence only. Keep the gate open for uncovered supported catalogs. Retiring coverage requires a release-owner decision recorded with the affected version and support status.
+
+Only the latest release gets fixes under [SECURITY.md](../SECURITY.md). Older versions may remain downloadable without separate scheduled coverage unless the support policy changes. If users on an older version are affected, offer an upgrade through the same distribution channel.
+
+### December 25, 2026 example (Chicago time)
+
+| Channel status | Version (code) | Source tag | Peeled source commit | Catalog blob |
+| --- | --- | --- | --- | --- |
+| GitHub shipped | 1.2.2 (70) | `v1.2.2` | `69eb462ace59dfc01712b8184d49265677cb7785` | `5d166e1cebfd65c7982c04bd19f1d7866dde8678` |
+| F-Droid published | 1.1.1 (65) | `v1.1.1` | `4054bc185a109147ffc3f0c23a5967431cb36f57` | `5d166e1cebfd65c7982c04bd19f1d7866dde8678` |
+
+The official F-Droid package page explicitly listed Version 1.1.1 (65), and the linked download returned HTTP 200 with the APK. The official `fdroiddata` master metadata pins commit `4054bc185a109147ffc3f0c23a5967431cb36f57` in the build entry for `versionCode: 65`. This publication evidence takes precedence over `CurrentVersion: 1.2.2` or a suggested version label. [F-Droid package page](https://f-droid.org/packages/com.trevornk.ramblr/), [version 65 APK](https://f-droid.org/repo/com.trevornk.ramblr_65.apk), [fdroiddata build metadata](https://gitlab.com/fdroid/fdroiddata/-/blob/master/metadata/com.trevornk.ramblr.yml).
+
+Any verified snapshot with the shared catalog blob covers both published builds. F-Droid also listed v1.0.60 and v1.0.59 as older versions. The archived v1.0.60 catalog at `c14b50f36fe04b377986cf4582c19981dd8551a9` has blob `9448e08982e43c147c1d99a79869236b9be2bd47`. A metadata mismatch for an older pin establishes a discrepancy with the upstream metadata. Establishing new archive byte evidence requires a full download and hash.
+
+### Stage and validate a candidate snapshot
+
+When a snapshot change or additional coverage is needed, stage the intended catalog and reviewed monitor in a scratch directory outside the live profile. Set `shipped_commit` and `shipped_blob` from the release record and `monitor_commit` to the full reviewed monitor commit. Run the commands with Git and Python 3.9 or newer. The `&&` chain stops on a failed extraction, blob check or probe.
+
+```sh
+stage=$(mktemp -d "${TMPDIR:-/tmp}/ramblr-model-monitor.XXXXXX") &&
+snapshot_root="$stage/inputs/$shipped_commit" &&
+mkdir -p "$snapshot_root/$(dirname "$catalog_path")" &&
+git --no-replace-objects cat-file blob "${shipped_commit}:$catalog_path" > "$snapshot_root/$catalog_path" &&
+git --no-replace-objects cat-file blob "${monitor_commit}:tools/model_monitor/monitor.py" > "$stage/monitor.py" &&
+git --no-replace-objects cat-file blob "${monitor_commit}:tools/model_monitor/catalog.py" > "$stage/catalog.py" &&
+check_catalog "$shipped_commit" "$shipped_blob" "$snapshot_root" &&
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -B "$stage/monitor.py" \
+  --catalog "$snapshot_root/$catalog_path" --report --canary silero-vad
+```
+
+Review the existing offline checks and capture the manual probe verdicts. Use an explicit canary selector from the candidate catalog if Silero VAD is absent. The staged Parakeet fixture under `tools/model_monitor/fixtures/parakeet-v3.kt` can be extracted from the reviewed monitor commit and probed separately with `--report --staged --canary parakeet-v3-staged/joiner.int8.onnx`.
+
+Only after the candidate checks pass, request scoped live-update approval. Include the channel dispositions and any coverage gap, profile and job ID, actual workdir and blob, candidate commit and blob, staging results, proposed workdir and next occurrence, and the rollback snapshot.
+
+### Historical Phase 1 development observations
+
+Anonymous probes on December 17, 2026 Chicago time found 8 of 8 sources in the then-shipped v1.0.60 catalog and 4 of 4 staged sources matching metadata on the first attempt. These observations describe the archived Phase 1 inputs.
 
 | Shipped source | Verdict | Observed bytes | GitHub update time UTC or HF revision prefix |
 | --- | --- | ---: | --- |
@@ -95,36 +162,49 @@ The staged Parakeet v3 source at HF revision `47ae16ffe8296c615b38407145d645adf5
 
 The first joiner attempt was correctly reported as unknown because its redirect hostname was outside the allowlist. An anonymous HEAD confirmed the hostname, the regression fixture reproduced the failure, and the stream matched after adding the exact hostname.
 
-## Later activation and rollback
+## Approved scheduler activation and rollback
 
-Use this procedure only after deployment approval. Select the existing profile and gateway serving the Matrix room. Verify its configured Matrix route, diagnostic notification policy and script timeout in that profile. The monitor itself needs no credentials, login shell, or `.env`. Set `profile_home` and `operator_home` to their approved absolute paths. Use the verified shipped input and reviewed monitor commit from the preceding commands. Use a new dedicated script directory for initial deployment.
-
-```sh
-script_root="$profile_home/scripts/ramblr-model-monitor"
-snapshot_root="$script_root/inputs/$shipped_commit"
-mkdir -p "$snapshot_root/$(dirname "$shipped_path")"
-git show "$monitor_commit:tools/model_monitor/monitor.py" > "$script_root/monitor.py" &&
-git show "$monitor_commit:tools/model_monitor/catalog.py" > "$script_root/catalog.py" &&
-cp "$inputs/shipped.kt" "$snapshot_root/$shipped_path" &&
-test "$(git hash-object "$snapshot_root/$shipped_path")" = "$(git rev-parse "$shipped_commit:$shipped_path")"
-```
-
-After installation succeeds, inspect the installed monitor and the local probe output. Create the job paused, then review its job ID, working directory, next occurrence, and both delivery lanes before resuming it. The scheduled workdir points to the verified snapshot. When a new app catalog ships, stage and verify its own commit-addressed snapshot and use `hermes cron edit JOB_ID --workdir NEW_SNAPSHOT_ROOT` while the job is paused. Resume only after checking the reviewed catalog selection.
+Use these steps only within the approved live scope. Select the existing profile and gateway serving the Matrix room. Verify the configured Matrix route, diagnostic notification policy and effective script timeout. The monitor itself needs no credentials, login shell, or `.env`. Set `profile_home` and `operator_home` to their approved absolute paths.
 
 ```sh
 : "${hermes_bin:?Set the absolute Hermes executable path}"
-: "${room:?Set the approved Matrix delivery target}"
 hermes_profile() {
   env -i HOME="$operator_home" HERMES_HOME="$profile_home" PATH=/usr/bin:/bin "$hermes_bin" "$@"
 }
+```
+
+For an existing job, install the validated catalog at a new commit-addressed snapshot path under the dedicated script directory and recheck the installed bytes with `check_catalog`. Keep the previous snapshot intact. Confirm the approved job's current workdir and schedule again. Pause the job, check for an in-flight occurrence, and use `hermes_profile cron edit "$job_id" --workdir "$new_snapshot_root"` after any in-flight occurrence finishes. Re-read the job, check the actual configured workdir with `check_catalog`, then resume. Confirm the next occurrence and preserve the existing script, interpreter, `no_agent` mode, Matrix delivery and failure routes, response formatting, cadence, time zone, grace window and timeout.
+
+For initial deployment only, use a new dedicated script directory and the verified scratch files from staging.
+
+```sh
+script_root="$profile_home/scripts/ramblr-model-monitor"
+new_snapshot_root="$script_root/inputs/$shipped_commit"
+mkdir "$script_root" &&
+mkdir -p "$new_snapshot_root/$(dirname "$catalog_path")" &&
+cp "$stage/monitor.py" "$stage/catalog.py" "$script_root/" &&
+cp "$snapshot_root/$catalog_path" "$new_snapshot_root/$catalog_path" &&
+check_catalog "$shipped_commit" "$shipped_blob" "$new_snapshot_root"
+```
+
+After installation succeeds, inspect the installed monitor and the local probe output. Create the job paused, then review its job ID, workdir, next occurrence and both delivery lanes before resuming it.
+
+```sh
+: "${room:?Set the approved Matrix delivery target}"
 hermes_profile cron create '17 3 * * *' --timezone America/Chicago --grace-minutes 15 \
   --name 'Ramblr model source monitor' --no-agent --paused --no-wrap-response \
   --script ramblr-model-monitor/monitor.py --interpreter /usr/bin/python3 \
-  --workdir "$snapshot_root" --deliver "$room" --failure-deliver "$room"
+  --workdir "$new_snapshot_root" --deliver "$room" --failure-deliver "$room"
 hermes_profile cron list --all
-# Set job_id to the ID returned by create.
+```
+
+After reviewing the paused job, set `job_id` and resume it.
+
+```sh
 hermes_profile cron resume "$job_id"
 hermes_profile cron list --all
 ```
 
-Rollback is `hermes_profile cron pause "$job_id"` followed by `hermes_profile cron list --all` to confirm the paused state. Check separately for an already-running occurrence. For a catalog rollback, pause, edit the workdir back to the prior reviewed snapshot and verify it before any approved resume. Phase 1 uses the disposable validator only.
+Verify the next natural occurrence from the scheduler's execution record. Record the job ID, scheduled time and actual outcome, recheck the configured workdir and blob, and confirm that the next occurrence follows the existing cadence. A healthy run is silent, so use the scheduler's completed-run evidence to verify it. If the run emitted a diagnostic, check delivery through the configured lane and record any failure. Keep verification pending if the occurrence was missed or its outcome is unavailable.
+
+Rollback is `hermes_profile cron pause "$job_id"` followed by `hermes_profile cron list --all` to confirm the paused state. Check separately for an already-running occurrence. For a catalog rollback, pause, edit the workdir back to the prior reviewed snapshot and verify it before any approved resume. Update the recorded channel coverage after rollback.
