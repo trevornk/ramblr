@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Prepares signed release candidates from one verified Linux CI artifact; never publishes.
+# Use the source recorded in verification.txt for the release-owner gate in
+# docs/model-source-monitor.md once the APK publishes.
 # Usage: ./scripts/prepare-release-from-ci-artifact.sh <run-id> <output-dir> <keystore> <ks-pass-file> <alias> <expected-cert-sha256>
 set -euo pipefail
 
