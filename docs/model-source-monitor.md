@@ -46,11 +46,31 @@ The validator blocks cron mutations and live adapter use. The synthetic script f
 
 ## Release-owner catalog freshness gate
 
-Run this handoff when the GitHub release first publishes its GitHub-flavor APK and repeat it when F-Droid actually publishes its build. At each checkpoint, record both channels in the release handoff. For each channel record the publication evidence, version name and version code, source tag if applicable, full peeled source commit, catalog blob ID, and coverage disposition. Record the reviewed monitor commit and scheduler job ID, workdir and observed file blob used for the decision.
+Run this handoff when the GitHub release first publishes its GitHub-flavor APK and repeat it when F-Droid actually publishes its build. At each checkpoint, record both channels in the release handoff. For each channel record the publication evidence, version name and version code, source tag if applicable, full peeled source commit, catalog blob ID, and coverage disposition. Record the reviewed monitor commit and scheduler job ID, workdir and observed file blob used for the decision. This repository is public, so keep deployment details, including the job ID and absolute workdir, in a private handoff.
 
 - On GitHub, use the published release and its APK, and verify the exact release tag against the source recorded for the published artifact.
 - On F-Droid, use the published repository index or the official package page and its downloadable APK to establish the published version and version code. Match that build to its source revision using F-Droid build metadata or provenance. At the GitHub checkpoint, use the version F-Droid is already serving. Evidence of publication takes precedence over repository `CurrentVersion` metadata or a suggested version label alone. Track pending builds separately until publication. If the published version cannot be tied to a source revision, record the unresolved coverage and leave the handoff open.
 - Verify any authoritative tag with `git rev-parse --verify "refs/tags/${release_tag}^{commit}"` and compare the result with the publication's source evidence. Use the full source commit directly when the published build names a commit. Branch tips, dates and inferred tags are never release inputs.
+
+### Tie the GitHub APK to its source
+
+Release APKs embed no commit (`vcsInfo.include = false`), and a tag alone does not show what was built.
+
+- Direct cut: `scripts/cut-release.sh` records neither the build commit nor the APK digest, and it tags `HEAD` after building. Use a clean checkout that nothing else changes during the run. Before running the script, save `git rev-parse HEAD` as `source_sha`. After it succeeds, confirm that `HEAD` and `refs/tags/${release_tag}^{commit}` both equal `source_sha`. Record `source_sha` and the output of `shasum -a 256 "app/build/outputs/apk/github/release/Ramblr-${version_name}-github-release.apk"` before another build replaces the file.
+- CI artifact: keep `verification.txt` from `scripts/prepare-release-from-ci-artifact.sh`. Its `source_sha` must equal the peeled tag commit, and its GitHub APK line gives the expected digest.
+
+For both paths, download the published asset into a new directory and hash it.
+
+```sh
+download=$(mktemp -d) &&
+gh release download "$release_tag" --repo trevornk/ramblr \
+  --pattern "Ramblr-${version_name}-github-release.apk" --dir "$download" &&
+shasum -a 256 "$download/Ramblr-${version_name}-github-release.apk"
+```
+
+The digest must equal the recorded one. If it differs, or the build-time evidence was not captured, record the source as unresolved and leave the handoff open.
+
+### Check the catalog
 
 Run the following from the Ramblr Git checkout. `catalog_blob` resolves the catalog for a full source commit. `check_catalog` checks a snapshot against the recorded shipping blob. For the live check, set `job_workdir` to the absolute workdir read from the exact job in the deployed Hermes profile. Read it from the scheduler even if a newer snapshot directory is already present. Confirm that the configured script still resolves its catalog relative to that workdir. The check reads raw file bytes and leaves Git and Hermes state untouched.
 
@@ -173,7 +193,25 @@ hermes_profile() {
 }
 ```
 
-For an existing job, install the validated catalog at a new commit-addressed snapshot path under the dedicated script directory and recheck the installed bytes with `check_catalog`. Keep the previous snapshot intact. Confirm the approved job's current workdir and schedule again. Pause the job, check for an in-flight occurrence, and use `hermes_profile cron edit "$job_id" --workdir "$new_snapshot_root"` after any in-flight occurrence finishes. Re-read the job, check the actual configured workdir with `check_catalog`, then resume. Confirm the next occurrence and preserve the existing script, interpreter, `no_agent` mode, Matrix delivery and failure routes, response formatting, cadence, time zone, grace window and timeout.
+`monitor.py` imports the `catalog.py` beside it, and changing a job's workdir updates neither. Staging results apply to the live job only if both deployed files match the reviewed commit. Define this check in the Git checkout.
+
+```sh
+check_monitor() (
+  commit=$1 dir=$2
+  for name in monitor.py catalog.py; do
+    expected=$(git --no-replace-objects rev-parse --verify "${commit}:tools/model_monitor/$name") || exit 1
+    actual=$(git hash-object --no-filters -- "$dir/$name") || exit 1
+    if [ "$actual" != "$expected" ]; then
+      printf 'Deployed %s differs from %s\n' "$name" "$commit" >&2
+      exit 1
+    fi
+  done
+)
+```
+
+For an existing job, set `script_root` to the directory of the job's configured script and run `check_monitor "$monitor_commit" "$script_root"` before resuming. If it fails, leave the job paused. Either repeat the candidate checks with copies of the exact deployed pair and record their blob IDs, or install the reviewed pair under approval and check again.
+
+For an existing job, install the validated catalog at a new commit-addressed snapshot path under the dedicated script directory and recheck the installed bytes with `check_catalog`. Keep the previous snapshot intact. Confirm the approved job's current workdir and schedule again. Pause the job, check for an in-flight occurrence, and use `hermes_profile cron edit "$job_id" --workdir "$new_snapshot_root"` after any in-flight occurrence finishes. Re-read the job, check the actual configured workdir with `check_catalog` and the deployed code as above, then resume. Confirm the next occurrence and preserve the existing script, interpreter, `no_agent` mode, Matrix delivery and failure routes, response formatting, cadence, time zone, grace window and timeout.
 
 For initial deployment only, use a new dedicated script directory and the verified scratch files from staging.
 
@@ -184,7 +222,8 @@ mkdir "$script_root" &&
 mkdir -p "$new_snapshot_root/$(dirname "$catalog_path")" &&
 cp "$stage/monitor.py" "$stage/catalog.py" "$script_root/" &&
 cp "$snapshot_root/$catalog_path" "$new_snapshot_root/$catalog_path" &&
-check_catalog "$shipped_commit" "$shipped_blob" "$new_snapshot_root"
+check_catalog "$shipped_commit" "$shipped_blob" "$new_snapshot_root" &&
+check_monitor "$monitor_commit" "$script_root"
 ```
 
 After installation succeeds, inspect the installed monitor and the local probe output. Create the job paused, then review its job ID, workdir, next occurrence and both delivery lanes before resuming it.
