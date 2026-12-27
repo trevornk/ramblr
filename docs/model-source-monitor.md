@@ -209,9 +209,9 @@ check_monitor() (
 )
 ```
 
-For an existing job, set `script_root` to the directory of the job's configured script and run `check_monitor "$monitor_commit" "$script_root"` before resuming. If it fails, leave the job paused. Either repeat the candidate checks with copies of the exact deployed pair and record their blob IDs, or install the reviewed pair under approval and check again.
+Before every resume, including after a rollback, set `script_root` to the directory of the job's configured script. `check_monitor "$monitor_commit" "$script_root"` must pass. If it fails, leave the job paused, install the reviewed pair under approval, and run the check again.
 
-For an existing job, install the validated catalog at a new commit-addressed snapshot path under the dedicated script directory and recheck the installed bytes with `check_catalog`. Keep the previous snapshot intact. Confirm the approved job's current workdir and schedule again. Pause the job, check for an in-flight occurrence, and use `hermes_profile cron edit "$job_id" --workdir "$new_snapshot_root"` after any in-flight occurrence finishes. Re-read the job, check the actual configured workdir with `check_catalog` and the deployed code as above, then resume. Confirm the next occurrence and preserve the existing script, interpreter, `no_agent` mode, Matrix delivery and failure routes, response formatting, cadence, time zone, grace window and timeout.
+For an existing job, install the validated catalog at a new commit-addressed snapshot path under the dedicated script directory and recheck the installed bytes with `check_catalog`. Keep the previous snapshot intact. Confirm the approved job's current workdir and schedule again. Pause the job, check for an in-flight occurrence, and use `hermes_profile cron edit "$job_id" --workdir "$new_snapshot_root"` after any in-flight occurrence finishes. Re-read the job, check the actual configured workdir with `check_catalog` and the deployed code with `check_monitor`, then resume only if both pass. Confirm the next occurrence and preserve the existing script, interpreter, `no_agent` mode, Matrix delivery and failure routes, response formatting, cadence, time zone, grace window and timeout.
 
 For initial deployment only, use a new dedicated script directory and the verified scratch files from staging.
 
@@ -240,10 +240,11 @@ hermes_profile cron list --all
 After reviewing the paused job, set `job_id` and resume it.
 
 ```sh
+check_monitor "$monitor_commit" "$script_root" &&
 hermes_profile cron resume "$job_id"
 hermes_profile cron list --all
 ```
 
 Verify the next natural occurrence from the scheduler's execution record. Record the job ID, scheduled time and actual outcome, recheck the configured workdir and blob, and confirm that the next occurrence follows the existing cadence. A healthy run is silent, so use the scheduler's completed-run evidence to verify it. If the run emitted a diagnostic, check delivery through the configured lane and record any failure. Keep verification pending if the occurrence was missed or its outcome is unavailable.
 
-Rollback is `hermes_profile cron pause "$job_id"` followed by `hermes_profile cron list --all` to confirm the paused state. Check separately for an already-running occurrence. For a catalog rollback, pause, edit the workdir back to the prior reviewed snapshot and verify it before any approved resume. Update the recorded channel coverage after rollback.
+Rollback is `hermes_profile cron pause "$job_id"` followed by `hermes_profile cron list --all` to confirm the paused state. Check separately for an already-running occurrence. For a catalog rollback, pause, edit the workdir back to the prior reviewed snapshot and verify it with `check_catalog`. A workdir change leaves the deployed scripts in place, so `check_monitor` must also pass before any approved resume. Set `monitor_commit` to the reviewed commit for those scripts. If the rollback also restores an earlier monitor pair, use the commit being rolled back to. Update the recorded channel coverage after rollback.
