@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Cuts a signed Ramblr release and publishes it to GitHub Releases.
+# This script records neither the build commit nor the APK digest: note `git rev-parse HEAD`
+# before running, then follow the release-owner gate in docs/model-source-monitor.md.
 #
 # WHY THIS SCRIPT EXISTS
 #

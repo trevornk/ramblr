@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Prepares signed release candidates from one verified Linux CI artifact; never publishes.
+# Once the APK publishes, check that the downloaded asset's SHA-256 matches verification.txt, then
+# use its recorded source for the release-owner gate in docs/model-source-monitor.md.
 # Usage: ./scripts/prepare-release-from-ci-artifact.sh <run-id> <output-dir> <keystore> <ks-pass-file> <alias> <expected-cert-sha256>
 set -euo pipefail
 
