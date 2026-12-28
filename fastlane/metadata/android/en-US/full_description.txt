@@ -2,7 +2,7 @@ No keyboard swap, no separate app to paste out of. Ramblr floats a single button
 
 <ul>
 <li>Tap, ramble, tap. One button everywhere; no mode switching or copy-paste.</li>
-<li>On-device dictation: once models are installed, with cloud fallback off and no saved cloud keys, your audio and dictated text are not sent anywhere.</li>
+<li>On-device dictation: once models are installed and cloud fallback is off, your audio, dictated text, and recording-time pre-warming are not sent anywhere (even with saved cloud keys).</li>
 <li>Or use cloud models: OpenAI, Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained (OpenAI by default; cleanup can resume at a recently successful step) with your own keys and no relay.</li>
 <li>Mix and match. Fast on-device transcription with cloud cleanup is also supported.</li>
 <li>Cleanup styles: Formal, Casual, Notes and lists, Email, Concise, or your own. Strips fillers, collapses self-corrections, and keeps your meaning.</li>
@@ -19,11 +19,11 @@ The accessibility service handles the floating control and enabled Android short
 <li><b>Model downloads.</b> Start at github.com or huggingface.co and may redirect to asset/CDN hosts; verified by pinned SHA-256 before install. Models download only when picked; local transcription also fetches Silero VAD (~644 KB) if missing.</li>
 <li><b>Optional cloud transcription and cleanup.</b> Only if enabled with your own API key. Requests go directly from your phone to OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, or a custom OpenAI-compatible endpoint — no Ramblr server in between.</li>
 <li><b>Cloud model list.</b> Opening the catalog refreshes gist.githubusercontent.com if uncached or a day old (failed attempts retry after 5 min); uses cache when available, else bundled. No API key or user data sent.</li>
-<li><b>Connection pre-warming.</b> Recording can send HTTPS HEAD / to cloud hosts with saved keys, even on-device (cleanup-only hosts skipped when cloud cleanup is off). No audio, transcript, or API key; hosts see your IP and may redirect.</li>
+<li><b>Connection pre-warming.</b> Recording sends HTTPS HEAD / only to enabled, keyed cloud hosts this dictation can call (cloud/fallback transcription; cloud cleanup when AI cleanup is on and not Verbatim; consented cloud translation when set and not Verbatim). No audio, transcript, or API key; hosts see your IP and may redirect.</li>
 </ul>
 
 There is no analytics, telemetry, crash reporting, or advertising. This F-Droid build contains no update checker; updates come from F-Droid.
 
-<b>Privacy:</b> once models are installed, pairing local transcription with local cleanup (with cloud fallback off and no saved cloud keys) keeps audio, text, and pre-warming off the network. There is no backend; cloud requests go directly to your chosen provider with your own API key.
+<b>Privacy:</b> once models are installed, pairing local transcription with local cleanup (with cloud fallback off) keeps audio, text, and pre-warming off the network even with saved cloud keys. There is no backend; cloud requests go directly to your chosen provider with your own API key.
 
 <b>On-device model licensing:</b> the default cleanup model (Mumble Cleanup 2-Stage, Qwen2.5-0.5B fine-tune) is Apache-2.0. Optional alternatives LFM2.5-350M (cleanup) and Parakeet Unified 0.6B (transcription) have non-free licenses and require explicit consent before download. The default transcription models are freely licensed (CC-BY-4.0 / CC-BY-SA-4.0), and Ramblr itself is GPLv3. Models are never bundled in the app.

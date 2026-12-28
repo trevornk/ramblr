@@ -22,8 +22,9 @@ If optional cleanup (or translation) is also enabled while local mode is selecte
 providers" below) to fix grammar, punctuation, and clarity — unless cleanup is configured as
 fully on-device, in which case cleanup does not send text off the device — though audio can still
 go to the cloud if cloud fallback is on and the local recognizer is unavailable (translation always
-needs a cloud provider). The Speech recognition and AI cleanup settings can show a one-time confirmation
-naming the cloud host. The Mix and match switches apply routing changes immediately. With local
+needs a cloud provider). The Speech recognition, AI cleanup, and Cloud providers (Mix and match)
+settings show a one-time confirmation naming all configured cloud host(s) before combining on-device
+transcription with cloud cleanup (when AI cleanup is on). With local
 transcription and cloud cleanup enabled, transcript text may be sent to the configured cloud
 providers. **Settings → AI cleanup** shows the active provider label and model, and
 **Settings → Advanced → Cloud provider chain** shows every configured provider and custom base URL.
@@ -103,7 +104,7 @@ The possible destinations are:
 - **Fully on-device** — cleanup runs against a small language model downloaded to the phone. A
   configuration whose only step(s) are on-device sends no audio or transcript text off the device
   when combined with local transcription and cloud fallback off (see "Other network connections"
-  for model downloads and saved-key pre-warming).
+  for model downloads and connection pre-warming).
 
 Alongside the transcribed text, cloud cleanup and translation requests send the selected style's
 system prompt (built-in or custom) and include your **personal vocabulary** when the prompt contains
@@ -118,8 +119,9 @@ sent to providers.
 Translation (for dictation or selected text) uses the same configured cloud cleanup providers only
 — never an on-device model.
 
-The Speech recognition and AI cleanup settings can show a one-time confirmation naming the first
-cloud host in your chain; the Mix and match switches apply routing changes immediately. **Settings
+The Speech recognition, AI cleanup, and Cloud providers (Mix and match) settings show a one-time
+confirmation naming all configured cloud host(s) in your chain before combining on-device
+transcription with cloud cleanup (when AI cleanup is on). **Settings
 → AI cleanup** shows the active provider label and model, and **Settings → Cloud providers** /
 **Settings → Advanced → Cloud provider chain** shows every configured provider and custom base URL.
 If **Fall back to on-device if cloud fails** (on by default) is enabled and a local cleanup model
@@ -155,10 +157,14 @@ requests:
   `api.github.com/repos/trevornk/ramblr/releases/latest` every 6 hours by default (notifications
   on by default; optional auto-install off by default, downloads the release APK from GitHub and
   verifies its SHA-256). The `storefront` build used by F-Droid does not contain self-update code.
-- **Connection pre-warming.** Starting a recording can send an HTTPS `HEAD /` to cloud hosts with
-  saved keys, even for an on-device dictation (cleanup-only hosts are skipped when cloud cleanup is
-  disabled). These requests carry no audio, transcript, or API key. The hosts can see the
-  connection's IP address and may redirect it.
+- **Connection pre-warming.** Starting a recording sends an HTTPS `HEAD /` only to enabled,
+  configured cloud hosts with saved keys that the current dictation can actually call: transcription
+  hosts when cloud transcription is on (or when on-device transcription has cloud fallback enabled),
+  cleanup hosts when AI cleanup and cloud cleanup are on with a non-Verbatim style, and eligible
+  cloud translation hosts when a translation target is set with a non-Verbatim style and consent
+  granted (even if AI cleanup is off). Fully on-device dictation with cloud fallback off and cloud
+  cleanup off does not pre-warm cloud hosts, even if cloud keys are saved. These requests carry no
+  audio, transcript, or API key. The hosts can see the connection's IP address and may redirect it.
 
 ## Dictation history
 
