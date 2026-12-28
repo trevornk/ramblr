@@ -21,12 +21,14 @@ object CleanupDestination {
     fun firstCloudTranscription(chain: ProviderChain): ProviderChainEntry? =
         chain.capableEntriesFor(needsTranscription = true).firstOrNull { it.kind != ProviderKind.LOCAL }
 
-    /** Network host cloud cleanup would contact for [entry], e.g. "api.openai.com". */
+    /** Network host cloud cleanup would contact for [entry], e.g. "api.openai.com".
+     *  Only OpenAI-compatible entries honor [ProviderChainEntry.baseUrlOverride] in the real
+     *  cleanup/transcription clients; other kinds always call their fixed endpoint. */
     fun hostFor(entry: ProviderChainEntry): String = when (entry.kind) {
         ProviderKind.OPENAI -> PostProcessor.destinationHost(entry.baseUrlOverride ?: PostProcessor.DEFAULT_BASE_URL)
-        ProviderKind.GEMINI -> PostProcessor.destinationHost(entry.baseUrlOverride ?: GeminiCleanupProvider.BASE_URL)
-        ProviderKind.ANTHROPIC -> PostProcessor.destinationHost(entry.baseUrlOverride ?: AnthropicCleanupProvider.BASE_URL)
-        ProviderKind.OMNIROUTE -> PostProcessor.destinationHost(entry.baseUrlOverride ?: OmniRoute.BASE_URL)
+        ProviderKind.GEMINI -> PostProcessor.destinationHost(GeminiCleanupProvider.BASE_URL)
+        ProviderKind.ANTHROPIC -> PostProcessor.destinationHost(AnthropicCleanupProvider.BASE_URL)
+        ProviderKind.OMNIROUTE -> PostProcessor.destinationHost(OmniRoute.BASE_URL)
         ProviderKind.LOCAL -> "your device"
     }
 
@@ -38,11 +40,6 @@ object CleanupDestination {
         ProviderKind.OMNIROUTE -> "OmniRoute"
         ProviderKind.LOCAL -> "on-device"
     }
-
-    /** Host to name in the "cleanup sends text off-device" consent for [chain]; falls back to the
-     *  OpenAI default the Cloud switch would seed when no cloud entry exists yet. */
-    fun consentHost(chain: ProviderChain): String =
-        firstCloudEntry(chain)?.let { hostFor(it) } ?: PostProcessor.destinationHost(PostProcessor.DEFAULT_BASE_URL)
 
     /** All distinct network hosts cloud cleanup may contact in [chain], in failover order
      *  (skipping LOCAL, disabled, and cleanup-opted-out entries via [ProviderChain.capableEntriesFor]). */

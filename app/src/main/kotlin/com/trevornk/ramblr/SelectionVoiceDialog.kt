@@ -57,7 +57,7 @@ internal class SelectionVoiceDialog(
 
     private fun showConsent(hosts: List<String>) {
         val summary = if (hosts.isEmpty()) {
-            CleanupDestination.consentHost(readyChain ?: ProviderChain(emptyList()))
+            CleanupDestination.consentHostsSummary(readyChain ?: ProviderChain(emptyList()))
         } else {
             hosts.joinToString(", ")
         }

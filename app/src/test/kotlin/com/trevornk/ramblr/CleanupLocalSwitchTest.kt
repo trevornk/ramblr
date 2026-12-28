@@ -1,13 +1,17 @@
 package com.trevornk.ramblr
 
+import android.app.AlertDialog
 import android.app.Application
 import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import androidx.work.WorkInfo
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.radiobutton.MaterialRadioButton
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -16,6 +20,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.UUID
@@ -148,5 +154,199 @@ class CleanupLocalSwitchTest {
         assertEquals(chain, ProviderChainStore.load(app))
         assertTrue(cleanupSwitch.isChecked)
         assertEquals(0, ShadowToast.shownToastCount())
+    }
+
+    private fun CleanupActivity.radioFor(label: String): MaterialRadioButton {
+        val matches = arrayListOf<View>()
+        window.decorView.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT)
+        val title = matches.single { (it as? TextView)?.text == label }
+        val row = title.parent.parent as ViewGroup
+        return row.getChildAt(1) as MaterialRadioButton
+    }
+
+    @Test fun `selecting Cloud from local speech and AI cleanup on declines cleanly without seeding OpenAI`() {
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .apply()
+        CloudFeatureToggle.setCleanupEnabled(app, false)
+        val localOnly = ProviderChain(listOf(ProviderChainEntry(ProviderKind.LOCAL, model.archive)))
+        ProviderChainStore.save(app, localOnly)
+        val activity = launch()
+
+        activity.onSelectSimpleCleanup(SimpleCleanupChoice.CLOUD)
+
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull("consent dialog must be shown", dialog)
+        val message = dialog.findViewById<TextView>(android.R.id.message).text.toString()
+        assertTrue("must name default OpenAI host: $message", message.contains("api.openai.com"))
+        // Not mutated before user answers.
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+        assertEquals(localOnly, ProviderChainStore.load(app))
+
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+        assertFalse(prefs.getBoolean("local_cleanup_consent_seen", false))
+        assertEquals("must not seed OpenAI on decline", localOnly, ProviderChainStore.load(app))
+        assertTrue(activity.radioFor("Local").isChecked)
+        assertFalse(activity.radioFor("Cloud").isChecked)
+    }
+
+    @Test fun `selecting Cloud confirms consent, lists all failover hosts, seeds OpenAI only when missing, and enables cloud`() {
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .apply()
+        CloudFeatureToggle.setCleanupEnabled(app, false)
+        val multiChain = ProviderChain(
+            listOf(
+                ProviderChainEntry(ProviderKind.GEMINI, "gemini-2.5-flash"),
+                ProviderChainEntry(ProviderKind.ANTHROPIC, "claude-haiku-4-5"),
+                ProviderChainEntry(ProviderKind.LOCAL, model.archive),
+            )
+        )
+        ProviderChainStore.save(app, multiChain)
+        val activity = launch()
+
+        activity.onSelectSimpleCleanup(SimpleCleanupChoice.CLOUD)
+
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull("consent dialog must be shown", dialog)
+        val message = dialog.findViewById<TextView>(android.R.id.message).text.toString()
+        assertTrue(
+            "must name all failover hosts: $message",
+            message.contains("generativelanguage.googleapis.com, api.anthropic.com"),
+        )
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        ShadowLooper.idleMainLooper()
+
+        assertTrue(CloudFeatureToggle.cleanupEnabled(app))
+        assertTrue(prefs.getBoolean("local_cleanup_consent_seen", false))
+        assertEquals(multiChain, ProviderChainStore.load(app))
+        assertTrue(activity.radioFor("Cloud").isChecked)
+        assertFalse(activity.radioFor("Local").isChecked)
+    }
+
+    @Test fun `selecting Cloud when chain is local-only seeds OpenAI only after consent`() {
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .apply()
+        CloudFeatureToggle.setCleanupEnabled(app, false)
+        val localOnly = ProviderChain(listOf(ProviderChainEntry(ProviderKind.LOCAL, model.archive)))
+        ProviderChainStore.save(app, localOnly)
+        val activity = launch()
+
+        activity.onSelectSimpleCleanup(SimpleCleanupChoice.CLOUD)
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull(dialog)
+        assertEquals(localOnly, ProviderChainStore.load(app))
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        ShadowLooper.idleMainLooper()
+
+        assertTrue(CloudFeatureToggle.cleanupEnabled(app))
+        assertTrue(prefs.getBoolean("local_cleanup_consent_seen", false))
+        assertTrue(ProviderChainStore.load(app).entries.any { it.kind == ProviderKind.OPENAI })
+    }
+
+    @Test fun `deleting active local cleanup model with unconsented cloud fallback prompts and decline turns cleanup off`() {
+        installModel(model)
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "o1")
+        val anthropic = ProviderChainEntry(ProviderKind.ANTHROPIC, "claude-haiku-4-5", id = "a1")
+        ProviderChainStore.save(app, ProviderChain(listOf(openai, anthropic, ProviderChainEntry(ProviderKind.LOCAL, model.archive))))
+        ProviderCredentialStore.set(app, openai, "sk-test")
+        CloudFeatureToggle.setCleanupEnabled(app, false)
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .putString("local_cleanup_model_name", model.archive)
+            .apply()
+        val activity = launch()
+
+        activity.deleteCleanupModel(model) { complete ->
+            ModelDownloader.modelDir(app, model).deleteRecursively()
+            complete(Result.success(Unit))
+        }
+
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull("consent dialog must be shown", dialog)
+        val message = dialog.findViewById<TextView>(android.R.id.message).text.toString()
+        assertTrue("must name all failover hosts: $message", message.contains("api.openai.com, api.anthropic.com"))
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(prefs.getBoolean("use_post_processing", true))
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+        assertFalse(prefs.getBoolean("local_cleanup_consent_seen", false))
+    }
+
+    @Test fun `deleting active local cleanup model with unconsented cloud fallback switches to cloud on confirm`() {
+        installModel(model)
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "o1")
+        ProviderChainStore.save(app, ProviderChain(listOf(openai, ProviderChainEntry(ProviderKind.LOCAL, model.archive))))
+        ProviderCredentialStore.set(app, openai, "sk-test")
+        CloudFeatureToggle.setCleanupEnabled(app, false)
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .putString("local_cleanup_model_name", model.archive)
+            .apply()
+        val activity = launch()
+
+        activity.deleteCleanupModel(model) { complete ->
+            ModelDownloader.modelDir(app, model).deleteRecursively()
+            complete(Result.success(Unit))
+        }
+
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull("consent dialog must be shown", dialog)
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        ShadowLooper.idleMainLooper()
+
+        assertTrue(prefs.getBoolean("use_post_processing", false))
+        assertTrue(CloudFeatureToggle.cleanupEnabled(app))
+        assertTrue(prefs.getBoolean("local_cleanup_consent_seen", false))
+    }
+
+    @Test fun `deleting active local cleanup model after finish turns cleanup off instead of switching unconsented`() {
+        installModel(model)
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "o1")
+        ProviderChainStore.save(app, ProviderChain(listOf(openai, ProviderChainEntry(ProviderKind.LOCAL, model.archive))))
+        ProviderCredentialStore.set(app, openai, "sk-test")
+        CloudFeatureToggle.setCleanupEnabled(app, false)
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .putString("local_cleanup_model_name", model.archive)
+            .apply()
+        val activity = launch()
+
+        lateinit var complete: (Result<Unit>) -> Unit
+        activity.deleteCleanupModel(model) { complete = it }
+        activity.finish()
+        ModelDownloader.modelDir(app, model).deleteRecursively()
+        complete(Result.success(Unit))
+
+        assertFalse(prefs.getBoolean("use_post_processing", true))
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+        assertFalse(prefs.getBoolean("local_cleanup_consent_seen", false))
     }
 }

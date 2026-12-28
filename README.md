@@ -16,8 +16,8 @@ already typing in. No keyboard swap, no separate transcript window, no copy-past
 
 - **Tap, ramble, tap.** One button, everywhere. No mode switching, no transcript to copy-paste.
 - **On-device dictation if you want it.** On-device transcription *and* on-device cleanup — once
-  models are installed, with cloud fallback off and no saved cloud keys, your audio and dictated
-  text are not sent anywhere.
+  models are installed and with cloud fallback off, your audio, dictated text, and recording-time
+  pre-warming are not sent anywhere (even if cloud keys are saved).
 - **Or route it through the best cloud models.** OpenAI, Gemini, Groq, OpenRouter, or any
   OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained in
   whatever fallback order you configure, with your own API keys and no relay server in between.
@@ -168,8 +168,9 @@ Ramblr never reads your screen to make it work.
 
    A **Private** (fully offline) row is shown but unavailable as a preset. You can still
    run fully offline by hand under **Advanced**: turn off cloud transcription in Speech
-   recognition and choose **Local** under AI cleanup. Anything the presets don't cover is a manual
-   setting under **Advanced**.
+   recognition, turn off **Fall back to cloud if on-device fails** and **Mix and match → Cleanup**
+   under Cloud providers, and choose **Local** (or turn cleanup off) under AI cleanup. Anything the
+   presets don't cover is a manual setting under **Advanced**.
 4. **Download a model** (Settings → Speech recognition) if you want on-device transcription, **or
    add an API key** (Settings → Cloud providers) for cloud transcription or cleanup.
 
@@ -200,7 +201,7 @@ a perfectly normal setup.
 
 | Provider | Transcription | Cleanup | Notes |
 |---|:---:|:---:|---|
-| **Local (on-device)** | ✅ | ✅ | sherpa-onnx STT + llama.cpp cleanup. No key, no network, always available as the floor under every chain. |
+| **Local (on-device)** | ✅ | ✅ | sherpa-onnx STT + llama.cpp cleanup. No key, no network; acts as the fallback floor when the chain includes an on-device entry. |
 | **OpenAI** | ✅ | ✅ | `gpt-transcribe` for audio (older `whisper-1` and `gpt-4o-*-transcribe` entries on OpenAI's own endpoint are migrated to it, since OpenAI retires them on 2027-02-26); GPT-5.6 Luna by default for cleanup. |
 | **Gemini** | ✅ | ✅ | `gemini-transcribe-1` (Google's dedicated transcription model, via the Interactions API) by default for batch transcription; Gemini 3.5 Flash-Lite for cleanup. |
 | **Anthropic** | — | ✅ | Cleanup only; the API has no audio-input capability. |
@@ -213,9 +214,9 @@ Each provider entry keeps its own API key and its own "use for transcription" / 
 switches, so one chain can send audio to one provider and text to another (Settings → Advanced →
 Cloud provider chain). You can also type a custom model id there; those are untested.
 
-Once models are installed, pair local transcription with local cleanup (with cloud fallback off and
-no saved cloud keys) and dictation audio and text are not sent anywhere. Other connections and
-Android backup are covered in [PRIVACY.md](PRIVACY.md). In every cloud
+Once models are installed, pair local transcription with local cleanup (with cloud fallback off)
+and dictation audio, text, and recording-time pre-warming are not sent anywhere, even if cloud keys
+are saved. Other connections and Android backup are covered in [PRIVACY.md](PRIVACY.md). In every cloud
 mode, requests go straight from your phone to the provider with your own key — there is no relay
 server in the middle. I don't run a backend for this app.
 

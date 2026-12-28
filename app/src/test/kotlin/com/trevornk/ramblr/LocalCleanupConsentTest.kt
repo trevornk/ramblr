@@ -32,4 +32,15 @@ class LocalCleanupConsentTest {
     @Test fun `does not prompt when cleanup runs fully on-device`() {
         assertFalse(LocalCleanupConsent.shouldPrompt(useLocal = true, usePostProcessing = true, hasConsented = false, cleanupIsLocalOnly = true))
     }
+
+    @Test fun `dialog message discloses cloud fallback when enabled`() {
+        val off = localCleanupConsentMessage("api.openai.com", allowCloudFallback = false, actionQuestion = "Enable?")
+        assertTrue(off.contains("keeps audio on your phone"))
+        assertFalse(off.contains("cloud fallback is on"))
+
+        val on = localCleanupConsentMessage("api.openai.com, api.anthropic.com", allowCloudFallback = true, actionQuestion = "Enable?")
+        assertTrue(on.contains("normally keeps audio on your phone"))
+        assertTrue(on.contains("cloud fallback is on"))
+        assertTrue(on.contains("api.openai.com, api.anthropic.com"))
+    }
 }

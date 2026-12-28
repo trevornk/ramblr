@@ -317,10 +317,10 @@ class ProcessTextActivity : Activity() {
     }
 
     private fun askTranslationConsent(request: ProcessTextRequest, language: TranslationLanguage) {
-        val host = KeyboardTranslationReadiness.consentHost(this)
+        val hosts = KeyboardTranslationReadiness.consentHosts(this)
         pickerDialog = android.app.AlertDialog.Builder(this)
-            .setTitle(getString(R.string.ime_translate_consent_title, host))
-            .setMessage(getString(R.string.process_text_translate_consent_body, host))
+            .setTitle(getString(R.string.ime_translate_consent_title, hosts))
+            .setMessage(getString(R.string.process_text_translate_consent_body, hosts))
             .setPositiveButton(R.string.ime_translate_consent_allow) { _, _ ->
                 KeyboardTranslationReadiness.grantConsent(this)
                 startTranslation(request, language)

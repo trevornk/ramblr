@@ -53,7 +53,7 @@ class NetworkClientsTest {
         )
         clients.forEach { assertTrue("Happy Eyeballs must be enabled", it.fastFallback) }
         assertEquals(10_000, NetworkClients.shared.connectTimeoutMillis)
-        assertSame(NetworkClients.shared, NetworkWarmup.client)
+        assertSame(NetworkClients.noRedirects, NetworkWarmup.client)
     }
 
     @Test(timeout = 15_000) fun `blackholed first DNS route falls back well before the connect timeout`() {

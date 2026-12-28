@@ -38,8 +38,81 @@ import okhttp3.Request
  * a key; gating on that costs those users nothing and makes the opted-out case silent.
  */
 object NetworkWarmup {
-    // Reuse the shared pool and its fastFallback=true policy (#363).
-    internal val client get() = NetworkClients.shared
+    // Reuse the shared pool, fastFallback=true (#363), and refuse redirects so HEAD / never follows to another host.
+    internal val client get() = NetworkClients.noRedirects
+
+    /**
+     * Mode- and feature-aware pre-warm selection for [DictationRuntime]: only returns hosts that
+     * the upcoming dictation could actually call, gated on credentials:
+     * - Transcription hosts: only when [useLocalTranscription] is false, or when
+     *   [allowCloudFallback] is on. Uses [ProviderChainRuntime.transcriptionCandidates] with
+     *   [allowLocalFallback] just like `transcribeApi`.
+     * - Cloud Live transcription: when [cloudLiveAllowed] is true (matching
+     *   [CloudLiveWiring.isLiveAllowed]), warms [GeminiCloudLiveTranscriptionClient.GEMINI_HOST]
+     *   even if no chain entry is opted in for batch transcription.
+     * - Cleanup hosts: only when [postProcessingEnabled] is true, [styleIntent] is not
+     *   [CleanupStyleIntent.VERBATIM], and [cloudCleanupEnabled] is on (via
+     *   [ProviderChainRuntime.effectiveChainForCleanup] and [ProviderChain.capableEntriesFor]).
+     *   Uses [hasCleanupCredential] to match [CleanupWaterfallExecutor]'s legacy-key fallback,
+     *   except for non-translation single-OpenAI chains which pre-flight with [hasCredential].
+     * - Translation hosts: when [translationTarget] is non-null, [styleIntent] is not
+     *   [CleanupStyleIntent.VERBATIM], and [KeyboardTranslationRouting.route] returns
+     *   [KeyboardTranslationRouting.Route.Cloud] (using the same effective cleanup chain,
+     *   [translationConsentMissing], and [hasCleanupCredential] as the real call site in
+     *   [DictationRuntime]), warms that chain's hosts even when [postProcessingEnabled] is false.
+     *   When translation routes to cloud, it replaces the cleanup chain for that dictation.
+     */
+    internal fun hostsToWarmForDictation(
+        chain: ProviderChain,
+        useLocalTranscription: Boolean,
+        allowCloudFallback: Boolean,
+        allowLocalFallback: Boolean,
+        postProcessingEnabled: Boolean,
+        cloudCleanupEnabled: Boolean,
+        styleIntent: CleanupStyleIntent,
+        translationTarget: String?,
+        translationConsentMissing: Boolean,
+        hasCredential: (ProviderChainEntry) -> Boolean,
+        hasCleanupCredential: (ProviderChainEntry) -> Boolean = hasCredential,
+        cloudLiveAllowed: Boolean = false,
+    ): Set<String> {
+        val transcriptionCandidates = if (!useLocalTranscription || allowCloudFallback) {
+            ProviderChainRuntime.transcriptionCandidates(chain, allowLocalFallback)
+        } else {
+            emptyList()
+        }
+        val effectiveCleanupChain = ProviderChainRuntime.effectiveChainForCleanup(
+            chain, cloudCleanupEnabled, allowLocalFallback,
+        )
+        val translationChain = if (translationTarget != null && styleIntent != CleanupStyleIntent.VERBATIM) {
+            val route = KeyboardTranslationRouting.route(
+                target = translationTarget,
+                effectiveChain = effectiveCleanupChain,
+                consentMissing = translationConsentMissing,
+                hasCredential = hasCleanupCredential,
+            )
+            (route as? KeyboardTranslationRouting.Route.Cloud)?.chain ?: ProviderChain(emptyList())
+        } else {
+            ProviderChain(emptyList())
+        }
+        val usingTranslation = translationChain.entries.isNotEmpty()
+        val cleanupChain = when {
+            usingTranslation -> translationChain
+            postProcessingEnabled && styleIntent != CleanupStyleIntent.VERBATIM ->
+                ProviderChain(effectiveCleanupChain.capableEntriesFor(needsTranscription = false))
+            else -> ProviderChain(emptyList())
+        }
+        // Single-OpenAI non-translation cleanup pre-flights with getOrLegacy before calling the executor.
+        val cleanupCredCheck = if (!usingTranslation && ProviderChainRuntime.isSingleOpenAiCleanup(cleanupChain)) {
+            hasCredential
+        } else {
+            hasCleanupCredential
+        }
+        val transcriptionHosts = hostsToWarm(transcriptionCandidates, ProviderChain(emptyList()), hasCredential)
+        val cleanupHosts = hostsToWarm(emptyList(), cleanupChain, cleanupCredCheck)
+        val liveHosts = if (cloudLiveAllowed) setOf(GeminiCloudLiveTranscriptionClient.GEMINI_HOST) else emptySet()
+        return transcriptionHosts + cleanupHosts + liveHosts
+    }
 
     /**
      * Distinct hostnames the upcoming dictation might actually call, derived from the same
@@ -67,21 +140,17 @@ object NetworkWarmup {
             .toSet()
     }
 
-    private fun hostFor(entry: ProviderChainEntry): String? {
-        entry.baseUrlOverride?.let { override ->
-            return override.toHttpUrlOrNullHost()
-        }
-        return when (entry.kind) {
-            ProviderKind.OPENAI -> "api.openai.com"
-            ProviderKind.ANTHROPIC -> "api.anthropic.com"
-            ProviderKind.GEMINI -> "generativelanguage.googleapis.com"
-            // #110: unlike the other cloud providers there's no universal default host to guess
-            // at -- OmniRoute is a self-hosted gateway -- but when a dev has configured one via
-            // local.properties (see OmniRoute's kdoc), OmniRoute.BASE_URL is that real,
-            // build-time-known host and should be warmed exactly like everyone else's.
-            ProviderKind.OMNIROUTE -> if (OmniRoute.isConfigured) OmniRoute.BASE_URL.toHttpUrlOrNullHost() else null
-            ProviderKind.LOCAL -> null
-        }
+    private fun hostFor(entry: ProviderChainEntry): String? = when (entry.kind) {
+        // Only OpenAI-compatible entries honor baseUrlOverride in the real clients.
+        ProviderKind.OPENAI -> (entry.baseUrlOverride?.ifBlank { null } ?: PostProcessor.DEFAULT_BASE_URL).toHttpUrlOrNullHost()
+        ProviderKind.ANTHROPIC -> "api.anthropic.com"
+        ProviderKind.GEMINI -> "generativelanguage.googleapis.com"
+        // #110: unlike the other cloud providers there's no universal default host to guess
+        // at -- OmniRoute is a self-hosted gateway -- but when a dev has configured one via
+        // local.properties (see OmniRoute's kdoc), OmniRoute.BASE_URL is that real,
+        // build-time-known host and should be warmed exactly like everyone else's.
+        ProviderKind.OMNIROUTE -> if (OmniRoute.isConfigured) OmniRoute.BASE_URL.toHttpUrlOrNullHost() else null
+        ProviderKind.LOCAL -> null
     }
 
     private fun String.toHttpUrlOrNullHost(): String? =

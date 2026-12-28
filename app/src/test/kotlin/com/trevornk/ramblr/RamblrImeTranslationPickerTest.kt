@@ -159,6 +159,9 @@ class RamblrImeTranslationPickerTest {
 
     @Test fun `a first translation asks for the off-device consent inside the panel`() {
         prefs().edit().putBoolean("local_cleanup_consent_seen", false).putBoolean("use_local", true).apply()
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", id = "o1")
+        ProviderChainStore.save(app, ProviderChain(listOf(openai)))
+        ProviderCredentialStore.set(app, openai, "k")
         val (_, root) = panel()
         root.chip().performClick()
 
@@ -175,6 +178,17 @@ class RamblrImeTranslationPickerTest {
         root.textView("Allow").performClick()
         assertEquals("de", KeyboardTranslation.target(app)?.code)
         assertTrue(prefs().getBoolean("local_cleanup_consent_seen", false))
+    }
+
+    @Test fun `a first translation without a cloud key does not prompt for consent`() {
+        prefs().edit().putBoolean("local_cleanup_consent_seen", false).putBoolean("use_local", true).apply()
+        ProviderChainStore.save(app, ProviderChain(listOf(ProviderChainEntry(ProviderKind.LOCAL, "m"))))
+        val (_, root) = panel()
+        root.chip().performClick()
+
+        root.textView("Deutsch").performClick()
+        assertFalse(root.all().filterIsInstance<TextView>().any { it.visibility == View.VISIBLE && it.text.toString().startsWith("Send text to") })
+        assertFalse(prefs().getBoolean("local_cleanup_consent_seen", false))
     }
 
     @Test fun `a language dropped in Settings stops translating and the chip says so`() {

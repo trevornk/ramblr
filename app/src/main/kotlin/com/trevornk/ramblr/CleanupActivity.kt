@@ -328,24 +328,22 @@ class CleanupActivity : BaseSettingsActivity() {
             refresh()
         }
 
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Cleanup sends text off-device")
-            .setMessage(
-                "Local transcription keeps audio on your phone, but cleanup sends the " +
-                    "transcribed text to ${CleanupDestination.consentHost(ProviderChainStore.load(this))} to fix " +
-                    "grammar and punctuation. Enable cleanup anyway?"
-            )
-            .setPositiveButton("Enable cleanup") { _, _ ->
+        showLocalCleanupConsentDialog(
+            context = this,
+            chain = ProviderChainStore.load(this),
+            actionQuestion = "Enable cleanup anyway?",
+            positiveLabel = "Enable cleanup",
+            negativeLabel = "Keep cleanup off",
+            onConfirm = {
                 prefs().edit()
                     .putBoolean("use_local", useLocal)
                     .putBoolean("use_post_processing", true)
                     .putBoolean(KEY_LOCAL_CLEANUP_CONSENT, true)
                     .apply()
                 refresh()
-            }
-            .setNegativeButton("Keep cleanup off") { _, _ -> declineCleanup() }
-            .setOnCancelListener { declineCleanup() }
-            .show()
+            },
+            onDecline = declineCleanup,
+        )
     }
 
     /** Subtitle for the cleanup toggle, naming the actual network destination and the real provider
@@ -357,10 +355,9 @@ class CleanupActivity : BaseSettingsActivity() {
         }
         val useLocal = prefs().getBoolean("use_local", true)
         val chain = ProviderChainStore.load(this)
-        val entry = CleanupDestination.firstCloudEntry(chain)
-        val host = entry?.let { CleanupDestination.hostFor(it) } ?: CleanupDestination.consentHost(chain)
-        return if (useLocal) "Sends transcript over the network to $host, even though transcription stays on-device."
-        else "Sends transcript to $host to fix grammar and punctuation."
+        val hosts = CleanupDestination.consentHostsSummary(chain)
+        return if (useLocal) "Sends transcript over the network to $hosts, even though transcription stays on-device."
+        else "Sends transcript to $hosts to fix grammar and punctuation."
     }
 
     /** The billing half of the cleanup disclosure, shown as the row's fine print under
@@ -494,19 +491,43 @@ class CleanupActivity : BaseSettingsActivity() {
             val needsFallback = result.isSuccess && wasActive && !CloudFeatureToggle.cleanupEnabled(this) &&
                 prefs().getString(KEY_LOCAL_CLEANUP_MODEL_NAME, "") == selection
             val turnedOff = needsFallback && !canFallBackToCloud()
+            val needsConsent = needsFallback && !turnedOff && needsCloudCleanupConsent()
             if (needsFallback) {
-                if (turnedOff) {
-                    // Without a usable cloud credential, turn cleanup off (M14).
+                if (turnedOff || (needsConsent && (isFinishing || isDestroyed))) {
+                    // Without a usable cloud credential (M14), or without a live screen to ask
+                    // consent, turn cleanup off rather than switching to cloud unconsented.
                     prefs().edit().putBoolean("use_post_processing", false).apply()
-                } else {
+                } else if (!needsConsent) {
                     persistCloudCleanupSelection()
                 }
             }
             if (isFinishing || isDestroyed) return@remove
             if (turnedOff) toast("Cleanup turned off — no cloud provider configured")
-            if (needsFallback && !turnedOff) pendingLocalCleanupSelection = false
+            if (needsFallback && !turnedOff && !needsConsent) pendingLocalCleanupSelection = false
             toast(if (result.isSuccess) "${model.name} deleted" else "Couldn't delete ${model.name}")
             refresh()
+            if (needsConsent) {
+                val decline = {
+                    prefs().edit().putBoolean("use_post_processing", false).apply()
+                    refresh()
+                    refreshWaterfallDependentUi()
+                }
+                showLocalCleanupConsentDialog(
+                    context = this,
+                    chain = ProviderChainStore.load(this),
+                    actionQuestion = "Switch to cloud cleanup anyway?",
+                    positiveLabel = "Use cloud cleanup",
+                    negativeLabel = "Turn cleanup off",
+                    onConfirm = {
+                        pendingLocalCleanupSelection = false
+                        prefs().edit().putBoolean(KEY_LOCAL_CLEANUP_CONSENT, true).apply()
+                        persistCloudCleanupSelection()
+                        refresh()
+                        refreshWaterfallDependentUi()
+                    },
+                    onDecline = decline,
+                )
+            }
         }
     }
 
@@ -656,6 +677,28 @@ class CleanupActivity : BaseSettingsActivity() {
                 refresh()
             }
             SimpleCleanupChoice.CLOUD -> {
+                if (needsCloudCleanupConsent()) {
+                    val decline = {
+                        refresh()
+                        refreshWaterfallDependentUi()
+                    }
+                    showLocalCleanupConsentDialog(
+                        context = this,
+                        chain = ProviderChainStore.load(this),
+                        actionQuestion = "Enable cloud cleanup anyway?",
+                        positiveLabel = "Enable cloud cleanup",
+                        negativeLabel = "Cancel",
+                        onConfirm = {
+                            pendingLocalCleanupSelection = false
+                            prefs().edit().putBoolean(KEY_LOCAL_CLEANUP_CONSENT, true).apply()
+                            persistCloudCleanupSelection()
+                            refresh()
+                            refreshWaterfallDependentUi()
+                        },
+                        onDecline = decline,
+                    )
+                    return
+                }
                 pendingLocalCleanupSelection = false
                 persistCloudCleanupSelection()
                 refresh()
@@ -663,6 +706,13 @@ class CleanupActivity : BaseSettingsActivity() {
         }
         refreshWaterfallDependentUi()
     }
+
+    private fun needsCloudCleanupConsent(): Boolean = LocalCleanupConsent.shouldPrompt(
+        useLocal = prefs().getBoolean("use_local", true),
+        usePostProcessing = PostProcessingToggle.isEnabled(this),
+        hasConsented = prefs().getBoolean(KEY_LOCAL_CLEANUP_CONSENT, false),
+        cleanupIsLocalOnly = false,
+    )
 
     private fun persistCloudCleanupSelection() {
         // Seed the default only when the user's chain has no cloud-capable entry.

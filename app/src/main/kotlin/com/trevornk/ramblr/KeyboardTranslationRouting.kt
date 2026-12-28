@@ -44,10 +44,10 @@ internal object KeyboardTranslationRouting {
         hasCredential: (ProviderChainEntry) -> Boolean,
     ): Route {
         if (target == null) return Route.NotRequested
-        if (consentMissing) return Route.Unavailable(Reason.CONSENT_MISSING)
         val cloudEntries = effectiveChain.capableEntriesFor(needsTranscription = false)
             .filter { it.kind != ProviderKind.LOCAL && hasCredential(it) }
         if (cloudEntries.isEmpty()) return Route.Unavailable(Reason.NO_CLOUD_PROVIDER)
+        if (consentMissing) return Route.Unavailable(Reason.CONSENT_MISSING)
         val chain = ProviderChain(cloudEntries)
         return Route.Cloud(chain, ProviderChainRuntime.cleanupWaterfallFor(chain))
     }
@@ -93,8 +93,8 @@ internal object KeyboardTranslationReadiness {
         prefs(context).edit().putBoolean(KEY_CONSENT, true).apply()
     }
 
-    /** Where the text would go, for the consent question. */
-    fun consentHost(context: Context): String = CleanupDestination.consentHost(ProviderChainStore.load(context))
+    /** Where the text would go (all distinct cloud hosts in failover order), for the consent question. */
+    fun consentHosts(context: Context): String = CleanupDestination.consentHostsSummary(ProviderChainStore.load(context))
 
     /** Mirrors the executor's lookup: the entry's own key first, else the legacy per-kind key
      *  only when [ProviderCredentialStore.canUseLegacyKey] allows it. */

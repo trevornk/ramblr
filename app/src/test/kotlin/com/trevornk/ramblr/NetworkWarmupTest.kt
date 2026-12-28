@@ -167,4 +167,305 @@ class NetworkWarmupTest {
         )
         assertEquals(setOf("configured.example.com"), hosts)
     }
+
+    // ---- Mode matrix for hostsToWarmForDictation ----
+
+    private fun fullChain() = ProviderChain(
+        listOf(
+            entry(ProviderKind.LOCAL, "local-model"),
+            entry(ProviderKind.OPENAI, "gpt-5.4-mini"),
+            entry(ProviderKind.ANTHROPIC, "claude-haiku-4-5"),
+            entry(ProviderKind.GEMINI, "gemini-2.5-flash"),
+        )
+    )
+
+    private fun hostsFor(
+        chain: ProviderChain = fullChain(),
+        useLocalTranscription: Boolean = true,
+        allowCloudFallback: Boolean = false,
+        allowLocalFallback: Boolean = true,
+        postProcessingEnabled: Boolean = false,
+        cloudCleanupEnabled: Boolean = false,
+        styleIntent: CleanupStyleIntent = CleanupStyleIntent.NATURAL,
+        translationTarget: String? = null,
+        translationConsentMissing: Boolean = false,
+        hasCredential: (ProviderChainEntry) -> Boolean = allKeysPresent,
+        hasCleanupCredential: (ProviderChainEntry) -> Boolean = hasCredential,
+        cloudLiveAllowed: Boolean = false,
+    ): Set<String> = NetworkWarmup.hostsToWarmForDictation(
+        chain = chain,
+        useLocalTranscription = useLocalTranscription,
+        allowCloudFallback = allowCloudFallback,
+        allowLocalFallback = allowLocalFallback,
+        postProcessingEnabled = postProcessingEnabled,
+        cloudCleanupEnabled = cloudCleanupEnabled,
+        styleIntent = styleIntent,
+        translationTarget = translationTarget,
+        translationConsentMissing = translationConsentMissing,
+        hasCredential = hasCredential,
+        hasCleanupCredential = hasCleanupCredential,
+        cloudLiveAllowed = cloudLiveAllowed,
+    )
+
+    @Test fun `local mode with cleanup off and cloud fallback off warms nothing even with saved keys`() {
+        assertEquals(emptySet<String>(), hostsFor())
+    }
+
+    @Test fun `local mode with local cleanup on and cloud fallback off warms nothing even with saved keys`() {
+        assertEquals(emptySet<String>(), hostsFor(postProcessingEnabled = true, cloudCleanupEnabled = false))
+    }
+
+    @Test fun `local mode with cleanup off and cloud fallback on warms only transcription hosts`() {
+        // Anthropic is cleanup-only and must not be warmed for transcription.
+        assertEquals(
+            setOf("api.openai.com", "generativelanguage.googleapis.com"),
+            hostsFor(allowCloudFallback = true),
+        )
+    }
+
+    @Test fun `local mode with cloud cleanup on and post-processing off warms nothing`() {
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(postProcessingEnabled = false, cloudCleanupEnabled = true),
+        )
+    }
+
+    @Test fun `local mode with cloud cleanup on and post-processing on warms cleanup hosts only`() {
+        val chain = ProviderChain(
+            listOf(
+                entry(ProviderKind.LOCAL),
+                entry(ProviderKind.OPENAI, baseUrlOverride = "https://stt-only.example.com/v1").copy(useForCleanup = false),
+                entry(ProviderKind.ANTHROPIC),
+            )
+        )
+        assertEquals(
+            setOf("api.anthropic.com"),
+            hostsFor(chain = chain, postProcessingEnabled = true, cloudCleanupEnabled = true),
+        )
+    }
+
+    @Test fun `local mode with cloud cleanup on and VERBATIM style warms nothing`() {
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                styleIntent = CleanupStyleIntent.VERBATIM,
+            ),
+        )
+    }
+
+    @Test fun `cloud transcription with cleanup off warms only transcription hosts`() {
+        assertEquals(
+            setOf("api.openai.com", "generativelanguage.googleapis.com"),
+            hostsFor(useLocalTranscription = false, postProcessingEnabled = false, cloudCleanupEnabled = false),
+        )
+    }
+
+    @Test fun `cloud transcription with cloud cleanup on and post-processing on warms both`() {
+        assertEquals(
+            setOf("api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com"),
+            hostsFor(useLocalTranscription = false, postProcessingEnabled = true, cloudCleanupEnabled = true),
+        )
+    }
+
+    @Test fun `cloud transcription with local cleanup on warms only transcription hosts`() {
+        assertEquals(
+            setOf("api.openai.com", "generativelanguage.googleapis.com"),
+            hostsFor(useLocalTranscription = false, postProcessingEnabled = true, cloudCleanupEnabled = false),
+        )
+    }
+
+    @Test fun `translation warms cloud cleanup hosts even when AI cleanup is off`() {
+        assertEquals(
+            setOf("api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com"),
+            hostsFor(
+                postProcessingEnabled = false,
+                cloudCleanupEnabled = true,
+                translationTarget = "German",
+                translationConsentMissing = false,
+            ),
+        )
+    }
+
+    @Test fun `translation does not warm when style is VERBATIM`() {
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                styleIntent = CleanupStyleIntent.VERBATIM,
+                translationTarget = "German",
+                translationConsentMissing = false,
+            ),
+        )
+    }
+
+    @Test fun `translation does not warm when consent is missing and cleanup is off`() {
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                postProcessingEnabled = false,
+                cloudCleanupEnabled = true,
+                translationTarget = "German",
+                translationConsentMissing = true,
+            ),
+        )
+    }
+
+    @Test fun `translation does not warm when cloud cleanup is disabled`() {
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                postProcessingEnabled = false,
+                cloudCleanupEnabled = false,
+                translationTarget = "German",
+                translationConsentMissing = false,
+            ),
+        )
+    }
+
+    @Test fun `when translation consent is missing but cleanup is on, cleanup hosts still warm`() {
+        assertEquals(
+            setOf("api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com"),
+            hostsFor(
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                translationTarget = "German",
+                translationConsentMissing = true,
+            ),
+        )
+    }
+
+    @Test fun `disabled and opted-out entries are not warmed`() {
+        val chain = ProviderChain(
+            listOf(
+                entry(ProviderKind.OPENAI, baseUrlOverride = "https://disabled.example.com/v1").copy(enabled = false),
+                entry(ProviderKind.OPENAI, baseUrlOverride = "https://no-cleanup.example.com/v1").copy(useForCleanup = false),
+                entry(ProviderKind.OPENAI, baseUrlOverride = "https://no-stt.example.com/v1").copy(useForTranscription = false),
+            )
+        )
+        assertEquals(
+            setOf("no-stt.example.com"),
+            hostsFor(chain = chain, postProcessingEnabled = true, cloudCleanupEnabled = true),
+        )
+        assertEquals(
+            setOf("no-cleanup.example.com"),
+            hostsFor(chain = chain, useLocalTranscription = false, postProcessingEnabled = false),
+        )
+    }
+
+    @Test fun `credential gating still applies to mode-selected hosts`() {
+        assertEquals(
+            setOf("generativelanguage.googleapis.com"),
+            hostsFor(
+                useLocalTranscription = false,
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                hasCredential = { it.kind == ProviderKind.GEMINI },
+            ),
+        )
+    }
+
+    @Test fun `cloud live warms Gemini even when Gemini entry is opted out of batch transcription`() {
+        val chain = ProviderChain(
+            listOf(entry(ProviderKind.GEMINI).copy(useForTranscription = false, enabled = false))
+        )
+        assertEquals(
+            setOf("generativelanguage.googleapis.com"),
+            hostsFor(
+                chain = chain,
+                useLocalTranscription = false,
+                hasCredential = { false },
+                cloudLiveAllowed = true,
+            ),
+        )
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                chain = chain,
+                useLocalTranscription = false,
+                hasCredential = { false },
+                cloudLiveAllowed = false,
+            ),
+        )
+    }
+
+    @Test fun `cleanup and translation warm entries reachable via legacy key while transcription does not`() {
+        val gemini = entry(ProviderKind.GEMINI).copy(id = "g1")
+        val anthropic = entry(ProviderKind.ANTHROPIC).copy(id = "a1")
+        val chain = ProviderChain(listOf(gemini, anthropic))
+
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                chain = chain,
+                useLocalTranscription = false,
+                postProcessingEnabled = false,
+                cloudCleanupEnabled = false,
+                hasCredential = { false },
+                hasCleanupCredential = { true },
+            ),
+        )
+        assertEquals(
+            setOf("generativelanguage.googleapis.com", "api.anthropic.com"),
+            hostsFor(
+                chain = chain,
+                useLocalTranscription = true,
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                hasCredential = { false },
+                hasCleanupCredential = { true },
+            ),
+        )
+        assertEquals(
+            setOf("generativelanguage.googleapis.com", "api.anthropic.com"),
+            hostsFor(
+                chain = chain,
+                useLocalTranscription = true,
+                postProcessingEnabled = false,
+                cloudCleanupEnabled = true,
+                translationTarget = "German",
+                hasCredential = { false },
+                hasCleanupCredential = { true },
+            ),
+        )
+    }
+
+    @Test fun `single OpenAI non-translation cleanup matches pre-flight credential lookup`() {
+        val openai = entry(ProviderKind.OPENAI).copy(id = "o1")
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                chain = ProviderChain(listOf(openai)),
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                hasCredential = { false },
+                hasCleanupCredential = { true },
+            ),
+        )
+    }
+
+    @Test fun `baseUrlOverride is ignored for Anthropic, Gemini, and OmniRoute`() {
+        val hosts = NetworkWarmup.hostsToWarm(
+            transcriptionCandidates = listOf(entry(ProviderKind.GEMINI, baseUrlOverride = "https://ignored-g.example.com/v1")),
+            cleanupChain = ProviderChain(
+                listOf(
+                    entry(ProviderKind.ANTHROPIC, baseUrlOverride = "https://ignored-a.example.com/v1"),
+                    entry(ProviderKind.OMNIROUTE, baseUrlOverride = "https://ignored-o.example.com/v1"),
+                    entry(ProviderKind.OPENAI, baseUrlOverride = "https://honored.example.com/v1"),
+                )
+            ),
+            hasCredential = allKeysPresent,
+        )
+        val expectedOmni = if (OmniRoute.isConfigured) {
+            setOfNotNull(OmniRoute.BASE_URL.toHttpUrlOrNull()?.host)
+        } else {
+            emptySet()
+        }
+        assertEquals(
+            setOf("generativelanguage.googleapis.com", "api.anthropic.com", "honored.example.com") + expectedOmni,
+            hosts,
+        )
+    }
 }

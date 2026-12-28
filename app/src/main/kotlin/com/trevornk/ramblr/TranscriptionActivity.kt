@@ -496,24 +496,22 @@ class TranscriptionActivity : BaseSettingsActivity() {
             refresh() // no pref written, so the switch snaps back to its persisted state
         }
 
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Cleanup sends text off-device")
-            .setMessage(
-                "Local transcription keeps audio on your phone, but cleanup sends the " +
-                    "transcribed text to ${CleanupDestination.consentHost(ProviderChainStore.load(this))} to fix " +
-                    "grammar and punctuation. Switch to local transcription anyway?"
-            )
-            .setPositiveButton("Switch anyway") { _, _ ->
+        showLocalCleanupConsentDialog(
+            context = this,
+            chain = ProviderChainStore.load(this),
+            actionQuestion = "Switch to local transcription anyway?",
+            positiveLabel = "Switch anyway",
+            negativeLabel = "Cancel",
+            onConfirm = {
                 prefs().edit()
                     .putBoolean("use_local", useLocal)
                     .putBoolean("use_post_processing", true)
                     .putBoolean(KEY_LOCAL_CLEANUP_CONSENT, true)
                     .apply()
                 refresh()
-            }
-            .setNegativeButton("Cancel") { _, _ -> declineChange() }
-            .setOnCancelListener { declineChange() }
-            .show()
+            },
+            onDecline = declineChange,
+        )
     }
 
     // --- Model Rows (verbatim from MainActivity, #93) ---

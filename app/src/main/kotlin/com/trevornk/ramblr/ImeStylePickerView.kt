@@ -202,13 +202,13 @@ internal class ImeStylePickerView(
     }
 
     /** The one-time "send text off-device" question (#23), in place of the picker's body. */
-    fun showConsent(host: String) {
+    fun showConsent(hosts: String) {
         scroll.visibility = View.GONE
         translateRow.visibility = View.GONE
         translateNotice.visibility = View.GONE
         consentView.removeAllViews()
         consentView.addView(TextView(context).apply {
-            text = context.getString(R.string.ime_translate_consent_title, host)
+            text = context.getString(R.string.ime_translate_consent_title, hosts)
             textSize = 16f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(palette.onSurface)
@@ -216,7 +216,7 @@ internal class ImeStylePickerView(
             isAccessibilityHeading = true
         })
         consentView.addView(TextView(context).apply {
-            text = context.getString(R.string.ime_translate_consent_body, host)
+            text = context.getString(R.string.ime_translate_consent_body, hosts)
             textSize = 13f
             setPadding(0, dp(6), 0, dp(10))
             setTextColor(palette.onSurfaceVariant)
