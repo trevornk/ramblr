@@ -77,9 +77,13 @@ object CleanupFailureNotice {
             raw.contains("timed out") -> "model timed out"
             raw.contains("empty response") -> "model returned nothing"
             raw.contains("exceeded time budget") -> "cleanup took too long"
-            // Cloud step. Deliberately keeps the status code (actionable: 401 means a bad key)
-            // and discards the provider's error body, which is unbounded prose.
-            else -> httpStatusIn(raw)?.let { "server error $it" } ?: UNKNOWN_REASON
+            // Redirect error produced by NetworkClients.redirectMessage (never echoes Location/body).
+            // Must precede httpStatusIn so it is not collapsed to "server error 3xx".
+            else -> NetworkClients.redirectCodeIn(raw)?.let(NetworkClients::redirectMessage)
+                // Cloud step. Deliberately keeps the status code (actionable: 401 means a bad key)
+                // and discards the provider's error body, which is unbounded prose.
+                ?: httpStatusIn(raw)?.let { "server error $it" }
+                ?: UNKNOWN_REASON
         }
     }
 

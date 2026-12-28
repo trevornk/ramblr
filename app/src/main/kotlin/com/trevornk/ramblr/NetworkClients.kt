@@ -42,4 +42,30 @@ object NetworkClients {
             .followSslRedirects(false)
             .build()
     }
+
+    internal const val ALL_CLEANUP_STEPS_FAILED_PREFIX = "All cleanup steps failed: "
+    private val REDIRECT_CODE_REGEX = Regex(
+        "Redirect \\(HTTP (3\\d{2})\\): enter the final URL in Settings > Cloud providers\\. Ramblr does not follow redirects\\."
+    )
+
+    fun isRedirect(code: Int): Boolean = code in 300..399
+
+    /**
+     * Fixed user-facing error for 3xx responses on credential-bearing calls that use [noRedirects].
+     * Action first so it survives two-line toasts. Includes only the HTTP status code -- never
+     * echoes `Location` or the response body.
+     */
+    fun redirectMessage(code: Int): String =
+        "Redirect (HTTP $code): enter the final URL in Settings > Cloud providers. Ramblr does not follow redirects."
+
+    /**
+     * Extracts the 3xx status code only when [message] is an exact [redirectMessage] (optionally
+     * preceded by [ALL_CLEANUP_STEPS_FAILED_PREFIX]). Never matches embedded provider text such as
+     * `"All cleanup steps failed: HTTP 502: ..."` or `"All cleanup steps failed: Provider error: ..."`.
+     */
+    fun redirectCodeIn(message: String?): Int? {
+        val candidate = message?.trim()?.removePrefix(ALL_CLEANUP_STEPS_FAILED_PREFIX) ?: return null
+        val match = REDIRECT_CODE_REGEX.matchEntire(candidate) ?: return null
+        return match.groupValues[1].toIntOrNull()?.takeIf(::isRedirect)
+    }
 }

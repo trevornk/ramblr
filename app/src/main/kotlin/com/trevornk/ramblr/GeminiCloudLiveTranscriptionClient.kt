@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * (also off-main by default). The runtime is responsible for explicitly hopping UI work to main.
  */
 class GeminiCloudLiveTranscriptionClient(
-    private val httpClient: OkHttpClient = NetworkClients.shared,
+    private val httpClient: OkHttpClient = NetworkClients.noRedirects,
     // OkHttp's WebSocket API accepts an HTTPS HttpUrl and performs the WSS upgrade itself.
     private val endpoint: HttpUrl = DEFAULT_HTTP_ENDPOINT.toHttpUrl(),
     private val apiKey: String,
@@ -312,7 +312,12 @@ class GeminiCloudLiveTranscriptionClient(
                 onText(bytes.utf8())
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                fail(CloudLiveFailureReason.NETWORK_ERROR, t.message ?: "Live transcription network failure")
+                val message = if (response != null && NetworkClients.isRedirect(response.code)) {
+                    NetworkClients.redirectMessage(response.code)
+                } else {
+                    t.message ?: "Live transcription network failure"
+                }
+                fail(CloudLiveFailureReason.NETWORK_ERROR, message)
             }
             /**
              * OkHttp's default onClosing does not echo the close frame, so a

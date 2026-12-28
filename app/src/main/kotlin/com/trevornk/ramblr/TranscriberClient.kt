@@ -16,7 +16,7 @@ import java.time.ZoneId
 object TranscriberClient {
     data class Result(val text: String?, val error: String?, val reason: FailureReason? = null)
 
-    private val client = NetworkClients.shared
+    private val client = NetworkClients.noRedirects
 
     // whisper-1 -> gpt-4o-transcribe: real 20-clip benchmark (2026-07-10) showed lower WER
     // (2.86% vs 4.29%) and ~42% faster avg latency (0.81s vs 1.40s) on identical short
@@ -229,6 +229,11 @@ object TranscriberClient {
             }
             override fun onResponse(call: Call, response: Response) {
                 cancelHolder.clear(call)
+                if (NetworkClients.isRedirect(response.code)) {
+                    response.close()
+                    callback(Result(null, NetworkClients.redirectMessage(response.code), FailureReason.REDIRECT))
+                    return
+                }
                 val today = LocalDate.now(ZoneId.of("America/Chicago"))
                 if (!response.isSuccessful && RetiringModels.retiredFailure(effectiveModel, baseUrl, response.code, today)) {
                     response.close()

@@ -23,6 +23,7 @@ enum class FailureReason(val label: String) {
     NO_PROVIDER("No API key set — add one in Settings"),
     SERVER_ERROR("Provider error — try again"),
     MODEL_RETIRED("Model retired — pick another in Settings"),
+    REDIRECT("Server redirected — update URL in Settings"),
     UNKNOWN("Transcription failed");
 
     /** Lower-case-first form for sentence slots such as "Failed · %s". */
@@ -40,6 +41,7 @@ object FailureReasons {
     )
 
     fun fromHttp(httpCode: Int, body: String?): FailureReason {
+        if (NetworkClients.isRedirect(httpCode)) return FailureReason.REDIRECT
         val err = runCatching { JSONObject(body.orEmpty()).optJSONObject("error") }.getOrNull()
         val ids = listOf("code", "type", "status").mapNotNull { key ->
             err?.opt(key)?.toString()?.lowercase()

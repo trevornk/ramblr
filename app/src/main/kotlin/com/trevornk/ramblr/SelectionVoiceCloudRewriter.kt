@@ -35,6 +35,7 @@ sealed class SelectionVoiceRewriteResult {
     data class Failure(
         val reason: SelectionVoiceRewriteFailureReason,
         val violation: SelectionVoiceRewriteViolation? = null,
+        val redirectHttpCode: Int? = null,
     ) : SelectionVoiceRewriteResult()
 }
 
@@ -254,7 +255,10 @@ object SelectionVoiceCloudRewriter {
     ): SelectionVoiceRewriteResult {
         val rawOutput = result.text
         if (result.error != null || rawOutput.isNullOrBlank()) {
-            return SelectionVoiceRewriteResult.Failure(SelectionVoiceRewriteFailureReason.PROVIDER_FAILED)
+            return SelectionVoiceRewriteResult.Failure(
+                SelectionVoiceRewriteFailureReason.PROVIDER_FAILED,
+                redirectHttpCode = NetworkClients.redirectCodeIn(result.error),
+            )
         }
         val parsed = SelectionVoiceRewritePrompt.parseResponse(rawOutput)
             ?: return SelectionVoiceRewriteResult.Failure(SelectionVoiceRewriteFailureReason.NO_USABLE_REPLY)
