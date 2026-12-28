@@ -156,8 +156,24 @@ class HistoryReprocessTest {
         assertEquals("synthetic.example", hosts[ProviderKind.OPENAI])
         assertEquals("generativelanguage.googleapis.com", hosts[ProviderKind.GEMINI])
         assertEquals("api.anthropic.com", hosts[ProviderKind.ANTHROPIC])
-        assertEquals(PostProcessor.destinationHost(OmniRoute.BASE_URL), hosts[ProviderKind.OMNIROUTE])
+        if (OmniRoute.isConfigured) {
+            assertEquals(PostProcessor.destinationHost(OmniRoute.BASE_URL), hosts[ProviderKind.OMNIROUTE])
+        } else {
+            assertNull(hosts[ProviderKind.OMNIROUTE])
+        }
         fixture.entries = listOf(cloud.copy(baseUrlOverride = "broken"))
         assertTrue(fixture.environment.options(saved, translate).routes.isEmpty())
+    }
+
+    @Test
+    fun omniRouteEndpointIsNullWhenUnconfiguredOrInvalidAndUsesConfiguredGateway() {
+        val omni = ProviderChainEntry(ProviderKind.OMNIROUTE, "claude/claude-sonnet-4-6", id = "omni")
+        assertNull(historyReprocessEndpoint(omni, omniRouteBaseUrl = ""))
+        assertNull(historyReprocessEndpoint(omni, omniRouteBaseUrl = "   "))
+        assertNull(historyReprocessEndpoint(omni, omniRouteBaseUrl = "not a url"))
+        assertEquals(
+            "https://gateway.example/v1/chat/completions",
+            historyReprocessEndpoint(omni, omniRouteBaseUrl = "https://gateway.example/v1")?.toString(),
+        )
     }
 }

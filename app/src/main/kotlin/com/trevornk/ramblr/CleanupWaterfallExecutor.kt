@@ -706,6 +706,8 @@ object CleanupWaterfallExecutor {
         cloudUserTextTransform: (String) -> String = { it },
         // Only spoken-transcript callers supply the source language.
         spokenLanguage: String? = null,
+        // Injectable seam for unit tests so they never depend on local.properties / BuildConfig.
+        omniRouteBaseUrl: String = OmniRoute.BASE_URL,
         callback: (PostProcessor.Result) -> Unit,
     ) {
         if (styleIntent == CleanupStyleIntent.VERBATIM) {
@@ -783,7 +785,7 @@ object CleanupWaterfallExecutor {
 
             val stepText = if (step.group == CleanupStepGroup.LOCAL_LLM) text else cloudUserTextTransform(text)
 
-            performStep(step, stepText, prompt, localPrompt, localVocabulary, credentialLookup, entryCredentialLookup, transport, localInference, localModelPath, cancelHolder, deadlineAtMs, nowMs, temperatureCacheContext, isLastStep = index == steps.lastIndex, localStepBudgetMs = localStepBudgetMs, localPace = localPace) { stepOutcome ->
+            performStep(step, stepText, prompt, localPrompt, localVocabulary, credentialLookup, entryCredentialLookup, transport, localInference, localModelPath, cancelHolder, deadlineAtMs, nowMs, temperatureCacheContext, isLastStep = index == steps.lastIndex, localStepBudgetMs = localStepBudgetMs, localPace = localPace, omniRouteBaseUrl = omniRouteBaseUrl) { stepOutcome ->
                 val outcome = when {
                     styleIntent == CleanupStyleIntent.TRANSLATION -> stepOutcome
                     styleIntent == CleanupStyleIntent.STRUCTURED -> guardCloudOutput(step, text, stepOutcome, structured = true)
@@ -1185,6 +1187,7 @@ object CleanupWaterfallExecutor {
         isLastStep: Boolean,
         localStepBudgetMs: Long,
         localPace: LocalCleanupPaceStore,
+        omniRouteBaseUrl: String = OmniRoute.BASE_URL,
         callback: (CleanupStepOutcome) -> Unit,
     ) {
         // LOCAL_LLM branches before the credential check below: it's the one group with no
@@ -1221,6 +1224,19 @@ object CleanupWaterfallExecutor {
                 cleanLocalPass(text, localPrompt, localVocabulary, localInference, modelPath, localDeadlineAtMs, cancelHolder)
             )
             return
+        }
+
+        // Never let a blank or malformed OmniRoute gateway URL fall through to
+        // PostProcessor.endpointUrl(), which defaults to OpenAI's endpoint and would send the
+        // transcript and gateway key to api.openai.com. Fail before reading any credential or
+        // building temperature-cache identity.
+        val omniRouteBaseUrlNormalized = if (step.group == CleanupStepGroup.OMNIROUTE) {
+            PostProcessor.normalizeBaseUrl(omniRouteBaseUrl) ?: run {
+                callback(CleanupStepOutcome.StepFailed("OmniRoute gateway URL not configured"))
+                return
+            }
+        } else {
+            null
         }
 
         val legacyKey = {
@@ -1285,7 +1301,7 @@ object CleanupWaterfallExecutor {
         }
 
         val baseUrl = when (step.group) {
-            CleanupStepGroup.OMNIROUTE -> OmniRoute.BASE_URL
+            CleanupStepGroup.OMNIROUTE -> checkNotNull(omniRouteBaseUrlNormalized)
             CleanupStepGroup.OPENAI_DIRECT -> step.baseUrlOverride ?: PostProcessor.DEFAULT_BASE_URL
             CleanupStepGroup.ANTHROPIC_DIRECT -> "" // unreachable, handled above
             CleanupStepGroup.GEMINI_DIRECT -> "" // unreachable, handled above

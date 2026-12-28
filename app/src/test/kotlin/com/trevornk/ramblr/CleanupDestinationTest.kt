@@ -52,7 +52,31 @@ class CleanupDestinationTest {
         val omni = ProviderChainEntry(ProviderKind.OMNIROUTE, "m", baseUrlOverride = "https://ignored.example.com/v1")
         assertEquals("api.anthropic.com", CleanupDestination.hostFor(anthropic))
         assertEquals("generativelanguage.googleapis.com", CleanupDestination.hostFor(gemini))
-        assertEquals(PostProcessor.destinationHost(OmniRoute.BASE_URL), CleanupDestination.hostFor(omni))
+        val expectedOmniHost = if (OmniRoute.isConfigured) {
+            PostProcessor.destinationHost(OmniRoute.BASE_URL)
+        } else {
+            CleanupDestination.UNCONFIGURED_OMNIROUTE_HOST
+        }
+        assertEquals(expectedOmniHost, CleanupDestination.hostFor(omni))
+    }
+
+    @Test fun `unconfigured or invalid OmniRoute never reports api openai com`() {
+        val omni = ProviderChainEntry(ProviderKind.OMNIROUTE, "claude/claude-sonnet-4-6")
+        val omniOnly = chain(omni)
+        val omniThenAnthropic = chain(omni, ProviderChainEntry(ProviderKind.ANTHROPIC, "claude-haiku-4-5"))
+        for (badUrl in listOf("", "   ", "not a url")) {
+            assertEquals(CleanupDestination.UNCONFIGURED_OMNIROUTE_HOST, CleanupDestination.hostFor(omni, badUrl))
+            assertEquals(emptyList<String>(), CleanupDestination.cloudHosts(omniOnly, badUrl))
+            assertEquals(CleanupDestination.UNCONFIGURED_OMNIROUTE_HOST, CleanupDestination.consentHostsSummary(omniOnly, badUrl))
+            assertEquals(listOf("api.anthropic.com"), CleanupDestination.cloudHosts(omniThenAnthropic, badUrl))
+            assertEquals("api.anthropic.com", CleanupDestination.consentHostsSummary(omniThenAnthropic, badUrl))
+        }
+        val configuredUrl = "https://gateway.example/v1"
+        assertEquals("gateway.example", CleanupDestination.hostFor(omni, configuredUrl))
+        assertEquals(listOf("gateway.example"), CleanupDestination.cloudHosts(omniOnly, configuredUrl))
+        assertEquals("gateway.example", CleanupDestination.consentHostsSummary(omniOnly, configuredUrl))
+        assertEquals(listOf("gateway.example", "api.anthropic.com"), CleanupDestination.cloudHosts(omniThenAnthropic, configuredUrl))
+        assertEquals("gateway.example, api.anthropic.com", CleanupDestination.consentHostsSummary(omniThenAnthropic, configuredUrl))
     }
 
     @Test fun `first cloud transcription skips LOCAL and cleanup-only providers (M9)`() {

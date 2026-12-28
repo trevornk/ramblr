@@ -174,6 +174,7 @@ class CleanupWaterfallExecutorTest {
         ),
         localInference: LocalInferenceEngine = LocalInferenceEngine { _, _, _, _, _ -> error("no local step expected") },
         localModelPath: () -> String? = { null },
+        omniRouteBaseUrl: String = "https://omniroute.example/v1",
     ): PostProcessor.Result {
         var captured: PostProcessor.Result? = null
         CleanupWaterfallExecutor.execute(
@@ -186,6 +187,7 @@ class CleanupWaterfallExecutorTest {
             transport = transport,
             localInference = localInference,
             localModelPath = localModelPath,
+            omniRouteBaseUrl = omniRouteBaseUrl,
             callback = { captured = it },
         )
         return captured ?: error("callback never fired")
@@ -440,6 +442,7 @@ class CleanupWaterfallExecutorTest {
             credentialLookup = { "omni-key" },
             transport = transport,
             nowMs = clock,
+            omniRouteBaseUrl = "https://omniroute.example/v1",
             callback = { captured = it },
         )
         assertNull(captured?.text)
@@ -612,6 +615,7 @@ class LocalLlmWaterfallStepTest {
         localPrompt: String = PostProcessor.SIMPLE_PROMPT,
         localVocabulary: List<String> = emptyList(),
         text: String = "raw transcript",
+        omniRouteBaseUrl: String = "https://omniroute.example/v1",
     ): PostProcessor.Result {
         var captured: PostProcessor.Result? = null
         CleanupWaterfallExecutor.execute(
@@ -626,6 +630,7 @@ class LocalLlmWaterfallStepTest {
             localModelPath = localModelPath,
             localPrompt = localPrompt,
             localVocabulary = localVocabulary,
+            omniRouteBaseUrl = omniRouteBaseUrl,
             callback = { captured = it },
         )
         return captured ?: error("callback never fired")
@@ -1187,6 +1192,7 @@ class CleanupWaterfallExecutorCancellationTest {
             transport = transport,
             localInference = LocalInferenceEngine { _, _, _, _, _ -> error("no local step expected") },
             localModelPath = { null },
+            omniRouteBaseUrl = "https://omniroute.example/v1",
             callback = { captured = it },
         )
         return captured ?: error("callback never fired")
@@ -1268,6 +1274,161 @@ class CleanupWaterfallExecutorEntryCredentialTest {
 
         assertEquals("cleaned", result.text)
         assertTrue(transport.requestedBodies.isNotEmpty())
+    }
+
+    @Test fun `an OmniRoute step with a blank gateway URL and per-entry credential sends nothing and falls through`() {
+        val transport = FakeCleanupHttpTransport(
+            mutableListOf(CleanupHttpOutcome.Ok("""{"content":[{"type":"text","text":"anthropic fallback"}]}"""))
+        )
+        var omniEntryLookups = 0
+        var omniSlotLookups = 0
+        val waterfall = CleanupWaterfall(
+            listOf(
+                CleanupStep(CleanupStepGroup.OMNIROUTE, "claude/claude-sonnet-4-6", entryId = "omni-entry-1"),
+                CleanupStep(CleanupStepGroup.ANTHROPIC_DIRECT, "claude-haiku-4-5", entryId = "anth-entry-1"),
+            )
+        )
+        var captured: PostProcessor.Result? = null
+        CleanupWaterfallExecutor.execute(
+            text = "private transcript",
+            prompt = "clean it up",
+            waterfall = waterfall,
+            cursor = CleanupWaterfallCursor(),
+            cancelHolder = cancelHolder,
+            credentialLookup = { slot ->
+                if (slot == CleanupCredentialSlot.OMNIROUTE) omniSlotLookups++
+                ""
+            },
+            entryCredentialLookup = { id ->
+                when (id) {
+                    "omni-entry-1" -> { omniEntryLookups++; "omni-gateway-secret" }
+                    "anth-entry-1" -> "anthropic-key"
+                    else -> ""
+                }
+            },
+            transport = transport,
+            omniRouteBaseUrl = "",
+            callback = { captured = it },
+        )
+        val result = captured ?: error("callback never fired")
+        assertEquals("anthropic fallback", result.text)
+        assertEquals(listOf(AnthropicCleanupProvider.ENDPOINT_URL), transport.requestedUrls)
+        assertEquals(0, omniEntryLookups)
+        assertEquals(0, omniSlotLookups)
+    }
+
+    @Test fun `an OmniRoute step with a blank gateway URL and legacy credential sends nothing and falls through`() {
+        val transport = FakeCleanupHttpTransport(
+            mutableListOf(CleanupHttpOutcome.Ok("""{"content":[{"type":"text","text":"anthropic fallback"}]}"""))
+        )
+        var omniSlotLookups = 0
+        val waterfall = CleanupWaterfall(
+            listOf(
+                CleanupStep(CleanupStepGroup.OMNIROUTE, "claude/claude-sonnet-4-6"),
+                CleanupStep(CleanupStepGroup.ANTHROPIC_DIRECT, "claude-haiku-4-5"),
+            )
+        )
+        var captured: PostProcessor.Result? = null
+        CleanupWaterfallExecutor.execute(
+            text = "private transcript",
+            prompt = "clean it up",
+            waterfall = waterfall,
+            cursor = CleanupWaterfallCursor(),
+            cancelHolder = cancelHolder,
+            credentialLookup = { slot ->
+                when (slot) {
+                    CleanupCredentialSlot.OMNIROUTE -> { omniSlotLookups++; "legacy-omni-secret" }
+                    CleanupCredentialSlot.ANTHROPIC_DIRECT -> "anthropic-key"
+                    else -> ""
+                }
+            },
+            transport = transport,
+            omniRouteBaseUrl = "",
+            callback = { captured = it },
+        )
+        val result = captured ?: error("callback never fired")
+        assertEquals("anthropic fallback", result.text)
+        assertEquals(listOf(AnthropicCleanupProvider.ENDPOINT_URL), transport.requestedUrls)
+        assertEquals(0, omniSlotLookups)
+    }
+
+    @Test fun `an OmniRoute step with a whitespace-only gateway URL sends nothing and falls through`() {
+        val transport = FakeCleanupHttpTransport(
+            mutableListOf(CleanupHttpOutcome.Ok("""{"content":[{"type":"text","text":"anthropic fallback"}]}"""))
+        )
+        val waterfall = CleanupWaterfall(
+            listOf(
+                CleanupStep(CleanupStepGroup.OMNIROUTE, "claude/claude-sonnet-4-6"),
+                CleanupStep(CleanupStepGroup.ANTHROPIC_DIRECT, "claude-haiku-4-5"),
+            )
+        )
+        var captured: PostProcessor.Result? = null
+        CleanupWaterfallExecutor.execute(
+            text = "private transcript",
+            prompt = "clean it up",
+            waterfall = waterfall,
+            cursor = CleanupWaterfallCursor(),
+            cancelHolder = cancelHolder,
+            credentialLookup = { "secret" },
+            transport = transport,
+            omniRouteBaseUrl = "   ",
+            callback = { captured = it },
+        )
+        val result = captured ?: error("callback never fired")
+        assertEquals("anthropic fallback", result.text)
+        assertEquals(listOf(AnthropicCleanupProvider.ENDPOINT_URL), transport.requestedUrls)
+    }
+
+    @Test fun `an OmniRoute step with an invalid gateway URL sends nothing and falls through`() {
+        val transport = FakeCleanupHttpTransport(
+            mutableListOf(CleanupHttpOutcome.Ok("""{"content":[{"type":"text","text":"anthropic fallback"}]}"""))
+        )
+        val waterfall = CleanupWaterfall(
+            listOf(
+                CleanupStep(CleanupStepGroup.OMNIROUTE, "claude/claude-sonnet-4-6"),
+                CleanupStep(CleanupStepGroup.ANTHROPIC_DIRECT, "claude-haiku-4-5"),
+            )
+        )
+        var captured: PostProcessor.Result? = null
+        CleanupWaterfallExecutor.execute(
+            text = "private transcript",
+            prompt = "clean it up",
+            waterfall = waterfall,
+            cursor = CleanupWaterfallCursor(),
+            cancelHolder = cancelHolder,
+            credentialLookup = { "secret" },
+            transport = transport,
+            omniRouteBaseUrl = "not a url",
+            callback = { captured = it },
+        )
+        val result = captured ?: error("callback never fired")
+        assertEquals("anthropic fallback", result.text)
+        assertEquals(listOf(AnthropicCleanupProvider.ENDPOINT_URL), transport.requestedUrls)
+    }
+
+    @Test fun `an OmniRoute step with a configured gateway URL still sends to that gateway`() {
+        val transport = FakeCleanupHttpTransport(
+            mutableListOf(okOutcome("cleaned via omniroute"))
+        )
+        val waterfall = CleanupWaterfall(
+            listOf(CleanupStep(CleanupStepGroup.OMNIROUTE, "claude/claude-sonnet-4-6", entryId = "omni-entry-1"))
+        )
+        var captured: PostProcessor.Result? = null
+        CleanupWaterfallExecutor.execute(
+            text = "transcript",
+            prompt = "clean it up",
+            waterfall = waterfall,
+            cursor = CleanupWaterfallCursor(),
+            cancelHolder = cancelHolder,
+            credentialLookup = { "" },
+            entryCredentialLookup = { id -> if (id == "omni-entry-1") "omni-gateway-secret" else "" },
+            transport = transport,
+            omniRouteBaseUrl = "https://omniroute.example/v1",
+            callback = { captured = it },
+        )
+        val result = captured ?: error("callback never fired")
+        assertEquals("cleaned via omniroute", result.text)
+        assertEquals(listOf("https://omniroute.example/v1/chat/completions"), transport.requestedUrls)
     }
 
     @Test fun `entryCredentialLookup is preferred over the slot-based credentialLookup when both resolve`() {

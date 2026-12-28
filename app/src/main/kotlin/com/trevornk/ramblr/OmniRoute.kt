@@ -9,8 +9,9 @@ package com.trevornk.ramblr
  * which `app/build.gradle.kts` populates from an `OMNIROUTE_BASE_URL` entry in `local.properties`
  * (gitignored, machine-local). Leave that entry unset and this feature is simply dormant: empty
  * [BASE_URL] means [isConfigured] is false, [CloudProviderActivity] hides "Add OmniRoute
- * provider" from the picker entirely, and any already-migrated OMNIROUTE step just fails through
- * the cleanup waterfall to the next configured step like any other unreachable host.
+ * provider" from the picker entirely, and any already-migrated OMNIROUTE step fails cleanly at
+ * the step level without sending a request or reading its credential, falling through the cleanup
+ * waterfall to the next configured step.
  *
  * To use this yourself, add to `local.properties`:
  * ```
