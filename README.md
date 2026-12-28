@@ -16,10 +16,8 @@ already typing in. No keyboard swap, no separate transcript window, no copy-past
 
 - **Tap, ramble, tap.** One button, everywhere. No mode switching, no transcript to copy-paste.
 - **On-device dictation if you want it.** On-device transcription *and* on-device cleanup — once
-  models are installed, with cloud fallback off and no saved cloud keys, dictation stays on-device.
-  Opening the cloud model list still fetches `gist.githubusercontent.com`, the GitHub build still
-  checks `api.github.com` for updates by default, and Android cloud backup can still send plain
-  settings such as vocabulary and snippets (`ramblr.xml`).
+  models are installed, with cloud fallback off and no saved cloud keys, your audio and dictated
+  text are not sent anywhere.
 - **Or route it through the best cloud models.** OpenAI, Gemini, Groq, OpenRouter, or any
   OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained in
   whatever fallback order you configure, with your own API keys and no relay server in between.
@@ -216,10 +214,8 @@ switches, so one chain can send audio to one provider and text to another (Setti
 Cloud provider chain). You can also type a custom model id there; those are untested.
 
 Once models are installed, pair local transcription with local cleanup (with cloud fallback off and
-no saved cloud keys) and dictation audio and text stay on the device. Opening the cloud model list
-still fetches `gist.githubusercontent.com`, the GitHub build still checks `api.github.com` for
-updates by default, and Android cloud backup can still send plain settings such as vocabulary and
-snippets (`ramblr.xml`). In every cloud
+no saved cloud keys) and dictation audio and text are not sent anywhere. Other connections and
+Android backup are covered in [PRIVACY.md](PRIVACY.md). In every cloud
 mode, requests go straight from your phone to the provider with your own key — there is no relay
 server in the middle. I don't run a backend for this app.
 

@@ -2,7 +2,7 @@ No keyboard swap, no separate app to paste out of. Ramblr floats a single button
 
 <ul>
 <li>Tap, ramble, tap. One button everywhere; no mode switching or copy-paste.</li>
-<li>On-device dictation once models are installed, with cloud fallback off and no saved cloud keys (opening the cloud model list still fetches gist.githubusercontent.com, the GitHub build checks api.github.com for updates by default, and Android backup can still send vocabulary and snippets from ramblr.xml).</li>
+<li>On-device dictation: once models are installed, with cloud fallback off and no saved cloud keys, your audio and dictated text are not sent anywhere.</li>
 <li>Or use cloud models: OpenAI, Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained (OpenAI by default; cleanup can resume at a recently successful step) with your own keys and no relay.</li>
 <li>Mix and match. Fast on-device transcription with cloud cleanup is also supported.</li>
 <li>Cleanup styles: Formal, Casual, Notes and lists, Email, Concise, or your own. Strips fillers, collapses self-corrections, and keeps your meaning.</li>
