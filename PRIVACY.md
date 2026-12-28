@@ -124,8 +124,9 @@ confirmation naming all configured cloud host(s) in your chain before combining 
 transcription with cloud cleanup (when AI cleanup is on). **Settings
 → AI cleanup** shows the active provider label and model, and **Settings → Cloud providers** /
 **Settings → Advanced → Cloud provider chain** shows every configured provider and custom base URL.
-If **Fall back to on-device if cloud fails** (on by default) is enabled and a local cleanup model
-is installed, an on-device floor is tried after cloud steps fail. If every configured step fails,
+If **Fall back to on-device if cloud fails** (on by default) is enabled, the chain includes an
+on-device entry, and a local cleanup model is installed, that on-device step is tried after cloud
+steps fail. If every configured step fails,
 the raw transcript is used (with spoken-number normalization when the chain includes an on-device
 step) — no request is sent to any provider you did not configure.
 
@@ -157,14 +158,17 @@ requests:
   `api.github.com/repos/trevornk/ramblr/releases/latest` every 6 hours by default (notifications
   on by default; optional auto-install off by default, downloads the release APK from GitHub and
   verifies its SHA-256). The `storefront` build used by F-Droid does not contain self-update code.
-- **Connection pre-warming.** Starting a recording sends an HTTPS `HEAD /` only to enabled,
-  configured cloud hosts with saved keys that the current dictation can actually call: transcription
-  hosts when cloud transcription is on (or when on-device transcription has cloud fallback enabled),
-  cleanup hosts when AI cleanup and cloud cleanup are on with a non-Verbatim style, and eligible
-  cloud translation hosts when a translation target is set with a non-Verbatim style and consent
-  granted (even if AI cleanup is off). Fully on-device dictation with cloud fallback off and cloud
-  cleanup off does not pre-warm cloud hosts, even if cloud keys are saved. These requests carry no
-  audio, transcript, or API key. The hosts can see the connection's IP address and may redirect it.
+- **Connection pre-warming.** At recording start, Ramblr uses the settings at that moment to send
+  an HTTPS `HEAD /` only to enabled, configured cloud hosts with saved keys that the dictation can
+  actually call: batch transcription hosts when cloud transcription is on (or when on-device
+  transcription has cloud fallback enabled), `generativelanguage.googleapis.com` when Gemini Cloud
+  Live is allowed (enabled, cloud transcription on, and a Gemini key present), cleanup hosts when AI
+  cleanup and cloud cleanup are on with a non-Verbatim style, and eligible cloud translation hosts
+  when a translation target is set with a non-Verbatim style (even if AI cleanup is off; when speech
+  is on-device, only after one-time consent is granted). Fully on-device dictation with cloud
+  fallback off and cloud cleanup off does not pre-warm cloud hosts, even if cloud keys are saved.
+  These requests carry no audio, transcript, or API key, and Ramblr does not follow redirects. The
+  hosts can see the connection's IP address.
 
 ## Dictation history
 

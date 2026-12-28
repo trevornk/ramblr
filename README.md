@@ -168,8 +168,9 @@ Ramblr never reads your screen to make it work.
 
    A **Private** (fully offline) row is shown but unavailable as a preset. You can still
    run fully offline by hand under **Advanced**: turn off cloud transcription in Speech
-   recognition and choose **Local** under AI cleanup. Anything the presets don't cover is a manual
-   setting under **Advanced**.
+   recognition, turn off **Fall back to cloud if on-device fails** and **Mix and match → Cleanup**
+   under Cloud providers, and choose **Local** (or turn cleanup off) under AI cleanup. Anything the
+   presets don't cover is a manual setting under **Advanced**.
 4. **Download a model** (Settings → Speech recognition) if you want on-device transcription, **or
    add an API key** (Settings → Cloud providers) for cloud transcription or cleanup.
 
@@ -200,7 +201,7 @@ a perfectly normal setup.
 
 | Provider | Transcription | Cleanup | Notes |
 |---|:---:|:---:|---|
-| **Local (on-device)** | ✅ | ✅ | sherpa-onnx STT + llama.cpp cleanup. No key, no network, always available as the floor under every chain. |
+| **Local (on-device)** | ✅ | ✅ | sherpa-onnx STT + llama.cpp cleanup. No key, no network; acts as the fallback floor when the chain includes an on-device entry. |
 | **OpenAI** | ✅ | ✅ | `gpt-transcribe` for audio (older `whisper-1` and `gpt-4o-*-transcribe` entries on OpenAI's own endpoint are migrated to it, since OpenAI retires them on 2027-02-26); GPT-5.6 Luna by default for cleanup. |
 | **Gemini** | ✅ | ✅ | `gemini-transcribe-1` (Google's dedicated transcription model, via the Interactions API) by default for batch transcription; Gemini 3.5 Flash-Lite for cleanup. |
 | **Anthropic** | — | ✅ | Cleanup only; the API has no audio-input capability. |
