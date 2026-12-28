@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
 object GeminiTranscriberClient {
     data class Result(val text: String?, val error: String?, val reason: FailureReason? = null)
 
-    private val client = NetworkClients.shared
+    private val client = NetworkClients.noRedirects
     private val defaultInteractionsClient by lazy { GeminiInteractionsTranscriberClient() }
 
     // gemini-3.1-flash-lite -> gemini-transcribe-1: Google retires gemini-3.1-flash-lite on
@@ -292,6 +292,11 @@ object GeminiTranscriberClient {
 
                 override fun onResponse(call: Call, response: Response) {
                     cancelHolder.clear(call)
+                    if (NetworkClients.isRedirect(response.code)) {
+                        response.close()
+                        callback(Result(null, NetworkClients.redirectMessage(response.code), FailureReason.REDIRECT))
+                        return
+                    }
                     // Read via HttpBodyReader (#62): a body read that throws inside onResponse is
                     // swallowed by OkHttp (onFailure never fires), so this callback would otherwise
                     // never be invoked and the dictation would hang until the watchdog.

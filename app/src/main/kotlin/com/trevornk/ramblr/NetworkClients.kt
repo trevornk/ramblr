@@ -42,4 +42,22 @@ object NetworkClients {
             .followSslRedirects(false)
             .build()
     }
+
+    private val REDIRECT_CODE_REGEX = Regex("Server answered with a redirect \\(HTTP (3\\d{2})\\)")
+
+    fun isRedirect(code: Int): Boolean = code in 300..399
+
+    /**
+     * Fixed user-facing error for 3xx responses on credential-bearing calls that use [noRedirects].
+     * Includes only the HTTP status code -- never echoes `Location` or the response body.
+     */
+    fun redirectMessage(code: Int): String =
+        "Server answered with a redirect (HTTP $code). Ramblr does not follow redirects — enter the final URL in Settings > Cloud providers."
+
+    /** Extracts the 3xx status code from a string produced by [redirectMessage], or null. */
+    fun redirectCodeIn(message: String?): Int? {
+        if (message == null) return null
+        val match = REDIRECT_CODE_REGEX.find(message) ?: return null
+        return match.groupValues[1].toIntOrNull()?.takeIf(::isRedirect)
+    }
 }

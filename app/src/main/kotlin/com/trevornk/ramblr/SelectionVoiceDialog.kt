@@ -194,7 +194,11 @@ internal class SelectionVoiceDialog(
                 if (canApply()) {
                     when (result) {
                         is SelectionVoiceRewriteResult.Proposal -> showPreview(result.text, result.warnings)
-                        is SelectionVoiceRewriteResult.Failure -> showFailure(failureMessageFor(result))
+                        is SelectionVoiceRewriteResult.Failure -> {
+                            val redirectCode = result.redirectHttpCode
+                            if (redirectCode != null) showFailure(NetworkClients.redirectMessage(redirectCode))
+                            else showFailure(failureMessageFor(result))
+                        }
                     }
                 } else {
                     finish()
@@ -298,6 +302,10 @@ internal class SelectionVoiceDialog(
     }
 
     private fun showFailure(message: Int) {
+        showDialog(R.string.selection_voice_action) { setMessage(message) }
+    }
+
+    private fun showFailure(message: CharSequence) {
         showDialog(R.string.selection_voice_action) { setMessage(message) }
     }
 

@@ -256,6 +256,11 @@ class GeminiInteractionsTranscriberClient(
 
             override fun onResponse(call: Call, response: Response) {
                 cancelHolder.clear(call)
+                if (NetworkClients.isRedirect(response.code)) {
+                    response.close()
+                    onFailure(Result(null, NetworkClients.redirectMessage(response.code), FailureReason.REDIRECT))
+                    return
+                }
                 val headerSafeResponse = response
                 HttpBodyReader.read(response).fold(
                     onSuccess = { onResponse(headerSafeResponse, it) },

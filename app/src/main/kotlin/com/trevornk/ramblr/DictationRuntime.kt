@@ -2370,6 +2370,8 @@ class DictationRuntime internal constructor(
         var remainingCompressedFile: File? = compressedFile
         // #414: most specific failure cause seen so far in this walk (main-thread access only).
         var chainReason: FailureReason? = null
+        // Fixed redirect message from NetworkClients.redirectMessage (never contains provider text).
+        var chainRedirectMessage: String? = null
 
         fun attempt(index: Int) {
             if (index >= candidates.size) {
@@ -2393,7 +2395,14 @@ class DictationRuntime internal constructor(
                 handler.post {
                     // #414: the most specific cause seen anywhere in the walk; a later generic
                     // failure (e.g. the on-device floor not being loaded) must not hide it.
-                    if (reason != null && reason != FailureReason.UNKNOWN) chainReason = reason
+                    if (reason != null && reason != FailureReason.UNKNOWN) {
+                        chainReason = reason
+                        chainRedirectMessage = if (reason == FailureReason.REDIRECT) {
+                            NetworkClients.redirectCodeIn(error)?.let(NetworkClients::redirectMessage)
+                        } else {
+                            null
+                        }
+                    }
                     if (!guard.isCurrent(token)) {
                         // Cancelled or watchdog already reset the UI: nothing more to try. #408: an
                         // explicit cancel discards the PCM; a watchdog timeout saves it. The handoff
@@ -2421,10 +2430,16 @@ class DictationRuntime internal constructor(
                         // anything, then say so only if that worked.
                         val leftover = remainingCompressedFile
                         val finalReason = chainReason ?: FailureReason.UNKNOWN
+                        val redirectMsg = chainRedirectMessage.takeIf { finalReason == FailureReason.REDIRECT }
                         thread {
                             val saved = retainFailedDictation(rec, token, JobFailure.TRANSCRIPTION_FAILED, finalReason, leftover)
+                            val statusMsg = if (redirectMsg != null) {
+                                if (saved) FinishedDictation.savedWithReason(redirectMsg) else "Error: $redirectMsg"
+                            } else {
+                                FinishedDictation.statusFor(saved, finalReason)
+                            }
                             reset(
-                                FinishedDictation.statusFor(saved, finalReason), token, lease,
+                                statusMsg, token, lease,
                                 failure = DictationFailure(finalReason, saved),
                             )
                         }

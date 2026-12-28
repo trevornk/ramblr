@@ -80,7 +80,11 @@ internal class HistoryReprocessTransport(
                     when {
                         !allowed() -> CleanupHttpOutcome.Cancelled
                         !response.isSuccessful -> {
-                            failure = "Provider returned HTTP ${response.code}."
+                            failure = if (NetworkClients.isRedirect(response.code)) {
+                                NetworkClients.redirectMessage(response.code)
+                            } else {
+                                "Provider returned HTTP ${response.code}."
+                            }
                             // Generic body also prevents the executor's temperature-rejection retry.
                             CleanupHttpOutcome.HttpError(response.code, "{}")
                         }

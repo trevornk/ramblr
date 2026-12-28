@@ -548,7 +548,7 @@ object RealLocalInferenceEngine : LocalInferenceEngine {
 /** Production [CleanupHttpTransport]: a plain POST with per-step connect/read timeouts (ADR-0001). */
 object RealCleanupHttpTransport : CleanupHttpTransport {
     internal fun clientFor(timeouts: CleanupStepTimeouts) =
-        NetworkClients.shared.newBuilder() // Inherits fastFallback=true (#363).
+        NetworkClients.noRedirects.newBuilder() // Inherits fastFallback=true (#363) and no redirects.
             .connectTimeout(timeouts.connectMs, TimeUnit.MILLISECONDS)
             .readTimeout(timeouts.readMs, TimeUnit.MILLISECONDS)
             .apply {
@@ -601,6 +601,11 @@ object RealCleanupHttpTransport : CleanupHttpTransport {
 
             override fun onResponse(call: Call, response: Response) {
                 cancelHolder.clear(call)
+                if (NetworkClients.isRedirect(response.code)) {
+                    response.close()
+                    callback(CleanupHttpOutcome.HttpError(response.code, ""))
+                    return
+                }
                 // A body read that dies mid-stream (stalled socket after headers arrived) must
                 // report as a connection failure, not throw out of onResponse — OkHttp swallows
                 // exceptions thrown here without ever calling onFailure, which would leave the
@@ -1371,11 +1376,15 @@ object CleanupWaterfallExecutor {
             is CleanupHttpOutcome.Cancelled -> CleanupStepOutcome.Cancelled
             is CleanupHttpOutcome.ConnectionFailure -> CleanupStepOutcome.ConnectionFailed(httpOutcome.message)
             is CleanupHttpOutcome.HttpError ->
-                // Include the provider's own error message (e.g. "invalid x-api-key"), not just the
-                // bare status code, so a failed waterfall step is diagnosable instead of an opaque
-                // "HTTP 401" (L2). Every provider returns a {"error":{"message":...}} envelope; a
-                // body that isn't one falls back to a truncated raw snippet.
-                CleanupStepOutcome.StepFailed("HTTP ${httpOutcome.code}: ${errorDetail(httpOutcome.body)}")
+                if (NetworkClients.isRedirect(httpOutcome.code)) {
+                    CleanupStepOutcome.StepFailed(NetworkClients.redirectMessage(httpOutcome.code))
+                } else {
+                    // Include the provider's own error message (e.g. "invalid x-api-key"), not just the
+                    // bare status code, so a failed waterfall step is diagnosable instead of an opaque
+                    // "HTTP 401" (L2). Every provider returns a {"error":{"message":...}} envelope; a
+                    // body that isn't one falls back to a truncated raw snippet.
+                    CleanupStepOutcome.StepFailed("HTTP ${httpOutcome.code}: ${errorDetail(httpOutcome.body)}")
+                }
             is CleanupHttpOutcome.Ok -> {
                 val result = parse(httpOutcome.body)
                 if (!result.text.isNullOrBlank()) CleanupStepOutcome.Success(result.text)

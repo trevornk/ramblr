@@ -476,10 +476,14 @@ internal class ImePanelController(
         } else if (cleanupError != null) {
             // A translating dictation that already got a more specific message this round (e.g.
             // "Not translated: needs a cloud provider") keeps it; the generic failure would hide it.
+            val redirectMsg = NetworkClients.redirectCodeIn(cleanupError)?.let(NetworkClients::redirectMessage)
             notice(
                 if (dictationTranslation == null) {
-                    if (numbersConverted) "Cleanup failed — inserted text with numbers as digits"
-                    else "Cleanup failed — inserted raw transcript"
+                    when {
+                        redirectMsg != null -> "Cleanup failed — $redirectMsg"
+                        numbersConverted -> "Cleanup failed — inserted text with numbers as digits"
+                        else -> "Cleanup failed — inserted raw transcript"
+                    }
                 }
                 else lastMessage ?: translationFailedMessage,
             )
