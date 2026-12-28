@@ -328,24 +328,22 @@ class CleanupActivity : BaseSettingsActivity() {
             refresh()
         }
 
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Cleanup sends text off-device")
-            .setMessage(
-                "Local transcription keeps audio on your phone, but cleanup sends the " +
-                    "transcribed text to ${CleanupDestination.consentHostsSummary(ProviderChainStore.load(this))} to fix " +
-                    "grammar and punctuation. Enable cleanup anyway?"
-            )
-            .setPositiveButton("Enable cleanup") { _, _ ->
+        showLocalCleanupConsentDialog(
+            context = this,
+            chain = ProviderChainStore.load(this),
+            actionQuestion = "Enable cleanup anyway?",
+            positiveLabel = "Enable cleanup",
+            negativeLabel = "Keep cleanup off",
+            onConfirm = {
                 prefs().edit()
                     .putBoolean("use_local", useLocal)
                     .putBoolean("use_post_processing", true)
                     .putBoolean(KEY_LOCAL_CLEANUP_CONSENT, true)
                     .apply()
                 refresh()
-            }
-            .setNegativeButton("Keep cleanup off") { _, _ -> declineCleanup() }
-            .setOnCancelListener { declineCleanup() }
-            .show()
+            },
+            onDecline = declineCleanup,
+        )
     }
 
     /** Subtitle for the cleanup toggle, naming the actual network destination and the real provider
@@ -655,6 +653,37 @@ class CleanupActivity : BaseSettingsActivity() {
                 refresh()
             }
             SimpleCleanupChoice.CLOUD -> {
+                val useLocal = prefs().getBoolean("use_local", true)
+                val usePostProcessing = PostProcessingToggle.isEnabled(this)
+                val hasConsented = prefs().getBoolean(KEY_LOCAL_CLEANUP_CONSENT, false)
+                if (LocalCleanupConsent.shouldPrompt(
+                        useLocal = useLocal,
+                        usePostProcessing = usePostProcessing,
+                        hasConsented = hasConsented,
+                        cleanupIsLocalOnly = false,
+                    )
+                ) {
+                    val decline = {
+                        refresh()
+                        refreshWaterfallDependentUi()
+                    }
+                    showLocalCleanupConsentDialog(
+                        context = this,
+                        chain = ProviderChainStore.load(this),
+                        actionQuestion = "Enable cloud cleanup anyway?",
+                        positiveLabel = "Enable cloud cleanup",
+                        negativeLabel = "Cancel",
+                        onConfirm = {
+                            pendingLocalCleanupSelection = false
+                            prefs().edit().putBoolean(KEY_LOCAL_CLEANUP_CONSENT, true).apply()
+                            persistCloudCleanupSelection()
+                            refresh()
+                            refreshWaterfallDependentUi()
+                        },
+                        onDecline = decline,
+                    )
+                    return
+                }
                 pendingLocalCleanupSelection = false
                 persistCloudCleanupSelection()
                 refresh()

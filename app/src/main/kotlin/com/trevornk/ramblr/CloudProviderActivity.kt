@@ -830,11 +830,57 @@ class CloudProviderActivity : BaseSettingsActivity() {
     }
 
     private fun onToggleCloudTranscription(newCloud: Boolean) {
+        if (!newCloud && LocalCleanupConsent.shouldPrompt(
+                useLocal = true,
+                usePostProcessing = PostProcessingToggle.isEnabled(this),
+                hasConsented = prefs().getBoolean(KEY_LOCAL_CLEANUP_CONSENT, false),
+                cleanupIsLocalOnly = !CloudFeatureToggle.cleanupEnabled(this),
+            )
+        ) {
+            showLocalCleanupConsentDialog(
+                context = this,
+                chain = currentChain(),
+                actionQuestion = "Switch to local transcription anyway?",
+                positiveLabel = "Switch anyway",
+                negativeLabel = "Cancel",
+                onConfirm = {
+                    prefs().edit()
+                        .putBoolean("use_local", true)
+                        .putBoolean(KEY_LOCAL_CLEANUP_CONSENT, true)
+                        .apply()
+                    refresh()
+                },
+                onDecline = { refresh() },
+            )
+            return
+        }
         prefs().edit().putBoolean("use_local", !newCloud).apply()
         refresh()
     }
 
     private fun onToggleCloudCleanup(enabled: Boolean) {
+        if (enabled && LocalCleanupConsent.shouldPrompt(
+                useLocal = prefs().getBoolean("use_local", true),
+                usePostProcessing = PostProcessingToggle.isEnabled(this),
+                hasConsented = prefs().getBoolean(KEY_LOCAL_CLEANUP_CONSENT, false),
+                cleanupIsLocalOnly = false,
+            )
+        ) {
+            showLocalCleanupConsentDialog(
+                context = this,
+                chain = currentChain(),
+                actionQuestion = "Enable cloud cleanup anyway?",
+                positiveLabel = "Enable cloud cleanup",
+                negativeLabel = "Cancel",
+                onConfirm = {
+                    prefs().edit().putBoolean(KEY_LOCAL_CLEANUP_CONSENT, true).apply()
+                    CloudFeatureToggle.setCleanupEnabled(this, true)
+                    refresh()
+                },
+                onDecline = { refresh() },
+            )
+            return
+        }
         CloudFeatureToggle.setCleanupEnabled(this, enabled)
         refresh()
     }
@@ -876,6 +922,7 @@ class CloudProviderActivity : BaseSettingsActivity() {
 
     companion object {
         private const val EXTRA_SHOW_FALLBACK = "show_fallback"
+        private const val KEY_LOCAL_CLEANUP_CONSENT = "local_cleanup_consent_seen"
 
         internal fun fallbackIntent(context: android.content.Context) =
             Intent(context, CloudProviderActivity::class.java).putExtra(EXTRA_SHOW_FALLBACK, true)

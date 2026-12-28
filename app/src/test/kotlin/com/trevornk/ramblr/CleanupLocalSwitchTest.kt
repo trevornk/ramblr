@@ -1,13 +1,17 @@
 package com.trevornk.ramblr
 
+import android.app.AlertDialog
 import android.app.Application
 import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import androidx.work.WorkInfo
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.radiobutton.MaterialRadioButton
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -16,6 +20,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.UUID
@@ -148,5 +153,105 @@ class CleanupLocalSwitchTest {
         assertEquals(chain, ProviderChainStore.load(app))
         assertTrue(cleanupSwitch.isChecked)
         assertEquals(0, ShadowToast.shownToastCount())
+    }
+
+    private fun CleanupActivity.radioFor(label: String): MaterialRadioButton {
+        val matches = arrayListOf<View>()
+        window.decorView.findViewsWithText(matches, label, View.FIND_VIEWS_WITH_TEXT)
+        val title = matches.single { (it as? TextView)?.text == label }
+        val row = title.parent.parent as ViewGroup
+        return row.getChildAt(1) as MaterialRadioButton
+    }
+
+    @Test fun `selecting Cloud from local speech and AI cleanup on declines cleanly without seeding OpenAI`() {
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .apply()
+        CloudFeatureToggle.setCleanupEnabled(app, false)
+        val localOnly = ProviderChain(listOf(ProviderChainEntry(ProviderKind.LOCAL, model.archive)))
+        ProviderChainStore.save(app, localOnly)
+        val activity = launch()
+
+        activity.onSelectSimpleCleanup(SimpleCleanupChoice.CLOUD)
+
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull("consent dialog must be shown", dialog)
+        val message = dialog.findViewById<TextView>(android.R.id.message).text.toString()
+        assertTrue("must name default OpenAI host: $message", message.contains("api.openai.com"))
+        // Not mutated before user answers.
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+        assertEquals(localOnly, ProviderChainStore.load(app))
+
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+        assertFalse(prefs.getBoolean("local_cleanup_consent_seen", false))
+        assertEquals("must not seed OpenAI on decline", localOnly, ProviderChainStore.load(app))
+        assertTrue(activity.radioFor("Local").isChecked)
+        assertFalse(activity.radioFor("Cloud").isChecked)
+    }
+
+    @Test fun `selecting Cloud confirms consent, lists all failover hosts, seeds OpenAI only when missing, and enables cloud`() {
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .apply()
+        CloudFeatureToggle.setCleanupEnabled(app, false)
+        val multiChain = ProviderChain(
+            listOf(
+                ProviderChainEntry(ProviderKind.LOCAL, model.archive),
+                ProviderChainEntry(ProviderKind.GEMINI, "gemini-2.5-flash"),
+                ProviderChainEntry(ProviderKind.ANTHROPIC, "claude-haiku-4-5"),
+            )
+        )
+        ProviderChainStore.save(app, multiChain)
+        val activity = launch()
+
+        activity.onSelectSimpleCleanup(SimpleCleanupChoice.CLOUD)
+
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull("consent dialog must be shown", dialog)
+        val message = dialog.findViewById<TextView>(android.R.id.message).text.toString()
+        assertTrue(
+            "must name all failover hosts: $message",
+            message.contains("generativelanguage.googleapis.com, api.anthropic.com"),
+        )
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+        assertTrue(CloudFeatureToggle.cleanupEnabled(app))
+        assertTrue(prefs.getBoolean("local_cleanup_consent_seen", false))
+        assertEquals(multiChain, ProviderChainStore.load(app))
+        assertTrue(activity.radioFor("Cloud").isChecked)
+        assertFalse(activity.radioFor("Local").isChecked)
+    }
+
+    @Test fun `selecting Cloud when chain is local-only seeds OpenAI only after consent`() {
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .apply()
+        CloudFeatureToggle.setCleanupEnabled(app, false)
+        val localOnly = ProviderChain(listOf(ProviderChainEntry(ProviderKind.LOCAL, model.archive)))
+        ProviderChainStore.save(app, localOnly)
+        val activity = launch()
+
+        activity.onSelectSimpleCleanup(SimpleCleanupChoice.CLOUD)
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull(dialog)
+        assertEquals(localOnly, ProviderChainStore.load(app))
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+
+        assertTrue(CloudFeatureToggle.cleanupEnabled(app))
+        assertTrue(prefs.getBoolean("local_cleanup_consent_seen", false))
+        assertTrue(ProviderChainStore.load(app).entries.any { it.kind == ProviderKind.OPENAI })
     }
 }
