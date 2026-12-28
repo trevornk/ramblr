@@ -18,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -74,6 +75,7 @@ class CloudProviderConsentGateTest {
         assertTrue("must list all failover hosts: $message", message.contains("api.openai.com, api.anthropic.com"))
 
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        ShadowLooper.idleMainLooper()
 
         assertFalse(prefs.getBoolean("use_local", true))
         assertFalse(prefs.getBoolean("local_cleanup_consent_seen", false))
@@ -92,6 +94,7 @@ class CloudProviderConsentGateTest {
 
         row.performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        ShadowLooper.idleMainLooper()
 
         assertTrue(prefs.getBoolean("use_local", false))
         assertTrue(prefs.getBoolean("local_cleanup_consent_seen", false))
@@ -117,6 +120,7 @@ class CloudProviderConsentGateTest {
         assertTrue("must list all failover hosts: $message", message.contains("api.openai.com, api.anthropic.com"))
 
         dialog.cancel()
+        ShadowLooper.idleMainLooper()
 
         assertFalse(CloudFeatureToggle.cleanupEnabled(app))
         assertFalse(prefs.getBoolean("local_cleanup_consent_seen", false))
@@ -135,6 +139,7 @@ class CloudProviderConsentGateTest {
 
         row.performClick()
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        ShadowLooper.idleMainLooper()
 
         assertTrue(CloudFeatureToggle.cleanupEnabled(app))
         assertTrue(prefs.getBoolean("local_cleanup_consent_seen", false))

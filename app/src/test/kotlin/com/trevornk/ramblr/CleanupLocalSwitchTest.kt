@@ -21,6 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.util.UUID
@@ -186,6 +187,7 @@ class CleanupLocalSwitchTest {
         assertEquals(localOnly, ProviderChainStore.load(app))
 
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        ShadowLooper.idleMainLooper()
 
         assertFalse(CloudFeatureToggle.cleanupEnabled(app))
         assertFalse(prefs.getBoolean("local_cleanup_consent_seen", false))
@@ -204,9 +206,9 @@ class CleanupLocalSwitchTest {
         CloudFeatureToggle.setCleanupEnabled(app, false)
         val multiChain = ProviderChain(
             listOf(
-                ProviderChainEntry(ProviderKind.LOCAL, model.archive),
                 ProviderChainEntry(ProviderKind.GEMINI, "gemini-2.5-flash"),
                 ProviderChainEntry(ProviderKind.ANTHROPIC, "claude-haiku-4-5"),
+                ProviderChainEntry(ProviderKind.LOCAL, model.archive),
             )
         )
         ProviderChainStore.save(app, multiChain)
@@ -223,6 +225,7 @@ class CleanupLocalSwitchTest {
         )
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        ShadowLooper.idleMainLooper()
 
         assertTrue(CloudFeatureToggle.cleanupEnabled(app))
         assertTrue(prefs.getBoolean("local_cleanup_consent_seen", false))
@@ -249,6 +252,7 @@ class CleanupLocalSwitchTest {
         assertEquals(localOnly, ProviderChainStore.load(app))
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        ShadowLooper.idleMainLooper()
 
         assertTrue(CloudFeatureToggle.cleanupEnabled(app))
         assertTrue(prefs.getBoolean("local_cleanup_consent_seen", false))
