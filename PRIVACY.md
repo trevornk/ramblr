@@ -24,17 +24,19 @@ fully on-device, in which case cleanup does not send text off the device — tho
 go to the cloud if cloud fallback is on and the local recognizer is unavailable (translation always
 needs a cloud provider). The Speech recognition, AI cleanup, and Cloud providers (Mix and match)
 settings show a one-time confirmation naming all configured cloud host(s) before combining on-device
-transcription with cloud cleanup (when AI cleanup is on). Ramblr also enforces that confirmation at
-send time and during connection pre-warming (including for older setups configured before the prompt
-existed): while local mode is selected without recorded consent, cloud cleanup never receives the
+transcription with cloud cleanup (when AI cleanup is on). Ramblr also enforces that confirmation at send time and during connection pre-warming (including
+for older setups configured before the prompt existed): while local mode is selected, a cloud
+cleanup step has a saved key, and consent is not recorded, cloud cleanup never receives the
 transcript (even if local speech fell back to cloud transcription). Any on-device cleanup step in
-the chain still runs; if there is none or it cannot handle the selected style, the raw transcript is
-delivered or saved unchanged, with a notice pointing to **Settings → AI cleanup**. Opening
-**Settings → AI cleanup** while consent is pending shows the confirmation dialog again: allowing
-records consent, while declining or dismissing turns off cloud cleanup and leaves on-device cleanup
-and the AI cleanup switch unchanged. **Settings → AI cleanup** shows the active provider label and
-model, and **Settings → Advanced → Cloud provider chain** shows every configured provider and custom
-base URL.
+the chain still runs; if there is none or it cannot handle the selected style, the transcript is
+kept without cloud cleanup (for live dictation, on-device delivery formatting and replacements —
+such as short-utterance trailing-period trimming, snippets, and confirmed phrase corrections — can
+still apply), with a notice pointing to **Settings → AI cleanup**. (In file jobs with History off,
+the notification and status report only that the text was copied.) Opening **Settings → AI
+cleanup** while consent is pending shows the confirmation dialog again: allowing records consent,
+while declining or dismissing turns off cloud cleanup and leaves on-device cleanup and the AI
+cleanup switch unchanged. **Settings → AI cleanup** shows the active provider label and model, and
+**Settings → Advanced → Cloud provider chain** shows every configured provider and custom base URL.
 
 ### Cloud mode
 
@@ -88,8 +90,10 @@ below). With cloud cleanup off, cleanup can run entirely on-device, including af
 transcription. If you select cloud transcription and speech ends up recognized on-device (for
 example, because cloud transcription failed with **Fall back to on-device if cloud fails** on, the
 cloud entry's transcription switch is off, or only a cleanup-capable cloud entry is configured), the
-resulting transcript still goes to cloud cleanup without the one-time on-device-speech confirmation.
-To prevent that, turn off **Fall back to on-device if cloud fails** (**Settings → Cloud
+resulting transcript still goes to cloud cleanup without the one-time on-device-speech confirmation
+when AI cleanup and cloud cleanup are on, the style is not Verbatim, and a keyed cloud provider
+exists (or when a non-Verbatim translation is requested with cloud cleanup on and a keyed cloud
+provider). To prevent that, turn off **Fall back to on-device if cloud fails** (**Settings → Cloud
 providers**) or turn off cloud cleanup (**Settings → Cloud providers → Mix and match → Cleanup**, or
 switch to **Local** under **Settings → AI cleanup**).
 
@@ -135,14 +139,20 @@ Translation (for dictation or selected text) uses the same configured cloud clea
 The Speech recognition, AI cleanup, and Cloud providers (Mix and match) settings show a one-time
 confirmation naming all configured cloud host(s) in your chain before combining on-device
 transcription with cloud cleanup (when AI cleanup is on), and Ramblr enforces that confirmation at
-send time and pre-warm time (including for older setups without recorded consent). While on-device
-transcription is selected without consent, cloud cleanup is skipped: any on-device cleanup step in
-the chain still runs, and otherwise the raw transcript is kept unchanged with a notice pointing to
-**Settings → AI cleanup** (where opening the screen offers the confirmation again; declining or
-dismissing turns off cloud cleanup without turning off AI cleanup or on-device cleanup). With cloud
-transcription selected instead, if speech is recognized on-device (failed, disabled, or absent cloud
-speech with on-device fallback on), the transcript still goes to cloud cleanup without that one-time
-confirmation; turn off **Fall back to on-device if cloud fails** or cloud cleanup to prevent it.
+send time and pre-warm time (including for older setups without recorded consent) whenever a cloud
+cleanup step has a saved key. While on-device transcription is selected without consent, cloud
+cleanup is skipped: any on-device cleanup step in the chain still runs, and otherwise the
+transcript is kept without cloud cleanup (live-dictation delivery formatting and local replacements
+such as short-utterance trailing-period trimming, snippets, and confirmed phrase corrections can
+still apply), with a notice pointing to **Settings → AI cleanup** (where opening the screen offers
+the confirmation again; declining or dismissing turns off cloud cleanup without turning off AI
+cleanup or on-device cleanup; file jobs with History off report only that the text was copied).
+With cloud transcription selected instead, if speech is recognized on-device (failed, disabled, or
+absent cloud speech with on-device fallback on), the transcript still goes to cloud cleanup without
+that one-time confirmation when AI cleanup and cloud cleanup are on, the style is not Verbatim, and a
+keyed cloud provider exists (or a non-Verbatim translation is requested with cloud cleanup on and a
+keyed cloud provider); turn off **Fall back to on-device if cloud fails** or cloud cleanup to
+prevent it.
 **Settings → AI cleanup** shows the active provider label and model, and **Settings → Cloud
 providers** / **Settings → Advanced → Cloud provider chain** shows every configured provider and
 custom base URL.
