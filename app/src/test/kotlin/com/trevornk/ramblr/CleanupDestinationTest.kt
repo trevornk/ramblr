@@ -46,6 +46,15 @@ class CleanupDestinationTest {
         assertEquals("proxy.example.com", CleanupDestination.hostFor(c))
     }
 
+    @Test fun `non-OpenAI base URL overrides are ignored so consent matches the real endpoint`() {
+        val anthropic = ProviderChainEntry(ProviderKind.ANTHROPIC, "claude-haiku-4-5", baseUrlOverride = "https://ignored.example.com/v1")
+        val gemini = ProviderChainEntry(ProviderKind.GEMINI, "gemini-2.5-flash", baseUrlOverride = "https://ignored.example.com/v1")
+        val omni = ProviderChainEntry(ProviderKind.OMNIROUTE, "m", baseUrlOverride = "https://ignored.example.com/v1")
+        assertEquals("api.anthropic.com", CleanupDestination.hostFor(anthropic))
+        assertEquals("generativelanguage.googleapis.com", CleanupDestination.hostFor(gemini))
+        assertEquals(PostProcessor.destinationHost(OmniRoute.BASE_URL), CleanupDestination.hostFor(omni))
+    }
+
     @Test fun `first cloud transcription skips LOCAL and cleanup-only providers (M9)`() {
         val c = chain(
             ProviderChainEntry(ProviderKind.LOCAL, "m"),

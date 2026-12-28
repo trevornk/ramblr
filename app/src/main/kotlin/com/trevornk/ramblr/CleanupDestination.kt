@@ -21,12 +21,14 @@ object CleanupDestination {
     fun firstCloudTranscription(chain: ProviderChain): ProviderChainEntry? =
         chain.capableEntriesFor(needsTranscription = true).firstOrNull { it.kind != ProviderKind.LOCAL }
 
-    /** Network host cloud cleanup would contact for [entry], e.g. "api.openai.com". */
+    /** Network host cloud cleanup would contact for [entry], e.g. "api.openai.com".
+     *  Only OpenAI-compatible entries honor [ProviderChainEntry.baseUrlOverride] in the real
+     *  cleanup/transcription clients; other kinds always call their fixed endpoint. */
     fun hostFor(entry: ProviderChainEntry): String = when (entry.kind) {
         ProviderKind.OPENAI -> PostProcessor.destinationHost(entry.baseUrlOverride ?: PostProcessor.DEFAULT_BASE_URL)
-        ProviderKind.GEMINI -> PostProcessor.destinationHost(entry.baseUrlOverride ?: GeminiCleanupProvider.BASE_URL)
-        ProviderKind.ANTHROPIC -> PostProcessor.destinationHost(entry.baseUrlOverride ?: AnthropicCleanupProvider.BASE_URL)
-        ProviderKind.OMNIROUTE -> PostProcessor.destinationHost(entry.baseUrlOverride ?: OmniRoute.BASE_URL)
+        ProviderKind.GEMINI -> PostProcessor.destinationHost(GeminiCleanupProvider.BASE_URL)
+        ProviderKind.ANTHROPIC -> PostProcessor.destinationHost(AnthropicCleanupProvider.BASE_URL)
+        ProviderKind.OMNIROUTE -> PostProcessor.destinationHost(OmniRoute.BASE_URL)
         ProviderKind.LOCAL -> "your device"
     }
 

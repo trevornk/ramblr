@@ -190,7 +190,8 @@ class NetworkWarmupTest {
         translationTarget: String? = null,
         translationConsentMissing: Boolean = false,
         hasCredential: (ProviderChainEntry) -> Boolean = allKeysPresent,
-        hasTranslationCredential: (ProviderChainEntry) -> Boolean = hasCredential,
+        hasCleanupCredential: (ProviderChainEntry) -> Boolean = hasCredential,
+        cloudLiveAllowed: Boolean = false,
     ): Set<String> = NetworkWarmup.hostsToWarmForDictation(
         chain = chain,
         useLocalTranscription = useLocalTranscription,
@@ -202,7 +203,8 @@ class NetworkWarmupTest {
         translationTarget = translationTarget,
         translationConsentMissing = translationConsentMissing,
         hasCredential = hasCredential,
-        hasTranslationCredential = hasTranslationCredential,
+        hasCleanupCredential = hasCleanupCredential,
+        cloudLiveAllowed = cloudLiveAllowed,
     )
 
     @Test fun `local mode with cleanup off and cloud fallback off warms nothing even with saved keys`() {
@@ -362,6 +364,108 @@ class NetworkWarmupTest {
                 cloudCleanupEnabled = true,
                 hasCredential = { it.kind == ProviderKind.GEMINI },
             ),
+        )
+    }
+
+    @Test fun `cloud live warms Gemini even when Gemini entry is opted out of batch transcription`() {
+        val chain = ProviderChain(
+            listOf(entry(ProviderKind.GEMINI).copy(useForTranscription = false, enabled = false))
+        )
+        assertEquals(
+            setOf("generativelanguage.googleapis.com"),
+            hostsFor(
+                chain = chain,
+                useLocalTranscription = false,
+                hasCredential = { false },
+                cloudLiveAllowed = true,
+            ),
+        )
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                chain = chain,
+                useLocalTranscription = false,
+                hasCredential = { false },
+                cloudLiveAllowed = false,
+            ),
+        )
+    }
+
+    @Test fun `cleanup and translation warm entries reachable via legacy key while transcription does not`() {
+        val gemini = entry(ProviderKind.GEMINI).copy(id = "g1")
+        val anthropic = entry(ProviderKind.ANTHROPIC).copy(id = "a1")
+        val chain = ProviderChain(listOf(gemini, anthropic))
+
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                chain = chain,
+                useLocalTranscription = false,
+                postProcessingEnabled = false,
+                cloudCleanupEnabled = false,
+                hasCredential = { false },
+                hasCleanupCredential = { true },
+            ),
+        )
+        assertEquals(
+            setOf("generativelanguage.googleapis.com", "api.anthropic.com"),
+            hostsFor(
+                chain = chain,
+                useLocalTranscription = true,
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                hasCredential = { false },
+                hasCleanupCredential = { true },
+            ),
+        )
+        assertEquals(
+            setOf("generativelanguage.googleapis.com", "api.anthropic.com"),
+            hostsFor(
+                chain = chain,
+                useLocalTranscription = true,
+                postProcessingEnabled = false,
+                cloudCleanupEnabled = true,
+                translationTarget = "German",
+                hasCredential = { false },
+                hasCleanupCredential = { true },
+            ),
+        )
+    }
+
+    @Test fun `single OpenAI non-translation cleanup matches pre-flight credential lookup`() {
+        val openai = entry(ProviderKind.OPENAI).copy(id = "o1")
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                chain = ProviderChain(listOf(openai)),
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                hasCredential = { false },
+                hasCleanupCredential = { true },
+            ),
+        )
+    }
+
+    @Test fun `baseUrlOverride is ignored for Anthropic, Gemini, and OmniRoute`() {
+        val hosts = NetworkWarmup.hostsToWarm(
+            transcriptionCandidates = listOf(entry(ProviderKind.GEMINI, baseUrlOverride = "https://ignored-g.example.com/v1")),
+            cleanupChain = ProviderChain(
+                listOf(
+                    entry(ProviderKind.ANTHROPIC, baseUrlOverride = "https://ignored-a.example.com/v1"),
+                    entry(ProviderKind.OMNIROUTE, baseUrlOverride = "https://ignored-o.example.com/v1"),
+                    entry(ProviderKind.OPENAI, baseUrlOverride = "https://honored.example.com/v1"),
+                )
+            ),
+            hasCredential = allKeysPresent,
+        )
+        val expectedOmni = if (OmniRoute.isConfigured) {
+            setOfNotNull(OmniRoute.BASE_URL.toHttpUrlOrNull()?.host)
+        } else {
+            emptySet()
+        }
+        assertEquals(
+            setOf("generativelanguage.googleapis.com", "api.anthropic.com", "honored.example.com") + expectedOmni,
+            hosts,
         )
     }
 }
