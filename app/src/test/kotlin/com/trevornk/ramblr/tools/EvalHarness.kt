@@ -93,7 +93,11 @@ private fun callOpenAi(apiKey: String, model: String, prompt: String, text: Stri
         fun request(body: JSONObject) = Request.Builder().url(PostProcessor.ENDPOINT_URL)
             .header("Authorization", "Bearer $apiKey")
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
-        var response = NetworkClients.shared.newCall(request(original)).execute()
+        var response = NetworkClients.noRedirects.newCall(request(original)).execute()
+        if (NetworkClients.isRedirect(response.code)) {
+            response.close()
+            return PostProcessor.Result(null, NetworkClients.redirectMessage(response.code))
+        }
         var responseBody = response.body.string()
         if (!knownUnsupported && TemperatureRejectionClassifier.isTemperatureRejection(responseBody, response.code)) {
             response.close()
@@ -103,7 +107,11 @@ private fun callOpenAi(apiKey: String, model: String, prompt: String, text: Stri
                 evalUnsupportedTemperature.remove(oldest.key, oldest.value)
             }
             val retry = JSONObject(original.toString()).apply { remove("temperature") }
-            response = NetworkClients.shared.newCall(request(retry)).execute()
+            response = NetworkClients.noRedirects.newCall(request(retry)).execute()
+            if (NetworkClients.isRedirect(response.code)) {
+                response.close()
+                return PostProcessor.Result(null, NetworkClients.redirectMessage(response.code))
+            }
             responseBody = response.body.string()
         }
         response.use {
@@ -123,7 +131,10 @@ private fun callAnthropic(apiKey: String, model: String, prompt: String, text: S
     AnthropicCleanupProvider.headers(apiKey).forEach { (name, value) -> requestBuilder.header(name, value) }
 
     return try {
-        NetworkClients.shared.newCall(requestBuilder.build()).execute().use { response ->
+        NetworkClients.noRedirects.newCall(requestBuilder.build()).execute().use { response ->
+            if (NetworkClients.isRedirect(response.code)) {
+                return PostProcessor.Result(null, NetworkClients.redirectMessage(response.code))
+            }
             val responseBody = response.body.string()
             if (!response.isSuccessful && responseBody.isBlank()) {
                 PostProcessor.Result(null, "HTTP ${response.code}")
@@ -147,7 +158,10 @@ private fun callGemini(apiKey: String, model: String, prompt: String, text: Stri
         .build()
 
     return try {
-        NetworkClients.shared.newCall(request).execute().use { response ->
+        NetworkClients.noRedirects.newCall(request).execute().use { response ->
+            if (NetworkClients.isRedirect(response.code)) {
+                return PostProcessor.Result(null, NetworkClients.redirectMessage(response.code))
+            }
             val responseBody = response.body.string()
             if (!response.isSuccessful && responseBody.isBlank()) {
                 PostProcessor.Result(null, "HTTP ${response.code}")

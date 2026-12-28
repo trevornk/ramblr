@@ -478,14 +478,15 @@ internal class ImePanelController(
             // "Not translated: needs a cloud provider") keeps it; the generic failure would hide it.
             val redirectMsg = NetworkClients.redirectCodeIn(cleanupError)?.let(NetworkClients::redirectMessage)
             notice(
-                if (dictationTranslation == null) {
-                    when {
+                when {
+                    dictationTranslation == null -> when {
                         redirectMsg != null -> "Cleanup failed — $redirectMsg"
                         numbersConverted -> "Cleanup failed — inserted text with numbers as digits"
                         else -> "Cleanup failed — inserted raw transcript"
                     }
-                }
-                else lastMessage ?: translationFailedMessage,
+                    redirectMsg != null -> "Not translated: $redirectMsg"
+                    else -> lastMessage ?: translationFailedMessage
+                },
             )
         }
     }

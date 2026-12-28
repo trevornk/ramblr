@@ -756,7 +756,7 @@ object CleanupWaterfallExecutor {
                     // message, see toStepOutcome) into the final result, so an all-steps-failed outcome
                     // is diagnosable instead of an opaque "All cleanup steps failed" (L2).
                     val message = firstFidelityFailure
-                        ?: lastFailure?.let { "All cleanup steps failed: $it" }
+                        ?: lastFailure?.let { "${NetworkClients.ALL_CLEANUP_STEPS_FAILED_PREFIX}$it" }
                         ?: "All cleanup steps failed"
                     callback(PostProcessor.Result(null, message))
                 }
@@ -1388,7 +1388,8 @@ object CleanupWaterfallExecutor {
             is CleanupHttpOutcome.Ok -> {
                 val result = parse(httpOutcome.body)
                 if (!result.text.isNullOrBlank()) CleanupStepOutcome.Success(result.text)
-                else CleanupStepOutcome.StepFailed(result.error)
+                // Prefix provider error text so it can never match NetworkClients.redirectCodeIn.
+                else CleanupStepOutcome.StepFailed(result.error?.let { "Provider error: $it" })
             }
         }
 

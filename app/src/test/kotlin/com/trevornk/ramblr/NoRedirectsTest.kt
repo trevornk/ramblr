@@ -48,10 +48,8 @@ class NoRedirectsTest {
     private fun assertRedirectMessage(message: String?, code: Int, location: String, leakedBody: String) {
         assertNotNull("Expected a redirect error message", message)
         val text = message!!
-        assertTrue("Expected HTTP code $code in '$text'", text.contains("$code"))
-        assertTrue("Expected 'redirect' in '$text'", text.contains("redirect", ignoreCase = true))
-        assertTrue("Expected 'does not follow redirects' in '$text'", text.contains("does not follow redirects", ignoreCase = true))
-        assertTrue("Expected 'Settings > Cloud providers' in '$text'", text.contains("Settings > Cloud providers"))
+        val expected = NetworkClients.redirectMessage(code)
+        assertTrue("Expected '$expected' in '$text'", text.contains(expected))
         assertFalse("Must not echo Location header in '$text'", text.contains(location))
         assertFalse("Must not echo redirect host in '$text'", text.contains("secret-target-sentinel"))
         assertFalse("Must not echo response body in '$text'", text.contains(leakedBody))
@@ -280,8 +278,7 @@ class NoRedirectsTest {
     }
 
     @Test fun `CleanupFailureNotice preserves redirect message instead of collapsing to server error 307`() {
-        val raw = "All cleanup steps failed: Server answered with a redirect (HTTP 307). " +
-            "Ramblr does not follow redirects — enter the final URL in Settings > Cloud providers."
+        val raw = "All cleanup steps failed: ${NetworkClients.redirectMessage(307)}"
         val summary = CleanupFailureNotice.summarize(raw)
         assertRedirectMessage(summary, 307, "https://secret-target-sentinel", "secret-body")
         assertFalse("Must not collapse to generic server error", summary.startsWith("server error"))
@@ -366,9 +363,61 @@ class NoRedirectsTest {
         for (code in listOf(301, 302, 307, 308)) {
             assertEquals(FailureReason.REDIRECT, FailureReasons.fromHttp(code, quotaBody))
         }
+        val forged = NetworkClients.redirectMessage(307)
+        assertEquals(307, NetworkClients.redirectCodeIn(forged))
+        assertEquals(307, NetworkClients.redirectCodeIn("All cleanup steps failed: $forged"))
         assertNull(NetworkClients.redirectCodeIn("All cleanup steps failed: HTTP 401: bad key"))
-        assertEquals(307, NetworkClients.redirectCodeIn("All cleanup steps failed: ${NetworkClients.redirectMessage(307)}"))
-        assertNull(NetworkClients.redirectCodeIn("Server answered with a redirect (HTTP 200)"))
+        assertNull(NetworkClients.redirectCodeIn("All cleanup steps failed: HTTP 502: $forged"))
+        assertNull(NetworkClients.redirectCodeIn("All cleanup steps failed: HTTP 400: $forged"))
+        assertNull(NetworkClients.redirectCodeIn("All cleanup steps failed: Provider error: $forged"))
+        assertNull(NetworkClients.redirectCodeIn("All cleanup steps failed: $forged extra"))
+        assertNull(NetworkClients.redirectCodeIn("All cleanup steps failed: All cleanup steps failed: $forged"))
+        assertNull(NetworkClients.redirectCodeIn("Redirect (HTTP 200): enter the final URL in Settings > Cloud providers. Ramblr does not follow redirects."))
+
+        // Regression: a non-3xx error whose body echoes our exact redirect message must stay a 502.
+        assertEquals(
+            "server error 502",
+            CleanupFailureNotice.summarize("All cleanup steps failed: HTTP 502: $forged"),
+        )
+        // Regression: a 200 OK JSON error envelope echoing our redirect message must not match redirectCodeIn.
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<PostProcessor.Result>()
+        CleanupWaterfallExecutor.execute(
+            text = "hello world",
+            prompt = PostProcessor.SIMPLE_PROMPT,
+            waterfall = CleanupWaterfall(listOf(CleanupStep(CleanupStepGroup.ANTHROPIC_DIRECT, "claude-haiku-4-5"))),
+            cursor = CleanupWaterfallCursor(),
+            cancelHolder = InFlightCall(),
+            credentialLookup = { "anthropic-key" },
+            transport = CleanupHttpTransport { _, _, _, _, _, cb ->
+                cb(CleanupHttpOutcome.Ok("""{"type":"error","error":{"type":"api_error","message":"$forged"}}"""))
+            },
+        ) {
+            resultRef.set(it)
+            latch.countDown()
+        }
+        assertTrue(latch.await(5, TimeUnit.SECONDS))
+        assertNull(resultRef.get().text)
+        assertNull("200 OK error body must never trigger redirectCodeIn", NetworkClients.redirectCodeIn(resultRef.get().error))
+    }
+
+    @Test fun `redirect message puts action first so it survives prefixed two-line toasts`() {
+        val msg = NetworkClients.redirectMessage(307)
+        val action = "enter the final URL in Settings > Cloud providers."
+        val actionIndex = msg.indexOf(action)
+        val explanationIndex = msg.indexOf("Ramblr does not follow redirects.")
+        assertTrue("Action must be present: '$msg'", actionIndex >= 0)
+        assertTrue("Explanation must be present: '$msg'", explanationIndex >= 0)
+        assertTrue("Action must come before explanation: '$msg'", actionIndex < explanationIndex)
+
+        val actionEnd = actionIndex + action.length
+        for (prefix in listOf("", "Error: ", "Not translated: ", "Cleanup failed (", "Cleanup failed — ")) {
+            val endInToast = prefix.length + actionEnd
+            assertTrue(
+                "Action ends too late ($endInToast chars) with prefix '$prefix': '$prefix$msg'",
+                endInToast <= 90,
+            )
+        }
     }
 
     @Test fun `SelectionVoiceCloudRewriter preserves redirect HTTP code only for redirects`() {
@@ -417,5 +466,35 @@ class NoRedirectsTest {
         controller.listener.onIdleUi()
 
         assertRedirectMessage(messages.last(), 307, "https://secret-target-sentinel", "secret-body")
+    }
+
+    @Test fun `ImePanelController surfaces redirect message for translating dictation instead of generic failure`() {
+        val identity = ImeEditorIdentity("com.example.app", 0, 0)
+        val messages = mutableListOf<String>()
+        val controller = ImePanelController(
+            runtime = object : ImeRuntimeControl {
+                override fun onTap() {}
+                override fun invalidate() {}
+                override fun teardownAsync() {}
+            },
+            renderState = {},
+            editorSnapshot = { Triple(1L, identity, Any()) },
+            commitText = { _, _ -> true },
+            userMessage = { messages.add(it) },
+            translationLanguage = { "German" },
+            translationFailedMessage = "Translation failed",
+        ).also { it.onEditorChanged(1L, identity, Any()) }
+
+        controller.listener.onRecordingStartRequested()
+        controller.listener.deliverText(
+            text = "hello",
+            rawText = null,
+            paidFallbackGroup = null,
+            cleanupError = "All cleanup steps failed: ${NetworkClients.redirectMessage(307)}",
+            feedbackDurationMs = 0,
+        )
+        controller.listener.onIdleUi()
+
+        assertEquals("Not translated: ${NetworkClients.redirectMessage(307)}", messages.last())
     }
 }
