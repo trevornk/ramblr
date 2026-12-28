@@ -42,6 +42,63 @@ object NetworkWarmup {
     internal val client get() = NetworkClients.shared
 
     /**
+     * Mode- and feature-aware pre-warm selection for [DictationRuntime]: only returns hosts that
+     * the upcoming dictation could actually call, gated on credentials:
+     * - Transcription hosts: only when [useLocalTranscription] is false, or when
+     *   [allowCloudFallback] is on. Uses [ProviderChainRuntime.transcriptionCandidates] with
+     *   [allowLocalFallback] just like `transcribeApi`.
+     * - Cleanup hosts: only when [postProcessingEnabled] is true, [styleIntent] is not
+     *   [CleanupStyleIntent.VERBATIM], and [cloudCleanupEnabled] is on (via
+     *   [ProviderChainRuntime.effectiveChainForCleanup] and [ProviderChain.capableEntriesFor]).
+     * - Translation hosts: when [translationTarget] is non-null, [styleIntent] is not
+     *   [CleanupStyleIntent.VERBATIM], and [KeyboardTranslationRouting.route] returns
+     *   [KeyboardTranslationRouting.Route.Cloud] (using the same effective cleanup chain,
+     *   [translationConsentMissing], and [hasTranslationCredential] as the real call site in
+     *   [DictationRuntime]), warms that chain's hosts even when [postProcessingEnabled] is false.
+     *   When translation routes to cloud, it replaces the cleanup chain for that dictation.
+     */
+    internal fun hostsToWarmForDictation(
+        chain: ProviderChain,
+        useLocalTranscription: Boolean,
+        allowCloudFallback: Boolean,
+        allowLocalFallback: Boolean,
+        postProcessingEnabled: Boolean,
+        cloudCleanupEnabled: Boolean,
+        styleIntent: CleanupStyleIntent,
+        translationTarget: String?,
+        translationConsentMissing: Boolean,
+        hasCredential: (ProviderChainEntry) -> Boolean,
+        hasTranslationCredential: (ProviderChainEntry) -> Boolean = hasCredential,
+    ): Set<String> {
+        val transcriptionCandidates = if (!useLocalTranscription || allowCloudFallback) {
+            ProviderChainRuntime.transcriptionCandidates(chain, allowLocalFallback)
+        } else {
+            emptyList()
+        }
+        val effectiveCleanupChain = ProviderChainRuntime.effectiveChainForCleanup(
+            chain, cloudCleanupEnabled, allowLocalFallback,
+        )
+        val translationChain = if (translationTarget != null && styleIntent != CleanupStyleIntent.VERBATIM) {
+            val route = KeyboardTranslationRouting.route(
+                target = translationTarget,
+                effectiveChain = effectiveCleanupChain,
+                consentMissing = translationConsentMissing,
+                hasCredential = hasTranslationCredential,
+            )
+            (route as? KeyboardTranslationRouting.Route.Cloud)?.chain ?: ProviderChain(emptyList())
+        } else {
+            ProviderChain(emptyList())
+        }
+        val cleanupChain = when {
+            translationChain.entries.isNotEmpty() -> translationChain
+            postProcessingEnabled && styleIntent != CleanupStyleIntent.VERBATIM ->
+                ProviderChain(effectiveCleanupChain.capableEntriesFor(needsTranscription = false))
+            else -> ProviderChain(emptyList())
+        }
+        return hostsToWarm(transcriptionCandidates, cleanupChain, hasCredential)
+    }
+
+    /**
      * Distinct hostnames the upcoming dictation might actually call, derived from the same
      * candidate lists [WhisperAccessibilityService] uses to route the real requests. A provider
      * with a [ProviderChainEntry.baseUrlOverride] warms that host instead of the default one, so

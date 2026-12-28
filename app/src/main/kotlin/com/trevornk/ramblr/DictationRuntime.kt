@@ -1167,15 +1167,20 @@ class DictationRuntime internal constructor(
      */
     private fun warmUpCloudConnectionsIfNeeded(styleIntent: CleanupStyleIntent) {
         val chain = ProviderChainStore.load(context)
-        val transcriptionCandidates = ProviderChainRuntime.transcriptionCandidates(chain)
-        val cleanupChain = if (styleIntent == CleanupStyleIntent.VERBATIM) {
-            ProviderChain(emptyList())
-        } else {
-            ProviderChainRuntime.effectiveChainForCleanup(chain, CloudFeatureToggle.cleanupEnabled(context))
-        }
-        val hosts = NetworkWarmup.hostsToWarm(transcriptionCandidates, cleanupChain) { entry ->
-            ProviderCredentialStore.isConfiguredOrLegacy(context, entry)
-        }
+        val requestedTranslation = listener.translationTarget()
+        val hosts = NetworkWarmup.hostsToWarmForDictation(
+            chain = chain,
+            useLocalTranscription = prefs().getBoolean("use_local", true),
+            allowCloudFallback = DictationModeToggle.allowCloudFallback(context),
+            allowLocalFallback = DictationModeToggle.allowLocalFallback(context),
+            postProcessingEnabled = PostProcessingToggle.shouldRunCleanup(PostProcessingToggle.isEnabled(context)),
+            cloudCleanupEnabled = CloudFeatureToggle.cleanupEnabled(context),
+            styleIntent = styleIntent,
+            translationTarget = requestedTranslation,
+            translationConsentMissing = requestedTranslation != null && KeyboardTranslationReadiness.consentMissing(context),
+            hasCredential = { ProviderCredentialStore.isConfiguredOrLegacy(context, it) },
+            hasTranslationCredential = { KeyboardTranslationReadiness.hasCredential(context, it) },
+        )
         NetworkWarmup.warmUpAsync(hosts)
     }
 
