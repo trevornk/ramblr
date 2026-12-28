@@ -39,11 +39,6 @@ object CleanupDestination {
         ProviderKind.LOCAL -> "on-device"
     }
 
-    /** Host to name in the "cleanup sends text off-device" consent for [chain]; falls back to the
-     *  OpenAI default the Cloud switch would seed when no cloud entry exists yet. */
-    fun consentHost(chain: ProviderChain): String =
-        firstCloudEntry(chain)?.let { hostFor(it) } ?: PostProcessor.destinationHost(PostProcessor.DEFAULT_BASE_URL)
-
     /** All distinct network hosts cloud cleanup may contact in [chain], in failover order
      *  (skipping LOCAL, disabled, and cleanup-opted-out entries via [ProviderChain.capableEntriesFor]). */
     fun cloudHosts(chain: ProviderChain): List<String> =

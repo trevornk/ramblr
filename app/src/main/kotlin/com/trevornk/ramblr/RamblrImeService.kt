@@ -852,7 +852,7 @@ class RamblrImeService : InputMethodService() {
                 KeyboardTranslation.setTarget(this, language.code)
                 showMessage(getString(R.string.ime_translate_changed, language.englishName))
             }
-            picker.showConsent(KeyboardTranslationReadiness.consentHost(this))
+            picker.showConsent(KeyboardTranslationReadiness.consentHosts(this))
             return
         } else {
             KeyboardTranslation.setTarget(this, language.code)

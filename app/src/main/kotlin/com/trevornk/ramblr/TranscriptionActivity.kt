@@ -500,7 +500,7 @@ class TranscriptionActivity : BaseSettingsActivity() {
             .setTitle("Cleanup sends text off-device")
             .setMessage(
                 "Local transcription keeps audio on your phone, but cleanup sends the " +
-                    "transcribed text to ${CleanupDestination.consentHost(ProviderChainStore.load(this))} to fix " +
+                    "transcribed text to ${CleanupDestination.consentHostsSummary(ProviderChainStore.load(this))} to fix " +
                     "grammar and punctuation. Switch to local transcription anyway?"
             )
             .setPositiveButton("Switch anyway") { _, _ ->

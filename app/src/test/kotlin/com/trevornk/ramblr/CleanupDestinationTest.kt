@@ -20,15 +20,15 @@ class CleanupDestinationTest {
         assertNull(CleanupDestination.firstCloudEntry(chain(ProviderChainEntry(ProviderKind.LOCAL, "m"))))
     }
 
-    @Test fun `consent host names the real provider, not always OpenAI (M9)`() {
+    @Test fun `consent hosts summary names the real provider, not always OpenAI (M9)`() {
         val gemini = chain(ProviderChainEntry(ProviderKind.GEMINI, "gemini-2.5-flash"))
-        assertEquals("generativelanguage.googleapis.com", CleanupDestination.consentHost(gemini))
+        assertEquals("generativelanguage.googleapis.com", CleanupDestination.consentHostsSummary(gemini))
         val anthropic = chain(ProviderChainEntry(ProviderKind.ANTHROPIC, "claude-haiku-4-5"))
-        assertEquals("api.anthropic.com", CleanupDestination.consentHost(anthropic))
+        assertEquals("api.anthropic.com", CleanupDestination.consentHostsSummary(anthropic))
     }
 
-    @Test fun `consent host falls back to the OpenAI default when no cloud entry exists`() {
-        assertEquals("api.openai.com", CleanupDestination.consentHost(chain(ProviderChainEntry(ProviderKind.LOCAL, "m"))))
+    @Test fun `consent hosts summary falls back to the OpenAI default when no cloud entry exists`() {
+        assertEquals("api.openai.com", CleanupDestination.consentHostsSummary(chain(ProviderChainEntry(ProviderKind.LOCAL, "m"))))
     }
 
     @Test fun `cloud subtitle detail names the provider and model (M9)`() {
@@ -115,7 +115,7 @@ class CanFallBackToCloudCleanupTest {
         )
         assertEquals(ProviderKind.GEMINI, CleanupDestination.firstCloudEntry(c)?.kind)
         assertEquals(ProviderKind.GEMINI, CleanupDestination.firstCloudTranscription(c)?.kind)
-        assertEquals("generativelanguage.googleapis.com", CleanupDestination.consentHost(c))
+        assertEquals("generativelanguage.googleapis.com", CleanupDestination.consentHostsSummary(c))
     }
 
     @Test fun `per-task opt-outs pick different destinations per task`() {

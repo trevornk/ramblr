@@ -332,7 +332,7 @@ class CleanupActivity : BaseSettingsActivity() {
             .setTitle("Cleanup sends text off-device")
             .setMessage(
                 "Local transcription keeps audio on your phone, but cleanup sends the " +
-                    "transcribed text to ${CleanupDestination.consentHost(ProviderChainStore.load(this))} to fix " +
+                    "transcribed text to ${CleanupDestination.consentHostsSummary(ProviderChainStore.load(this))} to fix " +
                     "grammar and punctuation. Enable cleanup anyway?"
             )
             .setPositiveButton("Enable cleanup") { _, _ ->
@@ -357,10 +357,9 @@ class CleanupActivity : BaseSettingsActivity() {
         }
         val useLocal = prefs().getBoolean("use_local", true)
         val chain = ProviderChainStore.load(this)
-        val entry = CleanupDestination.firstCloudEntry(chain)
-        val host = entry?.let { CleanupDestination.hostFor(it) } ?: CleanupDestination.consentHost(chain)
-        return if (useLocal) "Sends transcript over the network to $host, even though transcription stays on-device."
-        else "Sends transcript to $host to fix grammar and punctuation."
+        val hosts = CleanupDestination.consentHostsSummary(chain)
+        return if (useLocal) "Sends transcript over the network to $hosts, even though transcription stays on-device."
+        else "Sends transcript to $hosts to fix grammar and punctuation."
     }
 
     /** The billing half of the cleanup disclosure, shown as the row's fine print under
