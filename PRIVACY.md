@@ -19,17 +19,18 @@ If optional cleanup (or translation) is also enabled while local mode is selecte
 *text* (not audio) is sent from the device to the cleanup provider(s) you configure (see "Cleanup
 providers" below) to fix grammar, punctuation, and clarity — unless cleanup is configured as
 fully on-device, in which case neither audio nor text leaves the device (translation always needs a
-cloud provider). The app shows a one-time confirmation before local transcription is first combined
-with off-device cleanup (no confirmation is needed for on-device-only cleanup); that dialog names
-the first cloud host in your chain. **Settings → AI cleanup** shows the active provider label and
-model, and **Settings → Advanced → Cloud provider chain** shows every configured provider and
-custom base URL.
+cloud provider). The Speech recognition and AI cleanup settings can show a one-time confirmation
+naming the cloud host. The Mix and match switches apply routing changes immediately. With local
+transcription and cloud cleanup enabled, transcript text may be sent to the configured cloud
+providers. **Settings → AI cleanup** shows the active provider label and model, and
+**Settings → Advanced → Cloud provider chain** shows every configured provider and custom base URL.
 
 ### Cloud mode
 
 In cloud mode, recorded audio is sent directly from the device to the transcription-capable
-provider(s) *you configure* in your provider chain (**Settings → Cloud providers**), tried in
-order, falling through to the next configured provider on failure. The possible destinations are:
+provider(s) *you configure* in your provider chain (**Settings → Cloud providers**), falling
+through on failure. (When Live cloud transcription is enabled, Gemini is tried first; see below.)
+The possible destinations are:
 
 - **OpenAI** (`api.openai.com`) — `/v1/audio/transcriptions`.
 - **Google Gemini** (`generativelanguage.googleapis.com`):
@@ -42,9 +43,9 @@ order, falling through to the next configured provider on failure. The possible 
   - Other multimodal Gemini models (e.g. `gemini-3.1-flash-lite`) send the audio inline as base64
     in a `generateContent` request (`/v1beta/models/<model>:generateContent`).
   - Optional **Live cloud transcription** (Settings → Speech recognition, off by default,
-    experimental; requires cloud transcription and a Gemini key) streams 16 kHz PCM audio over
-    WebSocket (`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`).
-    If the live stream fails, the recording still finishes over the normal batch path.
+    experimental) streams audio to Gemini (`wss://generativelanguage.googleapis.com`) first when
+    enabled in cloud mode using an available Gemini key, which may be from an older setup. If Live
+    fails, the normal batch chain handles the recording.
 - **Groq** (`api.groq.com/openai/v1`) — curated preset using the OpenAI-compatible transcription
   API.
 - **OpenRouter** (`openrouter.ai/api/v1`) — curated preset using the OpenAI-compatible
@@ -75,12 +76,10 @@ to the cleanup provider(s) you configure (see "Cleanup providers" below).
 
 ## Cleanup providers
 
-Cleanup sends the transcribed *text* (never audio) to the provider steps *you configure* in
-Settings, tried in order, falling through to the next configured step when one fails. That
-fallthrough is the point of the feature — so if you configure more than one provider, a failure
-at your first choice means the text **is** sent to your next configured provider. Text is only
-ever sent to steps you added yourself; there are no built-in silent fallbacks to providers you
-didn't configure.
+Cleanup sends the transcribed *text* (never audio) to the eligible steps in your cleanup chain,
+which starts with an OpenAI entry by default. Cleanup can resume at a recently successful step and
+fall through to later eligible steps. There are no built-in fallbacks to providers outside your
+chain.
 
 The possible destinations are:
 
@@ -97,23 +96,26 @@ The possible destinations are:
   **OmniRoute** gateway (absent in standard builds). This app has no way to vouch for the privacy
   practices of a custom endpoint; that responsibility is yours as the person who configured it.
 - **Fully on-device** — cleanup runs against a small language model downloaded to the phone. A
-  configuration whose only step(s) are on-device sends nothing off the device, ever: combined
-  with local transcription mode (and with cloud fallback off), neither audio nor text leaves the
-  phone.
+  configuration whose only step(s) are on-device sends no audio or transcript text off the device
+  when combined with local transcription and cloud fallback off (see "Other network connections"
+  for model downloads and saved-key pre-warming).
 
-Alongside the transcribed text, cloud cleanup requests send the selected cleanup style's system
-prompt (built-in or custom) and, for built-in prompts and translation (or custom prompts containing
-`{{vocabulary}}`), your **personal vocabulary** terms. On-device cleanup never puts your personal
-vocabulary into the model prompt; it applies vocabulary locally after generation. Your **confirmed
-phrase corrections** and **snippets** are applied locally on device and are never sent to
-providers. Per-app style mappings store app package names locally only to pick which style to use;
-the package name is not sent to providers.
+Alongside the transcribed text, cloud cleanup and translation requests send the selected style's
+system prompt (built-in or custom) and include your **personal vocabulary** when the prompt contains
+`{{vocabulary}}`. Built-in cleanup and translate-only prompts include that placeholder. On-device
+cleanup never puts your personal vocabulary into the model prompt; it applies vocabulary locally
+after generation. Your **confirmed phrase corrections** and **snippets** are applied locally on
+device and are never sent to providers. You can export vocabulary and confirmed correction rules as
+JSON to a location you choose in Android's file picker, which can be cloud-backed. Per-app style
+mappings store app package names locally only to pick which style to use; the package name is not
+sent to providers.
 
 Translation (for dictation or selected text) uses the same configured cloud cleanup providers only
 — never an on-device model.
 
-The one-time off-device consent dialog names the first cloud host in your chain, **Settings → AI
-cleanup** shows the active provider label and model, and **Settings → Cloud providers** /
+The Speech recognition and AI cleanup settings can show a one-time confirmation naming the first
+cloud host in your chain; the Mix and match switches apply routing changes immediately. **Settings
+→ AI cleanup** shows the active provider label and model, and **Settings → Cloud providers** /
 **Settings → Advanced → Cloud provider chain** shows every configured provider and custom base URL.
 If **Fall back to on-device if cloud fails** (on by default) is enabled and a local cleanup model
 is installed, an on-device floor is tried after cloud steps fail. If every configured step fails,
@@ -123,11 +125,10 @@ step) — no request is sent to any provider you did not configure.
 ## API keys
 
 If you use cloud features, your API keys (for OpenAI, Google Gemini, Anthropic, Groq, OpenRouter,
-a custom OpenAI-compatible endpoint, and/or OmniRoute in builds configured with it) are stored per
-provider entry locally on your device in Android-Keystore-encrypted app storage
-(`ramblr_provider_credentials`). They are sent in HTTP headers (`Authorization: Bearer`,
-`x-api-key`, or `x-goog-api-key`, never in URL query strings) directly to the corresponding
-provider.
+a custom OpenAI-compatible endpoint, and/or OmniRoute in builds configured with it) are normally
+stored in Keystore-encrypted app storage. Current entries have individual slots, and older
+per-provider slots may remain. If encrypted storage is unavailable, keys entered during that session
+may be kept only in memory. Keys are sent in HTTP headers directly to the corresponding provider.
 
 I do not operate a relay server for these requests.
 
@@ -136,26 +137,23 @@ I do not operate a relay server for these requests.
 Beyond the transcription and cleanup providers you configure, Ramblr can make these network
 requests:
 
-- **Cloud model list.** When you open the add/edit dialog in **Settings → Cloud providers** (or
-  pick a cloud cleanup provider during onboarding), Ramblr refreshes a public JSON list of cloud
-  models and prices from `gist.githubusercontent.com` at most once a day, cached in
-  `ramblr_model_catalog_cache`. No API key or user data is sent. If the fetch fails, a bundled list
-  is used.
-- **Model downloads.** Speech, streaming-preview, on-device cleanup, and silence-detection models
-  are downloaded from `github.com` (the `sherpa-onnx` release files: Parakeet 110M and Silero VAD)
-  or `huggingface.co` (Parakeet 0.6B v3, Parakeet Unified 0.6B, Canary 180M Flash, Streaming
-  Zipformer2, Mumble Cleanup 2-Stage, and LFM2.5 350M), and checked against a pinned SHA-256 before
+- **Cloud model list.** When the catalog is opened, Ramblr refreshes a public JSON list of cloud
+  models and prices from `gist.githubusercontent.com` if the last successful fetch is at least a day
+  old or there is no cache. Failed attempts can retry after five minutes. Ramblr uses the cached
+  list when available and the bundled list otherwise. The GET includes no API key or app-supplied
+  user data.
+- **Model downloads.** Model downloads start at `github.com` or `huggingface.co` and can follow
+  redirects to their asset or CDN hosts. Files are verified against pinned SHA-256 hashes before
   installation. Speech, streaming-preview, and cleanup models are downloaded only when you pick
   them; local transcription also downloads Silero VAD (~644 KB) automatically if it is missing.
 - **Self-update (`github` flavor only).** The sideload build from GitHub Releases checks
   `api.github.com/repos/trevornk/ramblr/releases/latest` every 6 hours by default (notifications
   on by default; optional auto-install off by default, downloads the release APK from GitHub and
   verifies its SHA-256). The `storefront` build used by F-Droid does not contain self-update code.
-- **Connection pre-warming.** When a recording starts, Ramblr sends a lightweight HTTPS `HEAD /`
-  request (no audio, text, or API key) to configured cloud provider hosts that have an API key
-  stored, to reduce handshake delay if a request is made. This check currently runs based on saved
-  keys and chain entries even if local transcription, cloud fallback off, or cleanup off would
-  prevent a real request to that host.
+- **Connection pre-warming.** Starting a recording can send an HTTPS `HEAD /` to cloud hosts with
+  saved keys, even for an on-device dictation (cleanup-only hosts are skipped when cloud cleanup is
+  disabled). These requests carry no audio, transcript, or API key. The hosts can see the
+  connection's IP address and may redirect it.
 
 ## Dictation history
 
@@ -166,7 +164,9 @@ and from device-to-device transfer. It is never uploaded automatically. If you o
 and explicitly rerun cleanup or translate it, Ramblr asks before sending the saved raw transcript
 and chosen style/translation prompt to a cloud provider (personal vocabulary is not attached to
 history reprocessing). You can turn history off in Settings, and you can delete recorded entries
-from the history screen.
+from the history screen. You can also share a manual backup ZIP containing history, the redacted
+benchmark log, and plain settings through Android's share sheet (see "Android backup and device
+transfer" below).
 
 The optional **Ramblr Voice** keyboard records the final accepted output in this same local
 history before attempting its one-shot insertion, when history and editor retention are allowed.
@@ -178,13 +178,13 @@ and is always suppressed for editors that request no personalized learning.
 ## Audio files and recorded notes
 
 Ramblr can transcribe an audio file you pick or share to it, and can record a note on the device to
-transcribe later. A shared or picked file is copied into the app's private storage only for the
-duration of the job and deleted when the transcript is saved (a failed job keeps its copy so you can
-retry; you can delete it from the Audio files screen). A recorded note stays in private storage until
-you delete it or transcribe it. If a finished live dictation fails due to an error, timeout, or
-missing local model (with cloud fallback off), Ramblr also saves that recording locally as a WAV in
-`files/audio_jobs/` (excluded from Android backups and manual backup zips) so you can retry or
-delete it from the Audio files screen. Audio follows the same routing as live dictation: with
+transcribe later. Live recordings and file jobs use temporary app-private audio files. Audio jobs also keep a local
+job record with the file name, status, timestamps, and source URI until import succeeds. Completed
+jobs save their text to History when enabled and otherwise copy it to the clipboard, then delete the
+source copy. A failed job keeps its copy so you can retry, and recorded notes stay in private
+storage until you delete or transcribe them. Failed live dictations can retain a local recording
+for retry, including from keyboard sessions that suppress transcript history (excluded from Android
+backups and manual backup ZIPs). Audio follows the same routing as live dictation: with
 on-device transcription it never leaves the device (unless you have turned on the cloud fallback),
 and with cloud transcription it is sent, in pieces of at most five minutes, to the provider(s) you
 configured (with your dictation language and personal vocabulary, and optional cloud cleanup on the
@@ -212,13 +212,17 @@ device-to-device transfer, and from the app's own manual backup files; the only 
 device is if you explicitly share it with the "Share quality log" button. Turning the toggle off
 offers to delete the already-saved log, and uninstalling the app removes it.
 
+Separately from the quality log, Ramblr writes a local benchmark log that records provider and model
+names, timings, outcomes, and text lengths (never transcript text). You can share a redacted copy
+from Diagnostics through Android's share sheet.
+
 ## Android backup and device transfer
 
-Ramblr participates in Android's backup and "Copy your data" device-transfer flows, but on a
-strict opt-in basis: only your plain settings (`ramblr.xml` — overlay appearance, custom styles,
-provider chain ordering/URLs/models, per-app style mappings, app exclusion list, bubble shortcut,
-personal vocabulary, vocabulary suggestion candidates and dismissed terms, snippets, and advanced
-toggles) and your custom overlay icon (`overlay_icon.png`) are included.
+When Android backup or device transfer is enabled on your device, Ramblr allows Android to include
+its plain settings (`ramblr.xml` — overlay appearance, custom styles, provider chain
+ordering/URLs/models, per-app style mappings, app exclusion list, bubble shortcut, personal
+vocabulary, vocabulary suggestion candidates and dismissed terms, snippets, and advanced toggles)
+and your custom overlay icon (`overlay_icon.png`).
 
 Everything else is excluded by omission, notably:
 
@@ -235,14 +239,17 @@ The exact rules are readable in the repository at `app/src/main/res/xml/backup_r
 (API 30) and `app/src/main/res/xml/data_extraction_rules.xml` (API 31+).
 
 The app's own **manual backup zip** (**Settings → Backup & restore**, kept in `files/backups/`, up
-to 5 recent files retained) is separate from Android backups. It includes
-`dictation_history.jsonl`, `benchmark_log.jsonl` (with error-message fields redacted on export),
-and `ramblr_prefs.xml` (the plain `ramblr.xml` settings listed above). It excludes API keys,
-`quality_log.jsonl`, `confirmed_corrections.jsonl`, audio files, and downloaded models.
+to 5 recent files retained) is separate from Android backups and opens Android's share sheet when
+created. It includes `dictation_history.jsonl`, `benchmark_log.jsonl` (with error-message fields
+redacted on export), and `ramblr_prefs.xml` (the plain `ramblr.xml` settings listed above). It
+excludes API keys, `quality_log.jsonl`, `confirmed_corrections.jsonl`, audio files, and downloaded
+models.
 
 ## Accessibility Service
 
-Ramblr uses Android Accessibility Service only to identify the currently focused text field and insert dictated text after you explicitly interact with the floating overlay button.
+The accessibility service handles the floating control and enabled Android shortcuts. When
+delivering dictation, Ramblr may read the target field and current clipboard locally to insert
+text, preserve existing content, or restore the clipboard after a paste.
 
 Ramblr is not designed to monitor browsing, collect screen content for analytics, or perform background automation.
 
@@ -251,13 +258,10 @@ Ramblr is not designed to monitor browsing, collect screen content for analytics
 By default the floating icon is always shown, and Ramblr does not handle any accessibility events
 (`onAccessibilityEvent` returns immediately without reading events).
 
-If you choose Settings → Floating icon → **Show the icon** → "Only while the keyboard is open" or
-"While a text field is selected", Ramblr listens for window and focus changes so it knows when a
-text field or keyboard is showing. That is the only thing it uses them for: it checks window types,
-whether the focused item is an editable text field, and its class name. It never reads what's on
-screen, and it stores and sends nothing about it. The extra listening is added only while one of those two options is
-selected, and is removed again as soon as you switch back to Always. Ramblr doesn't do this for anyone
-who hasn't chosen it.
+Optional icon modes (**Only while the keyboard is open** or **While a text field is selected**)
+watch window and focus changes so Ramblr knows when a text field or keyboard is showing. They check
+window types, whether the focused item is editable, and its class name — not screen text — and
+remove that listening as soon as you switch back to **Always**.
 
 ### Password fields
 
@@ -320,10 +324,10 @@ auto-select itself. After you enable it, you select it with Android's keyboard s
 
 The keyboard shows streaming partial text locally in its own panel and inserts the final result
 through the exact `InputConnection` and editor identity that were present when dictation began.
-There is one insertion attempt only: output is never redirected or retried into a replacement
-field. Hiding the keyboard, finishing/restarting input, changing the destination, or destroying the
-service invalidates delivery immediately and cancels the runtime; audio-reader/native teardown then
-finishes off the main thread while microphone ownership remains held until reader teardown.
+There is one insertion attempt only. Leaving the editor while recording stops capture. If
+transcription is already underway, it can finish in the background. Ramblr never inserts the result
+into a replacement field. Clipboard and History delivery follow the retention and exclusion settings.
+Destroying the keyboard service tears down the session.
 
 Ramblr Voice uses the same local/cloud transcription and cleanup providers you configured for the
 floating-button mode. Local processing stays on device; cloud routing sends audio/text directly to
@@ -334,8 +338,8 @@ Password, PIN, visible-password, and web-password editor variations are blocked 
 capture starts: the mic is disabled and no audio or text is processed. Android's
 `IME_FLAG_NO_PERSONALIZED_LEARNING` is different: dictation and insertion remain available, but the
 IME session suppresses dictation history, transcript-bearing quality diagnostics, and vocabulary
-suggestion collection. This policy affects only the IME session and does not change the existing
-accessibility-host behavior.
+suggestion collection (failed live dictations can still retain a local recording for retry). This
+policy affects only the IME session and does not change the existing accessibility-host behavior.
 
 ## Text-selection menu ("Clean up with Ramblr")
 
@@ -354,8 +358,9 @@ providers only (with personal vocabulary) and asks for one-time consent before s
 off-device. **Edit by voice** (editable fields, up to 1,000 characters) transcribes your spoken
 instruction on-device, then sends the selected text and recognized instruction (without personal
 vocabulary) to your configured cloud cleanup providers only; it requires a separate revocable
-toggle under **Settings → Cloud providers → Mix and match** (off by default). Selection actions are
-not saved to dictation history or diagnostic logs. The cleaned result is placed on your clipboard
+toggle under **Settings → Cloud providers → Mix and match** (off by default). Selection actions do
+not write to History or Ramblr's benchmark or quality files. Android diagnostic logs can include
+provider error messages. The cleaned result is placed on your clipboard
 and returned to the app you selected the text in; if that app reports the field as read-only, Ramblr
 copies the result to the clipboard and tells you, rather than changing anything.
 

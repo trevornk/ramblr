@@ -289,16 +289,15 @@ fix and stages a `Builds:` entry.
     implement the actual `-DFETCHCONTENT_SOURCE_DIR_*` wiring, since that
     change belongs in `app/build.gradle.kts`, a tracked file this task is
     constrained from modifying.
-- **AntiFeatures judgment (NonFreeNet).** Ramblr's BYO-key cloud
-  providers (OpenAI, Anthropic, Gemini, Groq, OpenRouter, and custom OpenAI-compatible endpoints) are opt-in, off by default, and the
-  app is fully functional offline (on-device Whisper/sherpa-onnx
-  transcription + on-device llama.cpp cleanup). fdroiddata's own
-  `config/antiFeatures.yml` (fetched directly) defines `NonFreeNet` as:
+- **AntiFeatures judgment (NonFreeNet).** Cloud processing requires a user-supplied key. Onboarding
+  offers optional cloud cleanup (and cloud cleanup routing defaults to enabled, though cleanup
+  itself is optional). Local transcription and cleanup work offline once their models are installed.
+  fdroiddata's own `config/antiFeatures.yml` (fetched directly) defines `NonFreeNet` as:
   *"This app promotes or depends entirely on a non-free network service."*
   Ramblr does neither — it doesn't depend *entirely* on any such service
   (core function works offline) and doesn't promote one specific non-free
-  service over the free path (three interchangeable BYO-key options, all
-  opt-in). **Conclusion: no AntiFeatures tag applied.** This reading is
+  service over the free path (several providers and custom endpoints are supported).
+  **Conclusion: no AntiFeatures tag applied.** This reading is
   textually well-supported by the definition text, but I did not find (nor
   did the one focused search surface) a concrete precedent ruling from an
   actual comparable F-Droid app (BYO-cloud-key AI features) to confirm

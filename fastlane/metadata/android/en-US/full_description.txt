@@ -2,27 +2,28 @@ No keyboard swap, no separate app to paste out of. Ramblr floats a single button
 
 <ul>
 <li>Tap, ramble, tap. One button everywhere; no mode switching or copy-paste.</li>
-<li>Fully offline if you want it. On-device transcription and on-device cleanup — nothing has to touch the network.</li>
-<li>Or use cloud models. OpenAI, Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained in your order, with your own API keys and no relay server.</li>
+<li>Fully offline once models are installed, with cloud fallback off and no saved cloud keys.</li>
+<li>Or use cloud models: OpenAI, Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained (OpenAI by default; cleanup can resume at a recently successful step) with your own keys and no relay.</li>
 <li>Mix and match. Fast on-device transcription with cloud cleanup is also supported.</li>
 <li>Cleanup styles: Formal, Casual, Notes and lists, Email, Concise, or your own. Strips fillers, collapses self-corrections, and keeps your meaning.</li>
 <li>Personal vocabulary. Add project names and jargon once so transcription and cleanup spell them right.</li>
 </ul>
 
-Ramblr uses Android's Accessibility Service only to insert dictated text into the focused field. It does not replace your keyboard or run background automation, and acts only when you tap to dictate.
+The accessibility service handles the floating control and enabled Android shortcuts; optional icon modes watch window and focus changes. For delivery, it may read the target field and clipboard locally to insert text, preserve existing content, or restore the clipboard after paste. No background automation.
 
 <b>Five ways to start:</b> floating icon (default), optional Ramblr Voice keyboard, system accessibility button or volume-key hold, Quick Settings tile, or select text in any app and tap "Ramblr" to clean it up. The voice keyboard and select-text integration work with Accessibility turned off. Ramblr Voice is voice-only (no letter, number, or symbol rows).
 
 <b>Network connections:</b>
 
 <ul>
-<li><b>Model downloads.</b> Speech, streaming-preview, cleanup, and silence-detection models download from github.com (sherpa-onnx releases) or huggingface.co, SHA-256 verified before install. Speech, preview, and cleanup models download only when picked. Choosing or using local transcription also downloads Silero VAD (~644 KB) from github.com if missing.</li>
+<li><b>Model downloads.</b> Start at github.com or huggingface.co and may redirect to asset/CDN hosts; verified by pinned SHA-256 before install. Models download only when picked; local transcription also fetches Silero VAD (~644 KB) if missing.</li>
 <li><b>Optional cloud transcription and cleanup.</b> Only if enabled with your own API key. Requests go directly from your phone to OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, or a custom OpenAI-compatible endpoint — no Ramblr server in between.</li>
-<li><b>Cloud model list.</b> Opening the cloud provider add/edit dialog (or choosing a cloud cleanup provider during onboarding) refreshes a public JSON list of models and prices from gist.githubusercontent.com at most once a day. It sends no API key or identifying data; a bundled list is used on failure.</li>
+<li><b>Cloud model list.</b> Opening the catalog refreshes gist.githubusercontent.com if uncached or a day old (failed attempts retry after 5 min); uses cache when available, else bundled. No API key or user data sent.</li>
+<li><b>Connection pre-warming.</b> Recording can send HTTPS HEAD / to cloud hosts with saved keys, even on-device (cleanup-only hosts skipped when cloud cleanup is off). No audio, transcript, or API key; hosts see your IP and may redirect.</li>
 </ul>
 
 There is no analytics, telemetry, crash reporting, or advertising. This F-Droid build contains no update checker; updates come from F-Droid.
 
-<b>Privacy:</b> pair local transcription with local cleanup (and keep cloud fallback off) and neither audio nor text leaves the device. There is no backend; cloud requests go directly to your chosen provider with your own API key.
+<b>Privacy:</b> once models are installed, pairing local transcription with local cleanup (with cloud fallback off and no saved cloud keys) keeps audio, text, and pre-warming off the network. There is no backend; cloud requests go directly to your chosen provider with your own API key.
 
 <b>On-device model licensing:</b> the default cleanup model (Mumble Cleanup 2-Stage, Qwen2.5-0.5B fine-tune) is Apache-2.0. Optional alternatives LFM2.5-350M (cleanup) and Parakeet Unified 0.6B (transcription) have non-free licenses and require explicit consent before download. The default transcription models are freely licensed (CC-BY-4.0 / CC-BY-SA-4.0), and Ramblr itself is GPLv3. Models are never bundled in the app.
