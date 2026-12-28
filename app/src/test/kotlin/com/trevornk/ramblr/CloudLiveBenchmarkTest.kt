@@ -112,11 +112,9 @@ class CloudLiveBenchmarkTest {
      *  batch chain and emits its own transcription line to correlate against. */
     private fun stubBatchProvider(transcript: String) {
         val base = batchServer.url("/v1").toString().trimEnd('/')
-        ProviderChainStore.save(
-            app,
-            ProviderChain(listOf(ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe"))),
-        )
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "test-batch-key")
+        val entry = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe", id = "test-batch")
+        ProviderChainStore.save(app, ProviderChain(listOf(entry)))
+        ProviderCredentialStore.set(app, entry, "test-batch-key")
         batchServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when {
                 request.target.contains("/audio/transcriptions") == true ->

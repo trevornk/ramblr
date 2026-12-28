@@ -2,6 +2,7 @@ package com.trevornk.ramblr
 
 import android.content.Context
 import android.content.SharedPreferences
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * Credential storage for the provider-chain model (#274 provider-accounts rework).
@@ -96,20 +97,48 @@ object ProviderCredentialStore {
     // identical to the plain per-entry accessors above -- the legacy fallback never masks a
     // genuinely-blank per-entry credential once an id exists.
 
+    /**
+     * Whether [kind] with [baseUrlOverride] may fall back to the legacy per-kind credential slot.
+     * Non-OPENAI kinds always may (their endpoints are fixed; overrides are ignored when sending).
+     * OPENAI may only when [PostProcessor.normalizeBaseUrl] yields null (so the caller falls back
+     * to [PostProcessor.DEFAULT_BASE_URL]) or parses via OkHttp as https://api.openai.com:443
+     * with no userinfo. Unparsable by OkHttp returns false.
+     */
+    internal fun canUseLegacyKey(kind: ProviderKind, baseUrlOverride: String?): Boolean {
+        if (kind != ProviderKind.OPENAI) return true
+        val normalized = PostProcessor.normalizeBaseUrl(baseUrlOverride ?: "") ?: return true
+        val url = normalized.toHttpUrlOrNull() ?: return false
+        return url.scheme == "https" &&
+            url.host == "api.openai.com" &&
+            url.port == 443 &&
+            url.username.isEmpty() &&
+            url.password.isEmpty()
+    }
+
     fun isConfiguredOrLegacy(context: Context, entry: ProviderChainEntry): Boolean =
-        if (entry.id.isNotBlank()) isConfigured(context, entry) else isConfiguredLegacyByKind(context, entry.kind)
+        if (entry.id.isNotBlank()) isConfigured(context, entry)
+        else canUseLegacyKey(entry.kind, entry.baseUrlOverride) && isConfiguredLegacyByKind(context, entry.kind)
 
     fun getOrLegacy(context: Context, entry: ProviderChainEntry): String =
-        if (entry.id.isNotBlank()) get(context, entry) else getLegacyByKind(context, entry.kind)
+        if (entry.id.isNotBlank()) get(context, entry)
+        else if (canUseLegacyKey(entry.kind, entry.baseUrlOverride)) getLegacyByKind(context, entry.kind)
+        else ""
 
     /** Searches [chain] for the first entry of [kind] with a configured credential (per-entry,
      *  falling back to legacy for a blank-id entry), or the bare legacy slot for [kind] if no
      *  entry has one -- used by call sites that only know a [kind], not a specific entry (e.g.
-     *  onboarding readiness checks, [CloudLiveWiring]'s single-purpose Gemini lookup). */
-    fun getForKind(context: Context, chain: ProviderChain, kind: ProviderKind): String =
-        chain.entries.firstOrNull { it.kind == kind && isConfiguredOrLegacy(context, it) }
-            ?.let { getOrLegacy(context, it) }
-            ?: getLegacyByKind(context, kind)
+     *  onboarding readiness checks, [CloudLiveWiring]'s single-purpose Gemini lookup).
+     *
+     *  Returns "" when [chain] has entries of [kind] and none of them may use the legacy key, so
+     *  callers like the selected-text picker do not offer a route the executor will reject. */
+    fun getForKind(context: Context, chain: ProviderChain, kind: ProviderKind): String {
+        val entriesOfKind = chain.entries.filter { it.kind == kind }
+        entriesOfKind.firstOrNull { isConfiguredOrLegacy(context, it) }
+            ?.let { return getOrLegacy(context, it) }
+        val allowLegacyFallback = entriesOfKind.isEmpty() ||
+            entriesOfKind.any { canUseLegacyKey(it.kind, it.baseUrlOverride) }
+        return if (allowLegacyFallback) getLegacyByKind(context, kind) else ""
+    }
 
     fun isConfiguredForKind(context: Context, chain: ProviderChain, kind: ProviderKind): Boolean =
         getForKind(context, chain, kind).isNotBlank()

@@ -110,10 +110,11 @@ class DictationRuntimeDiscardRecordingTest {
 
     private fun configureCloud(dispatcher: Dispatcher, withLocalFallback: Boolean = false) {
         val base = server.url("/v1").toString().trimEnd('/')
-        val entries = mutableListOf(ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe"))
+        val cloud = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe", id = "test-cloud")
+        val entries = mutableListOf(cloud)
         if (withLocalFallback) entries += ProviderChainEntry(ProviderKind.LOCAL, "")
         ProviderChainStore.save(app, ProviderChain(entries))
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "test-key")
+        ProviderCredentialStore.set(app, cloud, "test-key")
         server.dispatcher = dispatcher
         app.getSharedPreferences("ramblr", Context.MODE_PRIVATE).edit().putBoolean("use_local", false).apply()
         DictationModeToggle.setAllowLocalFallback(app, withLocalFallback)

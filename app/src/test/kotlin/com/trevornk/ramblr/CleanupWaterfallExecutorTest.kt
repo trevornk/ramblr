@@ -117,6 +117,7 @@ class CleanupWaterfallCursorTest {
  *  testable with no real I/O: each call to [send] pops and returns the next queued outcome. */
 private class FakeCleanupHttpTransport(private val outcomes: MutableList<CleanupHttpOutcome>) : CleanupHttpTransport {
     val requestedUrls = mutableListOf<String>()
+    val requestedHeaders = mutableListOf<Map<String, String>>()
     val requestedBodies = mutableListOf<String>()
 
     override fun send(
@@ -128,6 +129,7 @@ private class FakeCleanupHttpTransport(private val outcomes: MutableList<Cleanup
         callback: (CleanupHttpOutcome) -> Unit,
     ) {
         requestedUrls.add(url)
+        requestedHeaders.add(headers)
         requestedBodies.add(jsonBody)
         check(outcomes.isNotEmpty()) { "FakeCleanupHttpTransport ran out of queued outcomes for url=$url" }
         callback(outcomes.removeAt(0))
@@ -1346,5 +1348,100 @@ class CleanupWaterfallExecutorEntryCredentialTest {
         // request, and falls through to the second step, which resolves its own distinct key.
         assertEquals("second entry succeeds", result.text)
         assertEquals(2, transport.requestedUrls.size)
+    }
+
+    @Test fun `never sends legacy key to a custom base URL when entryId is blank`() {
+        val transport = FakeCleanupHttpTransport(mutableListOf(okOutcome("should not run")))
+        val waterfall = CleanupWaterfall(
+            listOf(CleanupStep(CleanupStepGroup.OPENAI_DIRECT, "m", baseUrlOverride = "https://api.groq.com/openai/v1"))
+        )
+        var legacyLookups = 0
+
+        val result = execute(
+            waterfall, transport,
+            entryCredentialLookup = { "" },
+            credentialLookup = { legacyLookups++; "sk-legacy-openai" },
+        )
+
+        assertEquals(null, result.text)
+        assertEquals(0, legacyLookups)
+        assertTrue(transport.requestedUrls.isEmpty())
+    }
+
+    @Test fun `never sends legacy key to a custom base URL when entryId has no key of its own`() {
+        val transport = FakeCleanupHttpTransport(mutableListOf(okOutcome("should not run")))
+        val waterfall = CleanupWaterfall(
+            listOf(
+                CleanupStep(
+                    CleanupStepGroup.OPENAI_DIRECT,
+                    "m",
+                    baseUrlOverride = "https://openrouter.ai/api/v1",
+                    entryId = "openrouter-entry",
+                )
+            )
+        )
+        var legacyLookups = 0
+
+        val result = execute(
+            waterfall, transport,
+            entryCredentialLookup = { "" },
+            credentialLookup = { legacyLookups++; "sk-legacy-openai" },
+        )
+
+        assertEquals(null, result.text)
+        assertEquals(0, legacyLookups)
+        assertTrue(transport.requestedUrls.isEmpty())
+    }
+
+    @Test fun `sends per-entry key to a custom base URL without consulting legacy lookup`() {
+        val transport = FakeCleanupHttpTransport(mutableListOf(okOutcome("cleaned via groq")))
+        val waterfall = CleanupWaterfall(
+            listOf(
+                CleanupStep(
+                    CleanupStepGroup.OPENAI_DIRECT,
+                    "m",
+                    baseUrlOverride = "https://api.groq.com/openai/v1",
+                    entryId = "groq-entry",
+                )
+            )
+        )
+        var legacyLookups = 0
+
+        val result = execute(
+            waterfall, transport,
+            entryCredentialLookup = { if (it == "groq-entry") "sk-groq-own" else "" },
+            credentialLookup = { legacyLookups++; "sk-legacy-openai" },
+        )
+
+        assertEquals("cleaned via groq", result.text)
+        assertEquals(0, legacyLookups)
+        assertEquals(listOf("https://api.groq.com/openai/v1/chat/completions"), transport.requestedUrls)
+        assertEquals("Bearer sk-groq-own", transport.requestedHeaders.single()["Authorization"])
+    }
+
+    @Test fun `still sends legacy key to default OpenAI base URL`() {
+        val transport = FakeCleanupHttpTransport(mutableListOf(okOutcome("default ok"), okOutcome("explicit ok")))
+        val defaultStep = CleanupStep(CleanupStepGroup.OPENAI_DIRECT, "m", baseUrlOverride = null)
+        val explicitStep = CleanupStep(CleanupStepGroup.OPENAI_DIRECT, "m", baseUrlOverride = "https://api.openai.com/v1/")
+
+        val r1 = execute(
+            CleanupWaterfall(listOf(defaultStep)),
+            transport,
+            entryCredentialLookup = { "" },
+            credentialLookup = { "sk-legacy-openai" },
+        )
+        val r2 = execute(
+            CleanupWaterfall(listOf(explicitStep)),
+            transport,
+            entryCredentialLookup = { "" },
+            credentialLookup = { "sk-legacy-openai" },
+        )
+
+        assertEquals("default ok", r1.text)
+        assertEquals("explicit ok", r2.text)
+        assertEquals(
+            listOf("Bearer sk-legacy-openai", "Bearer sk-legacy-openai"),
+            transport.requestedHeaders.map { it["Authorization"] },
+        )
     }
 }

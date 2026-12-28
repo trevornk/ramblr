@@ -96,10 +96,12 @@ internal object KeyboardTranslationReadiness {
     /** Where the text would go, for the consent question. */
     fun consentHost(context: Context): String = CleanupDestination.consentHost(ProviderChainStore.load(context))
 
-    /** Mirrors the executor's lookup: the entry's own key first, else the legacy per-kind key. */
+    /** Mirrors the executor's lookup: the entry's own key first, else the legacy per-kind key
+     *  only when [ProviderCredentialStore.canUseLegacyKey] allows it. */
     fun hasCredential(context: Context, entry: ProviderChainEntry): Boolean =
         ProviderCredentialStore.get(context, entry.id).isNotBlank() ||
-            ProviderCredentialStore.getLegacyByKind(context, entry.kind).isNotBlank()
+            (ProviderCredentialStore.canUseLegacyKey(entry.kind, entry.baseUrlOverride) &&
+                ProviderCredentialStore.getLegacyByKind(context, entry.kind).isNotBlank())
 
     fun effectiveChain(context: Context): ProviderChain = ProviderChainRuntime.effectiveChainForCleanup(
         ProviderChainStore.load(context), CloudFeatureToggle.cleanupEnabled(context), DictationModeToggle.allowLocalFallback(context),

@@ -1,6 +1,7 @@
 package com.trevornk.ramblr
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -143,5 +144,25 @@ class ProviderAccountMigrationTest {
     @Test fun `an empty entryKindsMissingOwnKey produces an empty plan`() {
         val plan = ProviderAccountMigration.legacyKeyCopyPlan(emptyMap(), mapOf(ProviderKind.OPENAI to "sk-legacy"))
         assertTrue(plan.isEmpty())
+    }
+
+    // --- shouldCopyLegacyKey ---
+
+    @Test fun `shouldCopyLegacyKey allows default-endpoint and non-OPENAI entries regardless of originallyBlankIds`() {
+        val defaultOpenAi = ProviderChainEntry(ProviderKind.OPENAI, "m", id = "pre-existing-default")
+        val explicitOpenAi = ProviderChainEntry(ProviderKind.OPENAI, "m", baseUrlOverride = "https://api.openai.com/v1/", id = "explicit-default")
+        val anthropic = ProviderChainEntry(ProviderKind.ANTHROPIC, "m", baseUrlOverride = "https://custom.invalid/v1", id = "anthropic-id")
+
+        assertTrue(ProviderAccountMigration.shouldCopyLegacyKey(defaultOpenAi, emptySet()))
+        assertTrue(ProviderAccountMigration.shouldCopyLegacyKey(explicitOpenAi, emptySet()))
+        assertTrue(ProviderAccountMigration.shouldCopyLegacyKey(anthropic, emptySet()))
+    }
+
+    @Test fun `shouldCopyLegacyKey copies to custom-endpoint entry only if its id was originally blank`() {
+        val preIdCustom = ProviderChainEntry(ProviderKind.OPENAI, "m", baseUrlOverride = "https://api.groq.com/openai/v1", id = "dialog-uuid")
+        val originallyBlankCustom = ProviderChainEntry(ProviderKind.OPENAI, "m", baseUrlOverride = "https://openrouter.ai/api/v1", id = "migrated-uuid")
+
+        assertFalse(ProviderAccountMigration.shouldCopyLegacyKey(preIdCustom, setOf("migrated-uuid")))
+        assertTrue(ProviderAccountMigration.shouldCopyLegacyKey(originallyBlankCustom, setOf("migrated-uuid")))
     }
 }

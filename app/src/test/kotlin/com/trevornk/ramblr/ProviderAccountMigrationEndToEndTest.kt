@@ -186,4 +186,143 @@ class ProviderAccountMigrationEndToEndTest {
         assertEquals("already-assigned-id", entry.id) // unchanged, not reassigned
         assertEquals("sk-legacy-openai", ProviderCredentialStore.get(app, entry))
     }
+
+    // --- Security regression: never leak legacy OpenAI key to third-party endpoints ---
+
+    @Test fun `getOrLegacy and isConfiguredOrLegacy refuse legacy OpenAI key for blank-id custom entry`() {
+        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "sk-legacy-openai")
+        val customBlank = ProviderChainEntry(ProviderKind.OPENAI, "llama", baseUrlOverride = "https://api.groq.com/openai/v1")
+        val defaultBlank = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini")
+
+        assertEquals("", ProviderCredentialStore.getOrLegacy(app, customBlank))
+        assertFalse(ProviderCredentialStore.isConfiguredOrLegacy(app, customBlank))
+        assertEquals("sk-legacy-openai", ProviderCredentialStore.getOrLegacy(app, defaultBlank))
+        assertTrue(ProviderCredentialStore.isConfiguredOrLegacy(app, defaultBlank))
+    }
+
+    @Test fun `KeyboardTranslationReadiness and HistoryReprocessRunner refuse legacy OpenAI key for custom entry`() {
+        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "sk-legacy-openai")
+        val custom = ProviderChainEntry(ProviderKind.OPENAI, "llama", baseUrlOverride = "https://api.groq.com/openai/v1", id = "kt-custom")
+        val defaultEntry = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "kt-default")
+        val historyEnv = historyReprocessEnvironment(
+            app,
+            DictationHistoryStore(java.io.File(app.filesDir, "history.json")),
+            retentionEnabled = { true },
+        )
+
+        assertFalse(KeyboardTranslationReadiness.hasCredential(app, custom))
+        assertTrue(KeyboardTranslationReadiness.hasCredential(app, defaultEntry))
+        assertEquals("", historyEnv.credential(custom))
+        assertEquals("sk-legacy-openai", historyEnv.credential(defaultEntry))
+    }
+
+    @Test fun `migration does not copy legacy key to a pre-id'd custom entry but copies to blank-id custom and default entries`() {
+        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "sk-legacy-openai")
+        val preIdCustom = ProviderChainEntry(
+            ProviderKind.OPENAI,
+            "whisper-large-v3-turbo",
+            baseUrlOverride = "https://api.groq.com/openai/v1",
+            id = "pre-id-groq",
+        )
+        val blankCustom = ProviderChainEntry(
+            ProviderKind.OPENAI,
+            "gpt-oss-120b",
+            baseUrlOverride = "https://openrouter.ai/api/v1",
+        )
+        val defaultEntry = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini")
+        ProviderChainStore.save(app, ProviderChain(listOf(preIdCustom, blankCustom, defaultEntry)))
+
+        ProviderAccountMigration.runIfNeeded(app)
+
+        val entries = ProviderChainStore.load(app).entries
+        val migratedPreIdCustom = entries[0]
+        val migratedBlankCustom = entries[1]
+        val migratedDefault = entries[2]
+        assertEquals("pre-id-groq", migratedPreIdCustom.id)
+        assertEquals("", ProviderCredentialStore.get(app, migratedPreIdCustom))
+        assertEquals("sk-legacy-openai", ProviderCredentialStore.get(app, migratedBlankCustom))
+        assertEquals("sk-legacy-openai", ProviderCredentialStore.get(app, migratedDefault))
+        val persistedAssigned = prefs().getStringSet("provider_account_migration_assigned_ids", emptySet())
+        assertTrue(migratedBlankCustom.id in persistedAssigned.orEmpty())
+        assertTrue(migratedDefault.id in persistedAssigned.orEmpty())
+        assertFalse("pre-id-groq" in persistedAssigned.orEmpty())
+    }
+
+    @Test fun `re-running migration after crash preserves originally-blank custom entry eligibility without leaking to pre-id'd custom`() {
+        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "sk-legacy-openai")
+        val preIdCustom = ProviderChainEntry(
+            ProviderKind.OPENAI,
+            "m",
+            baseUrlOverride = "https://api.groq.com/openai/v1",
+            id = "pre-id-custom-crash",
+        )
+        val assignedBlankCustom = ProviderChainEntry(
+            ProviderKind.OPENAI,
+            "m",
+            baseUrlOverride = "https://openrouter.ai/api/v1",
+            id = "assigned-blank-custom-crash",
+        )
+        // Simulate crash after assigned-id commit() and chain save, before key copy and version bump.
+        prefs().edit().putStringSet("provider_account_migration_assigned_ids", setOf("assigned-blank-custom-crash")).commit()
+        ProviderChainStore.save(app, ProviderChain(listOf(preIdCustom, assignedBlankCustom)))
+
+        ProviderAccountMigration.runIfNeeded(app)
+
+        val entries = ProviderChainStore.load(app).entries
+        assertEquals("", ProviderCredentialStore.get(app, entries[0]))
+        assertEquals("sk-legacy-openai", ProviderCredentialStore.get(app, entries[1]))
+    }
+
+    @Test fun `re-running migration unions newly assigned ids with previously persisted set`() {
+        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "sk-legacy-openai")
+        prefs().edit().putStringSet("provider_account_migration_assigned_ids", setOf("prior-id")).commit()
+        val blankCustom = ProviderChainEntry(
+            ProviderKind.OPENAI,
+            "m",
+            baseUrlOverride = "https://openrouter.ai/api/v1",
+        )
+        ProviderChainStore.save(app, ProviderChain(listOf(blankCustom)))
+
+        ProviderAccountMigration.runIfNeeded(app)
+
+        val assignedCustom = ProviderChainStore.load(app).entries.single()
+        val persistedAssigned = prefs().getStringSet("provider_account_migration_assigned_ids", emptySet()).orEmpty()
+        assertTrue("prior-id" in persistedAssigned)
+        assertTrue(assignedCustom.id in persistedAssigned)
+        assertEquals("sk-legacy-openai", ProviderCredentialStore.get(app, assignedCustom))
+    }
+
+    @Test fun `getForKind suppresses legacy fallback when chain has only non-eligible entries of that kind`() {
+        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "sk-legacy-openai")
+        val customOnly = ProviderChain(
+            listOf(
+                ProviderChainEntry(
+                    ProviderKind.OPENAI,
+                    "llama",
+                    baseUrlOverride = "https://api.groq.com/openai/v1",
+                    id = "get-for-kind-groq-only",
+                ),
+            ),
+        )
+        val noOpenAiEntries = ProviderChain(
+            listOf(ProviderChainEntry(ProviderKind.LOCAL, "")),
+        )
+        val mixedWithDefault = ProviderChain(
+            listOf(
+                ProviderChainEntry(
+                    ProviderKind.OPENAI,
+                    "llama",
+                    baseUrlOverride = "https://api.groq.com/openai/v1",
+                    id = "get-for-kind-groq-mixed",
+                ),
+                ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "get-for-kind-default-mixed"),
+            ),
+        )
+
+        assertEquals("", ProviderCredentialStore.getForKind(app, customOnly, ProviderKind.OPENAI))
+        assertFalse(ProviderCredentialStore.isConfiguredForKind(app, customOnly, ProviderKind.OPENAI))
+        assertEquals("sk-legacy-openai", ProviderCredentialStore.getForKind(app, noOpenAiEntries, ProviderKind.OPENAI))
+        assertTrue(ProviderCredentialStore.isConfiguredForKind(app, noOpenAiEntries, ProviderKind.OPENAI))
+        assertEquals("sk-legacy-openai", ProviderCredentialStore.getForKind(app, mixedWithDefault, ProviderKind.OPENAI))
+    }
 }

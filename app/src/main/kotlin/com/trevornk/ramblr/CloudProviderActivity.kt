@@ -18,6 +18,22 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /**
+ * Whether saving an edit to a chain entry must clear its stored per-entry key: true only when an
+ * existing OPENAI entry moves from a legacy-eligible (default OpenAI) endpoint to a non-eligible
+ * custom endpoint and the user did not paste a new key.
+ */
+internal fun shouldClearKeyOnBaseUrlChange(
+    existing: ProviderChainEntry?,
+    newBaseUrlOverride: String?,
+    enteredKey: String,
+): Boolean =
+    existing != null &&
+        existing.kind == ProviderKind.OPENAI &&
+        enteredKey.isBlank() &&
+        ProviderCredentialStore.canUseLegacyKey(existing.kind, existing.baseUrlOverride) &&
+        !ProviderCredentialStore.canUseLegacyKey(existing.kind, newBaseUrlOverride)
+
+/**
  * The unified "Cloud" provider-chain screen (#95 Phase 3): the single surface that replaces the
  * scattered credential UI previously spread across CleanupActivity's Cloud radio + contextual
  * OpenAI key row, TranscriptionActivity's cloud switch + contextual OpenAI key row, and
@@ -712,7 +728,9 @@ class CloudProviderActivity : BaseSettingsActivity() {
                     // actually still living (a blank-id entry, or one whose migration copy hasn't
                     // run yet) -- otherwise "Remove key" would appear to work but the value would
                     // reappear from the legacy slot on the next getOrLegacy() read.
-                    ProviderCredentialStore.clearLegacyByKind(this, existing.kind)
+                    if (ProviderCredentialStore.canUseLegacyKey(existing.kind, existing.baseUrlOverride)) {
+                        ProviderCredentialStore.clearLegacyByKind(this, existing.kind)
+                    }
                     toast("${entryLabel(existing)} key removed")
                     refresh()
                 }
@@ -754,7 +772,13 @@ class CloudProviderActivity : BaseSettingsActivity() {
                     // real per-entry slot right now instead of the legacy per-kind one.
                     val entryId = existing?.id?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
                     val enteredKey = keyInput.text.toString().trim()
-                    if (enteredKey.isNotBlank()) ProviderCredentialStore.set(this, entryId, enteredKey)
+                    if (enteredKey.isNotBlank()) {
+                        ProviderCredentialStore.set(this, entryId, enteredKey)
+                    } else if (shouldClearKeyOnBaseUrlChange(existing, baseUrlOverride, enteredKey)) {
+                        val hadKey = ProviderCredentialStore.isConfigured(this, entryId)
+                        ProviderCredentialStore.clear(this, entryId)
+                        if (hadKey) toast("Base URL changed. Paste a key for the new server.")
+                    }
                     val useForTranscription = kind.supportsTranscription() && useForTranscriptionCheckbox.isChecked
                     onSave(
                         ProviderChainEntry(

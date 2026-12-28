@@ -98,10 +98,11 @@ class DictationFailureSignalTest {
 
     private fun configureCloud(dispatcher: Dispatcher, withLocalFallback: Boolean = false) {
         val base = server.url("/v1").toString().trimEnd('/')
-        val entries = mutableListOf(ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe"))
+        val cloud = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe", id = "test-cloud")
+        val entries = mutableListOf(cloud)
         if (withLocalFallback) entries += ProviderChainEntry(ProviderKind.LOCAL, "")
         ProviderChainStore.save(app, ProviderChain(entries))
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "test-key")
+        ProviderCredentialStore.set(app, cloud, "test-key")
         server.dispatcher = dispatcher
         app.getSharedPreferences("ramblr", Context.MODE_PRIVATE).edit().putBoolean("use_local", false).apply()
         DictationModeToggle.setAllowLocalFallback(app, withLocalFallback)
@@ -227,11 +228,11 @@ class DictationFailureSignalTest {
 
     @Test fun `a failed first candidate that falls back to a successful second emits nothing`() {
         val base = server.url("/v1").toString().trimEnd('/')
-        ProviderChainStore.save(app, ProviderChain(listOf(
-            ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe"),
-            ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe"),
-        )))
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "test-key")
+        val first = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe", id = "test-cloud-1")
+        val second = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe", id = "test-cloud-2")
+        ProviderChainStore.save(app, ProviderChain(listOf(first, second)))
+        ProviderCredentialStore.set(app, first, "test-key")
+        ProviderCredentialStore.set(app, second, "test-key")
         app.getSharedPreferences("ramblr", Context.MODE_PRIVATE).edit().putBoolean("use_local", false).apply()
         PostProcessingToggle.setEnabled(app, false)
         val n = java.util.concurrent.atomic.AtomicInteger()

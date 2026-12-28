@@ -13,7 +13,7 @@ import org.junit.Test
 import java.io.IOException
 
 class HistoryReprocessTransportTest {
-    private val entry = ProviderChainEntry(ProviderKind.OPENAI, "test-model", "https://synthetic.example/v1")
+    private val entry = ProviderChainEntry(ProviderKind.OPENAI, "test-model", "https://synthetic.example/v1", id = "synthetic-entry")
     private val url = checkNotNull(historyReprocessEndpoint(entry))
     private val timeouts = CleanupStepTimeouts(1_000, 1_000)
     private val raw = "Synthetic transcript used for testing."
@@ -81,6 +81,7 @@ class HistoryReprocessTransportTest {
             cursor = CleanupWaterfallCursor(),
             cancelHolder = InFlightCall(),
             credentialLookup = { "synthetic-key" },
+            entryCredentialLookup = { "synthetic-key" },
             transport = transport,
             styleIntent = CleanupStyleIntent.CASUAL,
         ) { result = it }
