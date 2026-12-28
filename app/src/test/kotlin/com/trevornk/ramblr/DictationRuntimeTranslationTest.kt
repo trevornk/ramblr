@@ -106,11 +106,9 @@ class DictationRuntimeTranslationTest {
     }
 
     @Test fun `a local step ahead of a cloud step does not swallow the translation`() {
-        saveChain(
-            ProviderChainEntry(ProviderKind.LOCAL, "on-device"),
-            ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base()),
-        )
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "k")
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base(), id = "test-openai")
+        saveChain(ProviderChainEntry(ProviderKind.LOCAL, "on-device"), openai)
+        ProviderCredentialStore.set(app, openai, "k")
         listener.target = "German"
 
         dictate("hello everyone the delivery is late")
@@ -139,8 +137,9 @@ class DictationRuntimeTranslationTest {
     @Test fun `missing off-device consent inserts untranslated and asks for consent`() {
         app.getSharedPreferences("ramblr", Context.MODE_PRIVATE).edit()
             .putBoolean("use_local", true).putBoolean(KeyboardTranslationReadiness.KEY_CONSENT, false).apply()
-        saveChain(ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base()))
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "k")
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base(), id = "test-openai")
+        saveChain(openai)
+        ProviderCredentialStore.set(app, openai, "k")
         listener.target = "German"
 
         dictate("hello everyone the delivery is late")
@@ -151,8 +150,9 @@ class DictationRuntimeTranslationTest {
     }
 
     @Test fun `without a translate target nothing is sent and nothing changes`() {
-        saveChain(ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base()))
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "k")
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base(), id = "test-openai")
+        saveChain(openai)
+        ProviderCredentialStore.set(app, openai, "k")
         listener.target = null
 
         dictate("hello everyone the delivery is late")

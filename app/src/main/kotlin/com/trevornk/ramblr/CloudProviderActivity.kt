@@ -712,7 +712,9 @@ class CloudProviderActivity : BaseSettingsActivity() {
                     // actually still living (a blank-id entry, or one whose migration copy hasn't
                     // run yet) -- otherwise "Remove key" would appear to work but the value would
                     // reappear from the legacy slot on the next getOrLegacy() read.
-                    ProviderCredentialStore.clearLegacyByKind(this, existing.kind)
+                    if (ProviderCredentialStore.canUseLegacyKey(existing.kind, existing.baseUrlOverride)) {
+                        ProviderCredentialStore.clearLegacyByKind(this, existing.kind)
+                    }
                     toast("${entryLabel(existing)} key removed")
                     refresh()
                 }

@@ -1218,10 +1218,21 @@ object CleanupWaterfallExecutor {
             return
         }
 
+        val legacyKey = {
+            step.credentialSlot()
+                ?.takeIf { slot ->
+                    ProviderCredentialStore.canUseLegacyKey(
+                        ProviderChainRuntime.providerKindForCleanupSlot(slot),
+                        step.baseUrlOverride,
+                    )
+                }
+                ?.let(credentialLookup)
+                ?: ""
+        }
         val apiKey = if (step.entryId.isNotBlank()) {
-            entryCredentialLookup(step.entryId).ifBlank { step.credentialSlot()?.let(credentialLookup) ?: "" }
+            entryCredentialLookup(step.entryId).ifBlank { legacyKey() }
         } else {
-            step.credentialSlot()?.let(credentialLookup) ?: ""
+            legacyKey()
         }
         if (apiKey.isBlank()) {
             // No live host was ever contacted, so this is a step-level (not connection-level)

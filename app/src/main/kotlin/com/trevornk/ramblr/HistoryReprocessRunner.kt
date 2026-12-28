@@ -18,7 +18,13 @@ internal fun historyReprocessEnvironment(
     consentMissing = { KeyboardTranslationReadiness.consentMissing(context) },
     credential = { entry ->
         val key = if (entry.id.isBlank()) "" else ProviderCredentialStore.get(context, entry.id)
-        key.ifBlank { ProviderCredentialStore.getLegacyByKind(context, entry.kind) }
+        key.ifBlank {
+            if (ProviderCredentialStore.canUseLegacyKey(entry.kind, entry.baseUrlOverride)) {
+                ProviderCredentialStore.getLegacyByKind(context, entry.kind)
+            } else {
+                ""
+            }
+        }
     },
     localModel = {
         val model = LocalCleanupProvider.selectedModel(context)

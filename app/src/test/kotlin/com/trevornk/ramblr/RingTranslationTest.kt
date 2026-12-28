@@ -161,11 +161,9 @@ class RingTranslationTest {
     }
 
     @Test fun `ring dictation with a local step ahead of a cloud step translates on the cloud step`() {
-        saveChain(
-            ProviderChainEntry(ProviderKind.LOCAL, "on-device"),
-            ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base()),
-        )
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "k")
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base(), id = "test-openai")
+        saveChain(ProviderChainEntry(ProviderKind.LOCAL, "on-device"), openai)
+        ProviderCredentialStore.set(app, openai, "k")
         val host = service()
 
         val capture = ringDictation(host, "hello everyone the delivery is late")
@@ -194,8 +192,9 @@ class RingTranslationTest {
 
     @Test fun `ring dictation without off-device consent does not translate silently and points to the keyboard or settings`() {
         prefs().edit().putBoolean("use_local", true).putBoolean(KeyboardTranslationReadiness.KEY_CONSENT, false).apply()
-        saveChain(ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base()))
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "k")
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base(), id = "test-openai")
+        saveChain(openai)
+        ProviderCredentialStore.set(app, openai, "k")
         val host = service()
 
         val capture = ringDictation(host, "hello everyone the delivery is late")
@@ -209,8 +208,9 @@ class RingTranslationTest {
 
     @Test fun `ring dictation with Original sends nothing and says nothing`() {
         KeyboardTranslation.setTarget(app, null)
-        saveChain(ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base()))
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "k")
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base(), id = "test-openai")
+        saveChain(openai)
+        ProviderCredentialStore.set(app, openai, "k")
         val host = service()
 
         val capture = ringDictation(host, "hello everyone the delivery is late")

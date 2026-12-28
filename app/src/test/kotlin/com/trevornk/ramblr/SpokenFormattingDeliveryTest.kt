@@ -63,17 +63,16 @@ class SpokenFormattingDeliveryTest {
         shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
         listener = Listener()
         server = MockWebServer().apply { start() }
-        ProviderChainStore.save(app, ProviderChain(listOf(
-            ProviderChainEntry(ProviderKind.OPENAI, "fake", baseUrlOverride = server.url("/v1").toString()),
-        )))
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "test-key")
+        val entry = ProviderChainEntry(ProviderKind.OPENAI, "fake", baseUrlOverride = server.url("/v1").toString(), id = "test-openai")
+        ProviderChainStore.save(app, ProviderChain(listOf(entry)))
+        ProviderCredentialStore.set(app, entry, "test-key")
         app.getSharedPreferences("ramblr", Context.MODE_PRIVATE).edit().putBoolean("use_local", false).apply()
         PostProcessingToggle.setEnabled(app, true)
     }
 
     @After fun tearDown() {
         server.close()
-        ProviderCredentialStore.clearLegacyByKind(app, ProviderKind.OPENAI)
+        ProviderCredentialStore.clear(app, "test-openai")
     }
 
     private fun dictate(raw: String, accepted: String, language: String? = "en"): Pair<String, String?> {

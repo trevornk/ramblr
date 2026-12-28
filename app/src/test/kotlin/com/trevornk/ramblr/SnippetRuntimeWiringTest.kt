@@ -255,11 +255,9 @@ class SnippetRuntimeWiringTest {
             ).build()
         )
         val base = cleanupServer.url("/v1").toString().trimEnd('/')
-        ProviderChainStore.save(
-            app,
-            ProviderChain(listOf(ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base))),
-        )
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "test-key")
+        val entry = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, id = "test-openai")
+        ProviderChainStore.save(app, ProviderChain(listOf(entry)))
+        ProviderCredentialStore.set(app, entry, "test-key")
         app.getSharedPreferences("ramblr", android.content.Context.MODE_PRIVATE).edit()
             .putBoolean("use_post_processing", true)
             .apply()
@@ -290,11 +288,9 @@ class SnippetRuntimeWiringTest {
             """{"choices":[{"message":{"content":${JSONObject.quote(raw)}}}]}""",
         ).build())
         val base = cleanupServer.url("/v1").toString().trimEnd('/')
-        ProviderChainStore.save(
-            app,
-            ProviderChain(listOf(ProviderChainEntry(ProviderKind.OPENAI, "fake", baseUrlOverride = base))),
-        )
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "test-key")
+        val entry = ProviderChainEntry(ProviderKind.OPENAI, "fake", baseUrlOverride = base, id = "test-openai")
+        ProviderChainStore.save(app, ProviderChain(listOf(entry)))
+        ProviderCredentialStore.set(app, entry, "test-key")
         app.getSharedPreferences("ramblr", android.content.Context.MODE_PRIVATE).edit()
             .putBoolean("use_post_processing", true)
             .apply()

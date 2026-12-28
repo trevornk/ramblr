@@ -63,8 +63,9 @@ class DictationRuntimePauseTest {
                 MockResponse.Builder().body(JSONObject().put("text", "hello world").toString()).build()
         }
         val base = server.url("/v1").toString().trimEnd('/')
-        ProviderChainStore.save(app, ProviderChain(listOf(ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe"))))
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "test-key")
+        val entry = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = base, transcriptionModel = "gpt-transcribe", id = "test-cloud")
+        ProviderChainStore.save(app, ProviderChain(listOf(entry)))
+        ProviderCredentialStore.set(app, entry, "test-key")
         app.getSharedPreferences("ramblr", Context.MODE_PRIVATE).edit().putBoolean("use_local", false).apply()
         PostProcessingToggle.setEnabled(app, false)
     }

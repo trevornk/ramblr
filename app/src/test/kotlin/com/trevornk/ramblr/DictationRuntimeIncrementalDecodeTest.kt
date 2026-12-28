@@ -869,20 +869,15 @@ class DictationRuntimeIncrementalDecodeTest {
         installLocalModel()
         installVadModel()
         val base = batchServer.url("/v1").toString().trimEnd('/')
-        ProviderChainStore.save(
-            app,
-            ProviderChain(
-                listOf(
-                    ProviderChainEntry(
-                        ProviderKind.OPENAI,
-                        "gpt-5.4-mini",
-                        baseUrlOverride = base,
-                        transcriptionModel = "gpt-transcribe",
-                    ),
-                ),
-            ),
+        val entry = ProviderChainEntry(
+            ProviderKind.OPENAI,
+            "gpt-5.4-mini",
+            baseUrlOverride = base,
+            transcriptionModel = "gpt-transcribe",
+            id = "test-batch",
         )
-        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "test-key")
+        ProviderChainStore.save(app, ProviderChain(listOf(entry)))
+        ProviderCredentialStore.set(app, entry, "test-key")
         batchServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse =
                 MockResponse.Builder().body(JSONObject().put("text", "cloud batch transcript").toString()).build()

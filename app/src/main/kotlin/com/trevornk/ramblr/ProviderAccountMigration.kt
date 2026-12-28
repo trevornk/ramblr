@@ -41,6 +41,7 @@ import java.util.UUID
 object ProviderAccountMigration {
     private const val PREFS_NAME = "ramblr"
     private const val KEY_MIGRATION_VERSION = "provider_account_migration_version"
+    private const val KEY_MIGRATION_ASSIGNED_IDS = "provider_account_migration_assigned_ids"
     private const val MIGRATION_VERSION = 1
 
     /**
@@ -79,6 +80,18 @@ object ProviderAccountMigration {
         }.toMap()
 
     /**
+     * Pure rule deciding whether [entry] (already assigned a non-blank id and lacking its own
+     * per-entry key) may receive a copy of its kind's legacy slot during migration.
+     *
+     * Default-endpoint entries (and non-OPENAI kinds) qualify as before. A custom-endpoint OPENAI
+     * entry qualifies only if its id was blank when migration first saw it (a genuine pre-#274
+     * entry whose shared slot was already its key), never if it already had a UUID (e.g. added
+     * via the Add dialog with a blank key before migration first ran).
+     */
+    fun shouldCopyLegacyKey(entry: ProviderChainEntry, originallyBlankIds: Set<String>): Boolean =
+        ProviderCredentialStore.canUseLegacyKey(entry.kind, entry.baseUrlOverride) || entry.id in originallyBlankIds
+
+    /**
      * Runs the migration at most as often as a version bump requires it, but is always safe to
      * call more often than that (see class kdoc). Call from the same service-startup path that
      * already runs [ProviderChainMigration.runIfNeeded] (see
@@ -91,21 +104,35 @@ object ProviderAccountMigration {
         val appliedVersion = prefs.getInt(KEY_MIGRATION_VERSION, 0)
         if (appliedVersion >= MIGRATION_VERSION) return
 
-        // Step 1: ids first. Persisted immediately and separately from the key copy below, so a
-        // crash right after this line still leaves every entry addressable by a stable id on the
-        // next run.
+        // Step 1: ids first. Record which ids are being assigned to genuinely blank (pre-#274)
+        // entries BEFORE saving the id-assigned chain, with commit() so a crash between the two
+        // writes cannot make a custom-endpoint blank entry look pre-id'd on the next run.
+        val previouslyAssignedIds = prefs.getStringSet(KEY_MIGRATION_ASSIGNED_IDS, emptySet())?.toSet() ?: emptySet()
         val chain = ProviderChainStore.load(context)
-        val chainWithIds = ProviderChain(assignMissingIds(chain.entries))
+        val assignedEntries = assignMissingIds(chain.entries)
+        val chainWithIds = ProviderChain(assignedEntries)
+        val newlyAssignedIds = chain.entries.indices
+            .filter { chain.entries[it].id.isBlank() }
+            .map { assignedEntries[it].id }
+            .toSet()
+        val allAssignedIds = previouslyAssignedIds + newlyAssignedIds
+        if (newlyAssignedIds.isNotEmpty() && !prefs.edit().putStringSet(KEY_MIGRATION_ASSIGNED_IDS, allAssignedIds).commit()) {
+            return
+        }
         if (chainWithIds != chain) {
             ProviderChainStore.save(context, chainWithIds)
         }
 
-        // Step 2: copy legacy per-kind keys onto every entry of that kind that doesn't have its
-        // own key yet. Reads real per-entry/per-kind state through ProviderCredentialStore (the
-        // Android-coupled part this function can't avoid), then hands the plain data to the pure
-        // legacyKeyCopyPlan to decide what to write.
+        // Step 2: copy legacy per-kind keys onto every eligible entry of that kind that doesn't
+        // have its own key yet. Reads real per-entry/per-kind state through ProviderCredentialStore
+        // (the Android-coupled part this function can't avoid), then hands the plain data to the
+        // pure shouldCopyLegacyKey / legacyKeyCopyPlan helpers to decide what to write.
         val entryKindsMissingOwnKey = chainWithIds.entries
-            .filter { it.id.isNotBlank() && !ProviderCredentialStore.isConfigured(context, it) }
+            .filter {
+                it.id.isNotBlank() &&
+                    !ProviderCredentialStore.isConfigured(context, it) &&
+                    shouldCopyLegacyKey(it, allAssignedIds)
+            }
             .associate { it.id to it.kind }
         val kindsInvolved = entryKindsMissingOwnKey.values.toSet()
         val legacyKeysByKind = kindsInvolved.associateWith { ProviderCredentialStore.getLegacyByKind(context, it) }
