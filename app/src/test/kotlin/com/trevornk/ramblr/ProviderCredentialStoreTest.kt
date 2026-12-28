@@ -98,4 +98,28 @@ class ProviderCredentialStoreTest {
                 assertTrue(ProviderCredentialStore.canUseLegacyKey(kind, "https://api.openai.com:99999/v1"))
             }
     }
+
+    // --- shouldClearKeyOnBaseUrlChange ---
+
+    @Test fun `shouldClearKeyOnBaseUrlChange clears only when moving default OPENAI to custom with no new key`() {
+        val defaultOpenAi = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "o1")
+        val explicitDefaultOpenAi = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", baseUrlOverride = "https://api.openai.com/v1/", id = "o2")
+        val customOpenAi = ProviderChainEntry(ProviderKind.OPENAI, "llama", baseUrlOverride = "https://api.groq.com/openai/v1", id = "g1")
+        val anthropic = ProviderChainEntry(ProviderKind.ANTHROPIC, "claude", id = "a1")
+
+        assertTrue(shouldClearKeyOnBaseUrlChange(defaultOpenAi, "https://api.groq.com/openai/v1", ""))
+        assertTrue(shouldClearKeyOnBaseUrlChange(explicitDefaultOpenAi, "https://openrouter.ai/api/v1", "   "))
+
+        // User pasted a replacement key: keep/save it.
+        assertFalse(shouldClearKeyOnBaseUrlChange(defaultOpenAi, "https://api.groq.com/openai/v1", "sk-new-groq"))
+        // Adding a new entry.
+        assertFalse(shouldClearKeyOnBaseUrlChange(null, "https://api.groq.com/openai/v1", ""))
+        // Stays on an eligible OpenAI endpoint.
+        assertFalse(shouldClearKeyOnBaseUrlChange(defaultOpenAi, null, ""))
+        assertFalse(shouldClearKeyOnBaseUrlChange(defaultOpenAi, "https://api.openai.com:443/v1/", ""))
+        // Already on a custom endpoint (changing between custom hosts).
+        assertFalse(shouldClearKeyOnBaseUrlChange(customOpenAi, "https://openrouter.ai/api/v1", ""))
+        // Non-OPENAI kind.
+        assertFalse(shouldClearKeyOnBaseUrlChange(anthropic, "https://api.groq.com/openai/v1", ""))
+    }
 }

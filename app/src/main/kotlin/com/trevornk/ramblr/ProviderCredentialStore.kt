@@ -127,11 +127,18 @@ object ProviderCredentialStore {
     /** Searches [chain] for the first entry of [kind] with a configured credential (per-entry,
      *  falling back to legacy for a blank-id entry), or the bare legacy slot for [kind] if no
      *  entry has one -- used by call sites that only know a [kind], not a specific entry (e.g.
-     *  onboarding readiness checks, [CloudLiveWiring]'s single-purpose Gemini lookup). */
-    fun getForKind(context: Context, chain: ProviderChain, kind: ProviderKind): String =
-        chain.entries.firstOrNull { it.kind == kind && isConfiguredOrLegacy(context, it) }
-            ?.let { getOrLegacy(context, it) }
-            ?: getLegacyByKind(context, kind)
+     *  onboarding readiness checks, [CloudLiveWiring]'s single-purpose Gemini lookup).
+     *
+     *  Returns "" when [chain] has entries of [kind] and none of them may use the legacy key, so
+     *  callers like the selected-text picker do not offer a route the executor will reject. */
+    fun getForKind(context: Context, chain: ProviderChain, kind: ProviderKind): String {
+        val entriesOfKind = chain.entries.filter { it.kind == kind }
+        entriesOfKind.firstOrNull { isConfiguredOrLegacy(context, it) }
+            ?.let { return getOrLegacy(context, it) }
+        val allowLegacyFallback = entriesOfKind.isEmpty() ||
+            entriesOfKind.any { canUseLegacyKey(it.kind, it.baseUrlOverride) }
+        return if (allowLegacyFallback) getLegacyByKind(context, kind) else ""
+    }
 
     fun isConfiguredForKind(context: Context, chain: ProviderChain, kind: ProviderKind): Boolean =
         getForKind(context, chain, kind).isNotBlank()

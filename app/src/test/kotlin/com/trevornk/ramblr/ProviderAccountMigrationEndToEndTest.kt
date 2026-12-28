@@ -291,4 +291,38 @@ class ProviderAccountMigrationEndToEndTest {
         assertTrue(assignedCustom.id in persistedAssigned)
         assertEquals("sk-legacy-openai", ProviderCredentialStore.get(app, assignedCustom))
     }
+
+    @Test fun `getForKind suppresses legacy fallback when chain has only non-eligible entries of that kind`() {
+        ProviderCredentialStore.setLegacyByKind(app, ProviderKind.OPENAI, "sk-legacy-openai")
+        val customOnly = ProviderChain(
+            listOf(
+                ProviderChainEntry(
+                    ProviderKind.OPENAI,
+                    "llama",
+                    baseUrlOverride = "https://api.groq.com/openai/v1",
+                    id = "get-for-kind-groq-only",
+                ),
+            ),
+        )
+        val noOpenAiEntries = ProviderChain(
+            listOf(ProviderChainEntry(ProviderKind.LOCAL, "")),
+        )
+        val mixedWithDefault = ProviderChain(
+            listOf(
+                ProviderChainEntry(
+                    ProviderKind.OPENAI,
+                    "llama",
+                    baseUrlOverride = "https://api.groq.com/openai/v1",
+                    id = "get-for-kind-groq-mixed",
+                ),
+                ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "get-for-kind-default-mixed"),
+            ),
+        )
+
+        assertEquals("", ProviderCredentialStore.getForKind(app, customOnly, ProviderKind.OPENAI))
+        assertFalse(ProviderCredentialStore.isConfiguredForKind(app, customOnly, ProviderKind.OPENAI))
+        assertEquals("sk-legacy-openai", ProviderCredentialStore.getForKind(app, noOpenAiEntries, ProviderKind.OPENAI))
+        assertTrue(ProviderCredentialStore.isConfiguredForKind(app, noOpenAiEntries, ProviderKind.OPENAI))
+        assertEquals("sk-legacy-openai", ProviderCredentialStore.getForKind(app, mixedWithDefault, ProviderKind.OPENAI))
+    }
 }

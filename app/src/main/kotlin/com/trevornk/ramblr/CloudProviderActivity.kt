@@ -36,6 +36,22 @@ import java.time.ZoneId
  * existing Activity-per-category convention and is the most direct expression of "one Cloud
  * screen, not scattered per-feature bits".
  */
+/**
+ * Whether saving an edit to a chain entry must clear its stored per-entry key: true only when an
+ * existing OPENAI entry moves from a legacy-eligible (default OpenAI) endpoint to a non-eligible
+ * custom endpoint and the user did not paste a new key.
+ */
+internal fun shouldClearKeyOnBaseUrlChange(
+    existing: ProviderChainEntry?,
+    newBaseUrlOverride: String?,
+    enteredKey: String,
+): Boolean =
+    existing != null &&
+        existing.kind == ProviderKind.OPENAI &&
+        enteredKey.isBlank() &&
+        ProviderCredentialStore.canUseLegacyKey(existing.kind, existing.baseUrlOverride) &&
+        !ProviderCredentialStore.canUseLegacyKey(existing.kind, newBaseUrlOverride)
+
 class CloudProviderActivity : BaseSettingsActivity() {
 
     private lateinit var chainContainer: LinearLayout
@@ -756,7 +772,13 @@ class CloudProviderActivity : BaseSettingsActivity() {
                     // real per-entry slot right now instead of the legacy per-kind one.
                     val entryId = existing?.id?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
                     val enteredKey = keyInput.text.toString().trim()
-                    if (enteredKey.isNotBlank()) ProviderCredentialStore.set(this, entryId, enteredKey)
+                    if (enteredKey.isNotBlank()) {
+                        ProviderCredentialStore.set(this, entryId, enteredKey)
+                    } else if (shouldClearKeyOnBaseUrlChange(existing, baseUrlOverride, enteredKey)) {
+                        val hadKey = ProviderCredentialStore.isConfigured(this, entryId)
+                        ProviderCredentialStore.clear(this, entryId)
+                        if (hadKey) toast("Base URL changed. Paste a key for the new server.")
+                    }
                     val useForTranscription = kind.supportsTranscription() && useForTranscriptionCheckbox.isChecked
                     onSave(
                         ProviderChainEntry(
