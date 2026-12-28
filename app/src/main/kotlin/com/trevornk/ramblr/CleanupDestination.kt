@@ -21,14 +21,19 @@ object CleanupDestination {
     fun firstCloudTranscription(chain: ProviderChain): ProviderChainEntry? =
         chain.capableEntriesFor(needsTranscription = true).firstOrNull { it.kind != ProviderKind.LOCAL }
 
+    internal const val UNCONFIGURED_OMNIROUTE_HOST = "OmniRoute (not configured)"
+
     /** Network host cloud cleanup would contact for [entry], e.g. "api.openai.com".
      *  Only OpenAI-compatible entries honor [ProviderChainEntry.baseUrlOverride] in the real
-     *  cleanup/transcription clients; other kinds always call their fixed endpoint. */
-    fun hostFor(entry: ProviderChainEntry): String = when (entry.kind) {
+     *  cleanup/transcription clients; other kinds always call their fixed endpoint.
+     *  Unconfigured/invalid OmniRoute never falls back to OpenAI's host. */
+    fun hostFor(entry: ProviderChainEntry, omniRouteBaseUrl: String = OmniRoute.BASE_URL): String = when (entry.kind) {
         ProviderKind.OPENAI -> PostProcessor.destinationHost(entry.baseUrlOverride ?: PostProcessor.DEFAULT_BASE_URL)
         ProviderKind.GEMINI -> PostProcessor.destinationHost(GeminiCleanupProvider.BASE_URL)
         ProviderKind.ANTHROPIC -> PostProcessor.destinationHost(AnthropicCleanupProvider.BASE_URL)
-        ProviderKind.OMNIROUTE -> PostProcessor.destinationHost(OmniRoute.BASE_URL)
+        ProviderKind.OMNIROUTE ->
+            PostProcessor.normalizeBaseUrl(omniRouteBaseUrl)?.let(PostProcessor::destinationHost)
+                ?: UNCONFIGURED_OMNIROUTE_HOST
         ProviderKind.LOCAL -> "your device"
     }
 
@@ -42,19 +47,26 @@ object CleanupDestination {
     }
 
     /** All distinct network hosts cloud cleanup may contact in [chain], in failover order
-     *  (skipping LOCAL, disabled, and cleanup-opted-out entries via [ProviderChain.capableEntriesFor]). */
-    fun cloudHosts(chain: ProviderChain): List<String> =
+     *  (skipping LOCAL, disabled, cleanup-opted-out, and unconfigured OmniRoute entries). */
+    fun cloudHosts(chain: ProviderChain, omniRouteBaseUrl: String = OmniRoute.BASE_URL): List<String> =
         chain.capableEntriesFor(needsTranscription = false)
             .filter { it.kind != ProviderKind.LOCAL }
-            .map(::hostFor)
+            .filterNot { it.kind == ProviderKind.OMNIROUTE && PostProcessor.normalizeBaseUrl(omniRouteBaseUrl) == null }
+            .map { hostFor(it, omniRouteBaseUrl) }
             .distinct()
 
     /** Formatted list of all distinct cloud hosts [chain] may send text to (e.g.
      *  "api.openai.com" or "api.openai.com, api.anthropic.com"), falling back to the default
-     *  OpenAI host when no cloud entry exists. */
-    fun consentHostsSummary(chain: ProviderChain): String =
-        cloudHosts(chain).ifEmpty { listOf(PostProcessor.destinationHost(PostProcessor.DEFAULT_BASE_URL)) }
-            .joinToString(", ")
+     *  OpenAI host when no cloud entry exists (or [UNCONFIGURED_OMNIROUTE_HOST] when the only
+     *  capable cloud entry is an unconfigured OmniRoute gateway). */
+    fun consentHostsSummary(chain: ProviderChain, omniRouteBaseUrl: String = OmniRoute.BASE_URL): String {
+        val hosts = cloudHosts(chain, omniRouteBaseUrl)
+        if (hosts.isNotEmpty()) return hosts.joinToString(", ")
+        val hasUnconfiguredOmniRoute = chain.capableEntriesFor(needsTranscription = false)
+            .any { it.kind == ProviderKind.OMNIROUTE }
+        return if (hasUnconfiguredOmniRoute) UNCONFIGURED_OMNIROUTE_HOST
+        else PostProcessor.destinationHost(PostProcessor.DEFAULT_BASE_URL)
+    }
 
     /** The "<provider> · <model>" detail for the Cleanup row's "Cloud · …" subtitle. */
     fun cloudSubtitleDetail(chain: ProviderChain): String {

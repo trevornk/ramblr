@@ -84,7 +84,10 @@ internal data class HistoryReprocessOptions(
 )
 
 /** Uses the executor's actual URL rules. Only OpenAI-compatible entries honor a base override. */
-internal fun historyReprocessEndpoint(entry: ProviderChainEntry): HttpUrl? {
+internal fun historyReprocessEndpoint(
+    entry: ProviderChainEntry,
+    omniRouteBaseUrl: String = OmniRoute.BASE_URL,
+): HttpUrl? {
     val endpoint = when (entry.kind) {
         ProviderKind.OPENAI -> {
             val base = entry.baseUrlOverride ?: PostProcessor.DEFAULT_BASE_URL
@@ -96,7 +99,10 @@ internal fun historyReprocessEndpoint(entry: ProviderChainEntry): HttpUrl? {
         }
         ProviderKind.GEMINI -> GeminiCleanupProvider.endpointUrl(entry.model)
         ProviderKind.ANTHROPIC -> if (entry.model.isBlank()) return null else AnthropicCleanupProvider.ENDPOINT_URL
-        ProviderKind.OMNIROUTE -> PostProcessor.endpointUrl(OmniRoute.BASE_URL)
+        ProviderKind.OMNIROUTE -> {
+            val base = PostProcessor.normalizeBaseUrl(omniRouteBaseUrl) ?: return null
+            PostProcessor.endpointUrl(base)
+        }
         ProviderKind.LOCAL -> return null
     }
     return endpoint.toHttpUrlOrNull()?.takeIf { it.fragment == null && it.query == null }
