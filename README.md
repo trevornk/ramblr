@@ -15,8 +15,9 @@ already typing in. No keyboard swap, no separate transcript window, no copy-past
 </p>
 
 - **Tap, ramble, tap.** One button, everywhere. No mode switching, no transcript to copy-paste.
-- **Fully offline if you want it.** On-device transcription *and* on-device cleanup — nothing ever
-  has to touch the network.
+- **On-device dictation if you want it.** On-device transcription *and* on-device cleanup — once
+  models are installed, with cloud fallback off and no saved cloud keys, your audio and dictated
+  text are not sent anywhere.
 - **Or route it through the best cloud models.** OpenAI, Gemini, Groq, OpenRouter, or any
   OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained in
   whatever fallback order you configure, with your own API keys and no relay server in between.
@@ -137,7 +138,8 @@ provider).
 
 In editable fields there's also **Edit by voice**: tap **Start mic**, say what to change ("make this
 friendlier", "shorten this but keep both dates"), and review an Original / Proposed preview.
-**Apply** replaces the selection in place; Cancel changes nothing. Your instruction is transcribed
+**Apply** attempts to copy the proposal to your clipboard and returns it to the host app to replace
+the selection; Cancel changes nothing. Your instruction is transcribed
 on-device, but the selected text and the recognized instruction are sent to your cloud cleanup
 providers to write the edit, so it is off until you allow it under Settings → Cloud providers →
 Mix and match, and it needs a configured cloud cleanup provider. Nothing is saved to History. Details:
@@ -164,7 +166,7 @@ Ramblr never reads your screen to make it work.
    - **Fast** — prefers on-device transcription, with cloud cleanup
    - **Best quality** — prefers cloud transcription, with cloud cleanup
 
-   A **Private** (fully offline) row is shown but currently unavailable as a preset. You can still
+   A **Private** (fully offline) row is shown but unavailable as a preset. You can still
    run fully offline by hand under **Advanced**: turn off cloud transcription in Speech
    recognition and choose **Local** under AI cleanup. Anything the presets don't cover is a manual
    setting under **Advanced**.
@@ -183,8 +185,11 @@ Ramblr never reads your screen to make it work.
 2. Audio is transcribed — on-device or in the cloud, your choice.
 3. Optional cleanup fixes grammar, punctuation, filler words, and self-corrections.
 4. The text is inserted into the focused field.
-5. If insertion fails, it's copied to your clipboard and the feedback bubble stays up longer and
-   stays tappable, so a failed insert is hard to miss.
+5. If insertion fails with the floating icon, it's copied to your clipboard and the feedback
+   bubble stays up longer and stays tappable, so a failed insert is hard to miss. On the voice
+   keyboard, if the original editor is still bound and rejects the commit, Ramblr reports the
+   failure instead of copying it, and the result is recoverable only if the history write
+   succeeded.
 
 ---
 
@@ -208,7 +213,9 @@ Each provider entry keeps its own API key and its own "use for transcription" / 
 switches, so one chain can send audio to one provider and text to another (Settings → Advanced →
 Cloud provider chain). You can also type a custom model id there; those are untested.
 
-Pair local transcription with local cleanup and **nothing ever leaves the device**. In every cloud
+Once models are installed, pair local transcription with local cleanup (with cloud fallback off and
+no saved cloud keys) and dictation audio and text are not sent anywhere. Other connections and
+Android backup are covered in [PRIVACY.md](PRIVACY.md). In every cloud
 mode, requests go straight from your phone to the provider with your own key — there is no relay
 server in the middle. I don't run a backend for this app.
 
@@ -217,10 +224,12 @@ Full policy: [PRIVACY.md](PRIVACY.md)
 ### The cleanup waterfall
 
 Cleanup isn't one provider. **Settings → Advanced → Cloud provider chain** builds an ordered
-chain — "try Gemini Flash, fall back to OpenAI, fall back to Anthropic, fall back to on-device" — and
-Ramblr walks it on any timeout, non-2xx, or network error. If every step fails, you get the raw
+chain (starting with an OpenAI entry by default) — "try Gemini Flash, fall back to OpenAI, fall back
+to Anthropic, fall back to on-device" — and Ramblr can resume at a recently successful step before
+falling through on timeout, non-2xx, or network error. If every step fails, you get the raw
 transcript; your words are never silently dropped. **Fallback behavior** (same place) controls
-whether a failed cloud step may fall back to on-device and vice versa.
+whether a failed cloud step may fall back to on-device (and, for transcription only, whether an
+unavailable on-device recognizer may fall back to the cloud).
 
 - Consecutive steps on the **same host fail together** as one unit, instead of retrying a dead host.
 - The whole chain is capped at **8 seconds**, tuned from 34 days of field data (p99 3828 ms) so it
@@ -253,7 +262,7 @@ Ramblr is not English-only, but "language" means three different things here:
 - **App interface: English only.** Menus, settings, and messages have no translations yet. Only
   your *speech* and *output* can be another language.
 - **Dictating in another language.** Set **Settings → Advanced → Language and on-device tuning →
-  Dictation language** (default: auto-detect). Cloud transcription sends it to OpenAI, Gemini, Groq, and other
+  Dictation language** (default: auto-detect). Cloud transcription sends it to OpenAI, Gemini, Groq, OpenRouter, and other
   OpenAI-compatible servers as a language hint, which stops short or accented clips from being
   mistaken for English; it also stops cleanup from translating your text. The picker offers 57
   languages, limited to ones those models transcribe well. Accuracy is whatever your chosen
@@ -315,13 +324,14 @@ for Verbatim, translation, or when cleanup is off or failed. Full list:
 [`docs/spoken-formatting.md`](docs/spoken-formatting.md).
 
 **Personal vocabulary** (Settings → Words and snippets) teaches cleanup your project names and
-jargon, and you can export or import it as a JSON file (**Import & export vocabulary**; see
+jargon, and you can export or import vocabulary and confirmed correction rules as a JSON file (**Import & export vocabulary**; see
 [`docs/vocabulary-transfer.md`](docs/vocabulary-transfer.md)). **Snippets** on the same screen
 expand short phrases into canned text. On the local cleanup path a
 deterministic post-pass fixes near-misses ("clawed code" → "Claude Code") — done *after* the model
 rather than by prompting it, because interpolating a long term list into a small local model made it
-echo the list back as output. Cloud cleanup interpolates the list into the prompt, where that works
-fine.
+echo the list back as output. Cloud cleanup inserts the list into built-in prompts, and into
+custom prompts only when they contain `{{vocabulary}}`. Cloud transcription also receives the list
+as spelling hints.
 
 **Smart vocabulary suggestions** (on by default) notice words cleanup keeps correcting, or unusual
 names that recur, and offer them as one-tap additions. A term must appear in at least 3 dictations
@@ -398,13 +408,14 @@ vocabulary correction from it; cloud actions ask before sending anything
 background, notifies you, and saves the result to History using your speech recognition, cleanup,
 and language settings.
 
-**Diagnostics** — a benchmark log records timings and model IDs but **never transcript text**. A
+**Diagnostics** — a benchmark log records provider and model names, timings, outcomes, and text
+lengths, but **never transcript text**. A
 separate quality log *does* store your actual words for A/B review, so it's **off by default** and
 excluded from backups.
 
-**Backup & restore** — exports history, benchmark log, and settings as a zip. API keys are
-deliberately excluded because their encryption is bound to the device keystore and couldn't be
-decrypted elsewhere anyway.
+**Backup & restore** — exports history, benchmark log (error fields redacted), and plain settings
+as a zip (excluding the quality log and confirmed corrections). API keys are deliberately excluded
+because their encryption is bound to the device keystore and couldn't be decrypted elsewhere anyway.
 
 Numbers spoken aloud get normalized on the local cleanup path ("four thirty" → "4:30"), and it
 stays conservative on purpose — ambiguous quantifiers like "half" or "a dozen" are left alone.
@@ -446,16 +457,16 @@ terminal normally.
 
 ### Why does it need Accessibility?
 
-For exactly one thing: inserting dictated text into the focused field across apps. Ramblr's
-`onAccessibilityEvent` handler does nothing by default — it does not read your screen, and it does
-not run background automation. It acts only when you tap its mic. The keyboard and select-text
+The accessibility service handles the floating control and enabled Android shortcuts. When
+delivering dictation, Ramblr may read the target field and current clipboard locally to insert text,
+preserve existing content, or restore the clipboard after a paste. Ramblr's `onAccessibilityEvent`
+handler does nothing by default and does not run background automation. The keyboard and select-text
 paths don't use the service at all.
 
-The one exception is a setting you have to turn on yourself. If you choose **Settings → Floating
-icon → Show the icon → Only while the keyboard is open** (or **While a text field is selected**), Ramblr also
-listens for window and focus changes to know when a text field or keyboard is showing. It never
-reads what's on screen. With the default (**Always**) it listens for nothing extra, and switching
-back to Always stops it right away.
+Optional **Settings → Floating icon → Show the icon** modes (**Only while the keyboard is open** or
+**While a text field is selected**) watch window and focus changes to know when a text field or
+keyboard is showing, without reading screen text. With the default (**Always**) it listens for
+nothing extra, and switching back to **Always** stops it right away.
 
 ---
 
