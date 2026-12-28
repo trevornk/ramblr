@@ -217,6 +217,10 @@ class DictationPresetsUiTest {
         assertTrue(disclosure.contains("Added cloud routes"))
         assertTrue(disclosure.contains("Cloud text cleanup"))
         assertTrue(disclosure.contains("Cloud keyboard and floating-icon dictation translation"))
+        assertTrue(
+            "Consent dialog must name configured cloud host(s): $disclosure",
+            disclosure.contains(CleanupDestination.consentHostsSummary(ProviderChainStore.load(app))),
+        )
         assertFalse(disclosure.contains(CleanupPersonas.NOTES.prompt))
 
         val checkboxes = consentDialog.window!!.decorView.all().filterIsInstance<CheckBox>().toList()

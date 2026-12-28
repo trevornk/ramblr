@@ -491,19 +491,43 @@ class CleanupActivity : BaseSettingsActivity() {
             val needsFallback = result.isSuccess && wasActive && !CloudFeatureToggle.cleanupEnabled(this) &&
                 prefs().getString(KEY_LOCAL_CLEANUP_MODEL_NAME, "") == selection
             val turnedOff = needsFallback && !canFallBackToCloud()
+            val needsConsent = needsFallback && !turnedOff && needsCloudCleanupConsent()
             if (needsFallback) {
-                if (turnedOff) {
-                    // Without a usable cloud credential, turn cleanup off (M14).
+                if (turnedOff || (needsConsent && (isFinishing || isDestroyed))) {
+                    // Without a usable cloud credential (M14), or without a live screen to ask
+                    // consent, turn cleanup off rather than switching to cloud unconsented.
                     prefs().edit().putBoolean("use_post_processing", false).apply()
-                } else {
+                } else if (!needsConsent) {
                     persistCloudCleanupSelection()
                 }
             }
             if (isFinishing || isDestroyed) return@remove
             if (turnedOff) toast("Cleanup turned off — no cloud provider configured")
-            if (needsFallback && !turnedOff) pendingLocalCleanupSelection = false
+            if (needsFallback && !turnedOff && !needsConsent) pendingLocalCleanupSelection = false
             toast(if (result.isSuccess) "${model.name} deleted" else "Couldn't delete ${model.name}")
             refresh()
+            if (needsConsent) {
+                val decline = {
+                    prefs().edit().putBoolean("use_post_processing", false).apply()
+                    refresh()
+                    refreshWaterfallDependentUi()
+                }
+                showLocalCleanupConsentDialog(
+                    context = this,
+                    chain = ProviderChainStore.load(this),
+                    actionQuestion = "Switch to cloud cleanup anyway?",
+                    positiveLabel = "Use cloud cleanup",
+                    negativeLabel = "Turn cleanup off",
+                    onConfirm = {
+                        pendingLocalCleanupSelection = false
+                        prefs().edit().putBoolean(KEY_LOCAL_CLEANUP_CONSENT, true).apply()
+                        persistCloudCleanupSelection()
+                        refresh()
+                        refreshWaterfallDependentUi()
+                    },
+                    onDecline = decline,
+                )
+            }
         }
     }
 
@@ -653,16 +677,7 @@ class CleanupActivity : BaseSettingsActivity() {
                 refresh()
             }
             SimpleCleanupChoice.CLOUD -> {
-                val useLocal = prefs().getBoolean("use_local", true)
-                val usePostProcessing = PostProcessingToggle.isEnabled(this)
-                val hasConsented = prefs().getBoolean(KEY_LOCAL_CLEANUP_CONSENT, false)
-                if (LocalCleanupConsent.shouldPrompt(
-                        useLocal = useLocal,
-                        usePostProcessing = usePostProcessing,
-                        hasConsented = hasConsented,
-                        cleanupIsLocalOnly = false,
-                    )
-                ) {
+                if (needsCloudCleanupConsent()) {
                     val decline = {
                         refresh()
                         refreshWaterfallDependentUi()
@@ -691,6 +706,13 @@ class CleanupActivity : BaseSettingsActivity() {
         }
         refreshWaterfallDependentUi()
     }
+
+    private fun needsCloudCleanupConsent(): Boolean = LocalCleanupConsent.shouldPrompt(
+        useLocal = prefs().getBoolean("use_local", true),
+        usePostProcessing = PostProcessingToggle.isEnabled(this),
+        hasConsented = prefs().getBoolean(KEY_LOCAL_CLEANUP_CONSENT, false),
+        cleanupIsLocalOnly = false,
+    )
 
     private fun persistCloudCleanupSelection() {
         // Seed the default only when the user's chain has no cloud-capable entry.

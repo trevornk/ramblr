@@ -102,4 +102,11 @@ class MainActivityOnboardingWiringTest {
             refresh.substring(repaired, elseBranch).contains("ServiceRecoveryNotifications.cancel(this)"),
         )
     }
+
+    @Test fun `onboarding cloud cleanup choice names hosts of the chain that will be used`() {
+        val choice = functionBody("showOnboardingCloudProviderChoiceStep")
+        assertTrue(choice.contains("CleanupDestination.consentHostsSummary("))
+        assertTrue(choice.contains("onboardingCleanupChainFor("))
+        assertTrue(choice.contains("allowCloudFallback"))
+    }
 }

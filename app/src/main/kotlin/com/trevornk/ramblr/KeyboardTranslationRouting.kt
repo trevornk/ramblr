@@ -44,10 +44,10 @@ internal object KeyboardTranslationRouting {
         hasCredential: (ProviderChainEntry) -> Boolean,
     ): Route {
         if (target == null) return Route.NotRequested
-        if (consentMissing) return Route.Unavailable(Reason.CONSENT_MISSING)
         val cloudEntries = effectiveChain.capableEntriesFor(needsTranscription = false)
             .filter { it.kind != ProviderKind.LOCAL && hasCredential(it) }
         if (cloudEntries.isEmpty()) return Route.Unavailable(Reason.NO_CLOUD_PROVIDER)
+        if (consentMissing) return Route.Unavailable(Reason.CONSENT_MISSING)
         val chain = ProviderChain(cloudEntries)
         return Route.Cloud(chain, ProviderChainRuntime.cleanupWaterfallFor(chain))
     }

@@ -845,7 +845,7 @@ class RamblrImeService : InputMethodService() {
             KeyboardTranslation.setTarget(this, null)
             closeStylePicker()
             showMessage(getString(R.string.ime_translate_changed_off))
-        } else if (KeyboardTranslationReadiness.consentMissing(this)) {
+        } else if (KeyboardTranslationReadiness.cloudReady(this) && KeyboardTranslationReadiness.consentMissing(this)) {
             // A keyboard cannot show a dialog: ask inside the panel, once.
             val picker = pickerView ?: return
             pendingConsent = {

@@ -1035,11 +1035,25 @@ class MainActivity : BaseSettingsActivity() {
      *  no latency claim is made either way. Both are legitimate, inexpensive choices; picking
      *  whichever account the user already has (or wants to try) is a perfectly good reason. */
     private fun showOnboardingCloudProviderChoiceStep() {
+        val chain = ProviderChainStore.load(this)
+        val geminiHosts = CleanupDestination.consentHostsSummary(onboardingCleanupChainFor(chain, ProviderKind.GEMINI))
+        val openAiHosts = CleanupDestination.consentHostsSummary(onboardingCleanupChainFor(chain, ProviderKind.OPENAI))
+        val hostNote = if (geminiHosts == openAiHosts) {
+            "With on-device transcription, cloud cleanup sends transcribed text to $geminiHosts."
+        } else {
+            "With on-device transcription, cloud cleanup sends transcribed text to $geminiHosts (Gemini) or $openAiHosts (OpenAI)."
+        }
+        val fallbackNote = if (DictationModeToggle.allowCloudFallback(this)) {
+            " (Cloud fallback is on, so audio may also leave the phone if on-device fails.)"
+        } else {
+            ""
+        }
         onboardingDialog = android.app.AlertDialog.Builder(this)
             .setTitle("Step 4b of 5: Choose a cloud cleanup provider")
             .setMessage(
                 "Gemini and OpenAI are both good, inexpensive choices for cleanup. Pick whichever " +
-                    "you'd like to use — e.g. one you already have an account or API key for."
+                    "you'd like to use — e.g. one you already have an account or API key for.\n\n" +
+                    hostNote + fallbackNote
             )
             .setCancelable(false)
             .setPositiveButton("Gemini") { _, _ ->
@@ -1122,23 +1136,27 @@ class MainActivity : BaseSettingsActivity() {
         // no cloud-capable entry yet -- same non-destructive rule as
         // CleanupActivity.onSelectSimpleCleanup.
         val chain = ProviderChainStore.load(this)
-        if (chain.capableEntriesFor(needsTranscription = false).none { it.kind != ProviderKind.LOCAL }) {
-            val catalog = ModelCatalogStore.currentCatalog(this)
-            // ModelUseCase.CLEANUP filter (#104): recommendedEntryFor(catalog, kind) alone
-            // returns the top entry across ALL use cases for kind, so it could recommend a
-            // transcription-only model (e.g. gpt-4o-transcribe) as the CLEANUP model this saves
-            // to entry.model -- today it happens to pick the right one only because the cleanup
-            // entry sorts first in BUNDLED_DEFAULT_MODEL_CATALOG's tier order, not because
-            // anything enforces it. See CloudProviderActivity.kt's matching fix for the same bug.
-            val model = ModelCatalogResolver.entriesFor(catalog, kind, ModelUseCase.CLEANUP).firstOrNull()?.modelId
-                ?: when (kind) {
-                    ProviderKind.GEMINI -> GeminiCleanupProvider.DEFAULT_MODEL
-                    else -> PostProcessor.DEFAULT_MODEL
-                }
-            ProviderChainStore.save(this, ProviderChain(chain.entries + ProviderChainEntry(kind, model)))
+        val updated = onboardingCleanupChainFor(chain, kind)
+        if (updated !== chain) {
+            ProviderChainStore.save(this, updated)
         }
         CloudFeatureToggle.setCleanupEnabled(this, true)
         refresh()
+    }
+
+    private fun onboardingCleanupChainFor(chain: ProviderChain, kind: ProviderKind): ProviderChain {
+        if (chain.capableEntriesFor(needsTranscription = false).any { it.kind != ProviderKind.LOCAL }) return chain
+        val catalog = ModelCatalogStore.currentCatalog(this)
+        // ModelUseCase.CLEANUP filter (#104): recommendedEntryFor(catalog, kind) alone
+        // returns the top entry across ALL use cases for kind, so it could recommend a
+        // transcription-only model (e.g. gpt-4o-transcribe) as the CLEANUP model this saves
+        // to entry.model.
+        val model = ModelCatalogResolver.entriesFor(catalog, kind, ModelUseCase.CLEANUP).firstOrNull()?.modelId
+            ?: when (kind) {
+                ProviderKind.GEMINI -> GeminiCleanupProvider.DEFAULT_MODEL
+                else -> PostProcessor.DEFAULT_MODEL
+            }
+        return ProviderChain(chain.entries + ProviderChainEntry(kind, model))
     }
 
     /** Streaming live-preview onboarding step (#52, revised): a plain on/off toggle, not a

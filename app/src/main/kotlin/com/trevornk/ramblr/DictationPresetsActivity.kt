@@ -289,8 +289,9 @@ class DictationPresetsActivity internal constructor(
 
         var consentBox: CheckBox? = null
         if (change.requiresLocalCleanupConsent) {
+            val hosts = CleanupDestination.consentHostsSummary(ProviderChainStore.load(this))
             body.addView(dialogParagraph(
-                "AI cleanup may send on-device transcripts to your configured cloud providers. " +
+                "AI cleanup may send on-device transcripts to $hosts. " +
                     "This consent also covers cloud translation of eligible dictation and selected text."
             ))
             consentBox = CheckBox(this).apply {

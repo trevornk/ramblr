@@ -79,6 +79,17 @@ class KeyboardTranslationRoutingTest {
         )
     }
 
+    @Test fun `no cloud provider with a credential takes precedence over missing consent`() {
+        assertEquals(
+            KeyboardTranslationRouting.Route.Unavailable(KeyboardTranslationRouting.Reason.NO_CLOUD_PROVIDER),
+            route(listOf(local), consentMissing = true),
+        )
+        assertEquals(
+            KeyboardTranslationRouting.Route.Unavailable(KeyboardTranslationRouting.Reason.NO_CLOUD_PROVIDER),
+            route(listOf(openai), consentMissing = true, withKey = emptySet()),
+        )
+    }
+
     @Test fun `each unavailable reason has its own panel message`() {
         assertEquals(R.string.ime_translate_unavailable_consent, KeyboardTranslationRouting.messageRes(KeyboardTranslationRouting.Reason.CONSENT_MISSING))
         assertEquals(R.string.ime_translate_unavailable_cloud, KeyboardTranslationRouting.messageRes(KeyboardTranslationRouting.Reason.NO_CLOUD_PROVIDER))
