@@ -253,7 +253,7 @@ Ramblr is not English-only, but "language" means three different things here:
 - **App interface: English only.** Menus, settings, and messages have no translations yet. Only
   your *speech* and *output* can be another language.
 - **Dictating in another language.** Set **Settings → Advanced → Language and on-device tuning →
-  Dictation language** (default: auto-detect). Cloud transcription sends it to OpenAI, Gemini, Groq, and other
+  Dictation language** (default: auto-detect). Cloud transcription sends it to OpenAI, Gemini, Groq, OpenRouter, and other
   OpenAI-compatible servers as a language hint, which stops short or accented clips from being
   mistaken for English; it also stops cleanup from translating your text. The picker offers 57
   languages, limited to ones those models transcribe well. Accuracy is whatever your chosen
@@ -321,7 +321,7 @@ expand short phrases into canned text. On the local cleanup path a
 deterministic post-pass fixes near-misses ("clawed code" → "Claude Code") — done *after* the model
 rather than by prompting it, because interpolating a long term list into a small local model made it
 echo the list back as output. Cloud cleanup interpolates the list into the prompt, where that works
-fine.
+fine. Cloud transcription also receives the list as spelling hints.
 
 **Smart vocabulary suggestions** (on by default) notice words cleanup keeps correcting, or unusual
 names that recur, and offer them as one-tap additions. A term must appear in at least 3 dictations
@@ -402,9 +402,9 @@ and language settings.
 separate quality log *does* store your actual words for A/B review, so it's **off by default** and
 excluded from backups.
 
-**Backup & restore** — exports history, benchmark log, and settings as a zip. API keys are
-deliberately excluded because their encryption is bound to the device keystore and couldn't be
-decrypted elsewhere anyway.
+**Backup & restore** — exports history, benchmark log (error fields redacted), and plain settings
+as a zip (excluding the quality log and confirmed corrections). API keys are deliberately excluded
+because their encryption is bound to the device keystore and couldn't be decrypted elsewhere anyway.
 
 Numbers spoken aloud get normalized on the local cleanup path ("four thirty" → "4:30"), and it
 stays conservative on purpose — ambiguous quantifiers like "half" or "a dozen" are left alone.

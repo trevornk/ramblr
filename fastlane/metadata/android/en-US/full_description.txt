@@ -1,28 +1,28 @@
-No keyboard swap, no separate app to paste out of. Ramblr floats a single button over whatever you're already doing — Slack, Discord, a code editor, an email — and inserts your words directly into the focused field the moment you're done talking.
+No keyboard swap, no separate app to paste out of. Ramblr floats a single button over any app and inserts your words directly into the focused field when you stop talking.
 
 <ul>
-<li>Tap, ramble, tap. One button, everywhere. No mode switching, no separate transcript to copy-paste.</li>
-<li>Fully offline if you want it. On-device transcription and on-device cleanup — nothing ever has to touch the network.</li>
-<li>Or route it through the best cloud models. OpenAI and Gemini for transcription; OpenAI, Anthropic, and Gemini for cleanup — chained in whatever fallback order you configure, your own API keys, no relay server in between.</li>
-<li>Fastest of both worlds. Instant on-device transcription, cloud-grade cleanup — dictation feels instant and still reads like you actually meant to write it.</li>
-<li>Cleanup styles that match how you actually talk. Formal, Casual, Notes and lists, Email, Concise — or write your own. Ramblr strips the "ums," collapses your self-corrections, and keeps your meaning, not just your words.</li>
-<li>It learns your vocabulary. Feed it your project names and jargon once; cleanup stops mangling them forever.</li>
+<li>Tap, ramble, tap. One button everywhere; no mode switching or copy-paste.</li>
+<li>Fully offline if you want it. On-device transcription and on-device cleanup — nothing has to touch the network.</li>
+<li>Or use cloud models. OpenAI, Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained in your order, with your own API keys and no relay server.</li>
+<li>Mix and match. Fast on-device transcription with cloud cleanup is also supported.</li>
+<li>Cleanup styles: Formal, Casual, Notes and lists, Email, Concise, or your own. Strips fillers, collapses self-corrections, and keeps your meaning.</li>
+<li>Personal vocabulary. Add project names and jargon once so transcription and cleanup spell them right.</li>
 </ul>
 
-Ramblr uses Android's Accessibility Service for one narrow reason: to insert dictated text into the currently focused text field across apps. It does not replace your keyboard. It does not run background automation. It only acts after you explicitly tap the overlay button.
+Ramblr uses Android's Accessibility Service only to insert dictated text into the focused field. It does not replace your keyboard or run background automation, and acts only when you tap to dictate.
 
-<b>Five ways to start dictating:</b> the floating icon (default), the optional Ramblr Voice keyboard, Android's system accessibility button or a volume-key hold, a Quick Settings tile, or by selecting existing text in any app and tapping "Ramblr" to clean it up. Two of those — the voice keyboard and the select-text integration — work with the Accessibility Service turned off entirely. Ramblr Voice is a voice-only input method, not a full replacement keyboard: it has no letter, number, or symbol rows.
+<b>Five ways to start:</b> floating icon (default), optional Ramblr Voice keyboard, system accessibility button or volume-key hold, Quick Settings tile, or select text in any app and tap "Ramblr" to clean it up. The voice keyboard and select-text integration work with Accessibility turned off. Ramblr Voice is voice-only (no letter, number, or symbol rows).
 
-<b>Network connections:</b> Ramblr makes no network connection on its own. Every connection it can make is listed here:
+<b>Network connections:</b>
 
 <ul>
-<li><b>Speech and cleanup model downloads (on request).</b> On-device transcription needs a speech model, which is downloaded only when you pick one — from github.com (the sherpa-onnx project's release files) or huggingface.co. Optional on-device cleanup and optional silence auto-stop download their models the same way, only when you turn those features on. Nothing is downloaded until you ask for it, and models are verified against a known SHA-256 before being installed.</li>
-<li><b>Optional cloud transcription and cleanup (off by default).</b> Only if you enable it and supply your own API key. Requests go straight from your phone to the provider you chose (OpenAI, Anthropic, Google Gemini, or a self-hosted OpenAI-compatible endpoint you point it at) — there is no Ramblr server in between.</li>
-<li><b>Cloud model list (only while setting up a cloud provider).</b> When you open the cloud provider setup screen, Ramblr refreshes its list of available cloud models — which models each provider offers and their prices — from a public file on gist.githubusercontent.com, at most once a day. This exists so a newly released cloud model can be offered without shipping an app update. It is never fetched if you don't use cloud providers, it carries no identifying information, and a bundled list is used if the fetch fails.</li>
+<li><b>Model downloads.</b> Speech, streaming-preview, cleanup, and silence-detection models download from github.com (sherpa-onnx releases) or huggingface.co, SHA-256 verified before install. Speech, preview, and cleanup models download only when picked. Choosing or using local transcription also downloads Silero VAD (~644 KB) from github.com if missing.</li>
+<li><b>Optional cloud transcription and cleanup.</b> Only if enabled with your own API key. Requests go directly from your phone to OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, or a custom OpenAI-compatible endpoint — no Ramblr server in between.</li>
+<li><b>Cloud model list.</b> Opening the cloud provider add/edit dialog (or choosing a cloud cleanup provider during onboarding) refreshes a public JSON list of models and prices from gist.githubusercontent.com at most once a day. It sends no API key or identifying data; a bundled list is used on failure.</li>
 </ul>
 
-There is no analytics, no telemetry, no crash reporting, and no advertising of any kind. This F-Droid build also contains no update checker: it never contacts GitHub to look for new versions, and updates come from F-Droid like any other app.
+There is no analytics, telemetry, crash reporting, or advertising. This F-Droid build contains no update checker; updates come from F-Droid.
 
-<b>Privacy:</b> combine local transcription with local cleanup and nothing ever leaves the device. There is no backend for this app — in every cloud mode, requests go straight from your phone to the provider using your own API key, with no relay server in the middle. Cloud providers are entirely optional, off by default, and require you to supply your own API key.
+<b>Privacy:</b> pair local transcription with local cleanup (and keep cloud fallback off) and neither audio nor text leaves the device. There is no backend; cloud requests go directly to your chosen provider with your own API key.
 
-<b>On-device cleanup model licensing:</b> the optional on-device cleanup feature offers a choice of models. The default (Mumble Cleanup 2-Stage, a fine-tune of Qwen2.5-0.5B-Instruct) is Apache-2.0 — a free/open-source license. An optional alternative cleanup model (LFM2.5-350M) and an optional transcription quality upgrade (Parakeet Unified 0.6B) are published under non-free licenses; both require your explicit consent to their terms before they are ever downloaded, and the app is fully usable without them. Models are downloaded from Hugging Face or GitHub only if you enable the features that use them, and are never bundled in the app. The default transcription models the core dictation feature uses are all freely licensed (CC-BY-4.0 / CC-BY-SA-4.0), as is the app itself (GPLv3).
+<b>On-device model licensing:</b> the default cleanup model (Mumble Cleanup 2-Stage, Qwen2.5-0.5B fine-tune) is Apache-2.0. Optional alternatives LFM2.5-350M (cleanup) and Parakeet Unified 0.6B (transcription) have non-free licenses and require explicit consent before download. The default transcription models are freely licensed (CC-BY-4.0 / CC-BY-SA-4.0), and Ramblr itself is GPLv3. Models are never bundled in the app.

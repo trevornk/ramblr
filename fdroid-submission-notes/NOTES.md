@@ -289,8 +289,8 @@ fix and stages a `Builds:` entry.
     implement the actual `-DFETCHCONTENT_SOURCE_DIR_*` wiring, since that
     change belongs in `app/build.gradle.kts`, a tracked file this task is
     constrained from modifying.
-- **AntiFeatures judgment (NonFreeNet).** Ramblr's BYO-key cloud cleanup
-  providers (OpenAI/Anthropic/Gemini) are opt-in, off by default, and the
+- **AntiFeatures judgment (NonFreeNet).** Ramblr's BYO-key cloud
+  providers (OpenAI, Anthropic, Gemini, Groq, OpenRouter, and custom OpenAI-compatible endpoints) are opt-in, off by default, and the
   app is fully functional offline (on-device Whisper/sherpa-onnx
   transcription + on-device llama.cpp cleanup). fdroiddata's own
   `config/antiFeatures.yml` (fetched directly) defines `NonFreeNet` as:
