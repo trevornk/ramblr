@@ -5,6 +5,9 @@ import android.app.Application
 import android.content.Context
 import android.os.Looper
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -14,6 +17,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -31,6 +35,7 @@ import org.robolectric.shadows.ShadowToast
 class DictationRuntimePauseTest {
     private lateinit var app: Application
     private lateinit var server: MockWebServer
+    private val leaseRegistry = InMemoryDictationSessionLeaseRegistry()
     private val mic = PausableMic()
     private val delivered = mutableListOf<String>()
     private val events = mutableListOf<String>()
@@ -79,12 +84,15 @@ class DictationRuntimePauseTest {
     private fun create(
         hooks: TranscriberHooks = TranscriberHooks(),
         liveFactory: CloudLiveTranscriptionSessionFactory? = null,
+        engineFactory: (File, RecordingStateMachine) -> RecordingEngine = { dir, sm -> mic.engine(dir, sm) },
     ): DictationRuntime = DictationRuntime(
-        app, listener, InMemoryDictationSessionLeaseRegistry(),
+        app, listener, leaseRegistry,
         cloudLiveFactory = { liveFactory },
         transcriberHooks = hooks,
-        engineFactory = { dir, sm -> mic.engine(dir, sm) },
+        engineFactory = engineFactory,
     ).also { runtime = it }
+
+    private fun leaseFree(): Boolean = leaseRegistry.runIfIdle {}
 
     private fun until(cond: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + 8_000
@@ -151,6 +159,42 @@ class DictationRuntimePauseTest {
         assertTrue(AudioJobs.store(app).all().isEmpty())
     }
 
+    @Test fun `discard holds lease until reader onFinished handoff completes`() {
+        val handOffReached = CountDownLatch(1)
+        val releaseHandOff = CountDownLatch(1)
+        val gateFirst = AtomicBoolean(true)
+        val rt = create(
+            engineFactory = { dir, sm ->
+                val gate: (() -> Unit)? = if (gateFirst.compareAndSet(true, false)) {
+                    {
+                        handOffReached.countDown()
+                        releaseHandOff.await(5, TimeUnit.SECONDS)
+                    }
+                } else null
+                mic.engine(dir, sm, onBeforeFinished = gate)
+            },
+        )
+        try {
+            val first = rt.record()
+            rt.pauseAndWait(first)
+            assertTrue(rt.discardRecording(first))
+            assertTrue(handOffReached.await(5, TimeUnit.SECONDS))
+            assertTrue(until { recTemps().isEmpty() })
+            assertFalse(leaseFree())
+
+            rt.onTap()
+            assertNull(rt.currentRecordingId())
+            assertTrue(until { ShadowToast.getTextOfLatestToast() == DictationRuntime.BUSY_MESSAGE })
+
+            releaseHandOff.countDown()
+            assertTrue(until { leaseFree() })
+            val next = rt.record()
+            assertTrue(next != first)
+        } finally {
+            releaseHandOff.countDown()
+        }
+    }
+
     @Test fun `stale and repeated actions are no-ops`() {
         val rt = create()
         val old = rt.record()
@@ -161,7 +205,7 @@ class DictationRuntimePauseTest {
         assertFalse(rt.pauseRecording(old))
         assertTrue(rt.discardRecording(old))
         assertFalse(rt.resumeRecording(old))
-        assertTrue(until { recTemps().isEmpty() })
+        assertTrue(until { recTemps().isEmpty() && leaseFree() })
         val next = rt.record()
         rt.pauseAndWait(next)
         assertFalse(rt.resumeRecording(old))

@@ -43,11 +43,23 @@ internal class PausableMic {
         })
     }
 
-    fun engine(cacheDir: File, stateMachine: RecordingStateMachine): RecordingEngine =
+    fun engine(
+        cacheDir: File,
+        stateMachine: RecordingStateMachine,
+        onBeforeFinished: (() -> Unit)? = null,
+    ): RecordingEngine =
         object : RecordingEngine(cacheDir, stateMachine) {
             override fun openRecorder(bufSize: Int): AudioRecord? =
                 if (failOpen) null else super.openRecorder(bufSize)?.also { recorders += it }
             override fun nowMs(): Long = clockMs.get()
+            override fun start(onFinished: (Result) -> Unit, onChunk: (ByteArray, Int) -> Unit): Boolean =
+                super.start(
+                    onFinished = { result ->
+                        onBeforeFinished?.invoke()
+                        onFinished(result)
+                    },
+                    onChunk = onChunk,
+                )
         }
 
     fun awaitReads(more: Int = 3) {
