@@ -118,6 +118,7 @@ class CleanupWaterfallCursorTest {
 private class FakeCleanupHttpTransport(private val outcomes: MutableList<CleanupHttpOutcome>) : CleanupHttpTransport {
     val requestedUrls = mutableListOf<String>()
     val requestedBodies = mutableListOf<String>()
+    val requestedHeaders = mutableListOf<Map<String, String>>()
 
     override fun send(
         url: String,
@@ -129,6 +130,7 @@ private class FakeCleanupHttpTransport(private val outcomes: MutableList<Cleanup
     ) {
         requestedUrls.add(url)
         requestedBodies.add(jsonBody)
+        requestedHeaders.add(headers)
         check(outcomes.isNotEmpty()) { "FakeCleanupHttpTransport ran out of queued outcomes for url=$url" }
         callback(outcomes.removeAt(0))
     }
@@ -1266,6 +1268,25 @@ class CleanupWaterfallExecutorEntryCredentialTest {
 
         assertEquals("cleaned", result.text)
         assertTrue(transport.requestedBodies.isNotEmpty())
+    }
+
+    @Test fun `a preset's headers go to its own host only`() {
+        val transport = FakeCleanupHttpTransport(mutableListOf(CleanupHttpOutcome.HttpError(500, ""), okOutcome("cleaned")))
+        val waterfall = CleanupWaterfall(
+            listOf(ProviderPresets.OPENROUTER, ProviderPresets.TRUSTEDROUTER).map {
+                CleanupStep(CleanupStepGroup.OPENAI_DIRECT, "m", entryId = it.id, baseUrlOverride = it.baseUrl)
+            },
+        )
+
+        execute(waterfall, transport, entryCredentialLookup = { "key-of-$it" })
+
+        assertEquals(
+            listOf(
+                mapOf("Authorization" to "Bearer key-of-openrouter"),
+                mapOf("Authorization" to "Bearer key-of-trustedrouter", "X-Title" to "Ramblr"),
+            ),
+            transport.requestedHeaders,
+        )
     }
 
     @Test fun `entryCredentialLookup is preferred over the slot-based credentialLookup when both resolve`() {

@@ -134,4 +134,12 @@ class VocabularyTermsTest {
         assertTrue(note!!.contains("not used"))
         assertFalse(note.contains("local cleanup don't"))
     }
+
+    @Test fun `fitting keeps the leading terms whose prompt stays within the byte limit`() {
+        val terms = listOf("nbdev", "Müller", "Pi")
+        assertEquals(18, VocabularyTerms.asTranscriptionPrompt(terms).toByteArray().size) // "ü" is two bytes
+        assertEquals(terms, VocabularyTerms.fitting(terms, 18))
+        assertEquals(listOf("nbdev", "Müller"), VocabularyTerms.fitting(terms, 17))
+        assertEquals(emptyList<String>(), VocabularyTerms.fitting(terms, 4))
+    }
 }

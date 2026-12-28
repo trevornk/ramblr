@@ -72,6 +72,14 @@ class AudioTranscriptionRoutesTest {
         assertTrue("under Gemini's inline cap", GeminiTranscriberClient.canInlineAudio(bytes))
     }
 
+    @Test fun `a chunk fits a preset that takes smaller uploads, whichever route it lands on`() {
+        val small = ProviderChainEntry(ProviderKind.OPENAI, "m", baseUrlOverride = ProviderPresets.TRUSTEDROUTER.baseUrl, id = "t")
+        val samples = AudioTranscriptionRoutes.maxChunkSamples(plan(useLocal = false, cands = listOf(openai, small)), vadAvailable = false)
+        assertTrue(samples < AudioTranscriptionRoutes.CLOUD_CHUNK_SAMPLES)
+        assertTrue("under 7 MiB", samples * 2 + 44 < 7L * 1024 * 1024)
+        assertTrue("no smaller than needed", samples > 3L * 60 * AudioChunkPlanner.SAMPLE_RATE)
+    }
+
     @Test fun `walk starts at the last good route and wraps`() {
         val tried = mutableListOf<Int>()
         val r = ChunkWalk.run(3, 1) { i -> tried += i; if (i == 0) ChunkAttempt.Text("ok") else ChunkAttempt.Error() }

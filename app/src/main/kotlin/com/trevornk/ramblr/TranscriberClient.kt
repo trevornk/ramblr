@@ -164,6 +164,41 @@ object TranscriberClient {
         return listOf(fieldName to language)
     }
 
+    /** The upload [transcribe] sends, within what the preset at [baseUrl] accepts ([ProviderPreset.wavLimits]). */
+    internal fun buildRequest(
+        pcmFile: File,
+        apiKey: String,
+        baseUrl: String,
+        model: String,
+        vocabularyTerms: List<String>,
+        compressedFile: File?,
+        language: String?,
+    ): Request {
+        val preset = ProviderPresets.forBaseUrl(baseUrl)
+        val limits = preset?.wavLimits
+        val bodyBuilder = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("model", model)
+        for ((name, value) in languageFormParts(language, model, baseUrl)) {
+            bodyBuilder.addFormDataPart(name, value)
+        }
+        // #114 part 1: bias decoding toward vocabulary the user has taught Ramblr (project
+        // names/jargon), the same terms already interpolated into cleanup-stage prompts (see
+        // PostProcessor.vocabularyClause). Sent as structured `keywords[]` parts on models that
+        // support them, else as the legacy comma-joined `prompt` -- see [vocabularyFormParts].
+        val terms = if (limits == null) vocabularyTerms else VocabularyTerms.fitting(vocabularyTerms, limits.maxPromptBytes)
+        for ((name, value) in vocabularyFormParts(model, terms)) {
+            bodyBuilder.addFormDataPart(name, value)
+        }
+        val (filename, filePart) = uploadPart(pcmFile, compressedFile.takeIf { limits == null })
+        return Request.Builder()
+            .url(transcriptionEndpoint(baseUrl))
+            .header("Authorization", "Bearer $apiKey")
+            .apply { preset?.headers?.forEach { (name, value) -> header(name, value) } }
+            .post(bodyBuilder.addFormDataPart("file", filename, filePart).build())
+            .build()
+    }
+
     /**
      * Streams [pcmFile]'s bytes into the multipart upload as a WAV file without ever holding the
      * full audio as one contiguous byte array: [PcmWavRequestBody] writes the 44-byte header
@@ -188,33 +223,18 @@ object TranscriberClient {
         callback: (Result) -> Unit,
     ) {
         val effectiveModel = model.ifBlank { DEFAULT_MODEL }
-        val bodyBuilder = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart("model", effectiveModel)
-        for ((name, value) in languageFormParts(language, effectiveModel, baseUrl)) {
-            bodyBuilder.addFormDataPart(name, value)
+        val preset = ProviderPresets.forBaseUrl(baseUrl)
+        val maxBytes = preset?.wavLimits?.maxBytes
+        if (maxBytes != null && PcmWavRequestBody(pcmFile).contentLength() > maxBytes) {
+            // Nothing is lost: the caller walks on, and a saved recording is retried in chunks that
+            // fit (AudioTranscriptionRoutes.maxChunkSamples).
+            callback(Result(null, "Recording too large for ${preset.displayLabel} transcription"))
+            return
         }
-        // #114 part 1: bias decoding toward vocabulary the user has taught Ramblr (project
-        // names/jargon), the same terms already interpolated into cleanup-stage prompts (see
-        // PostProcessor.vocabularyClause). Sent as structured `keywords[]` parts on models that
-        // support them, else as the legacy comma-joined `prompt` -- see [vocabularyFormParts].
-        for ((name, value) in vocabularyFormParts(effectiveModel, vocabularyTerms)) {
-            bodyBuilder.addFormDataPart(name, value)
-        }
-        val (filename, filePart) = uploadPart(pcmFile, compressedFile)
-        val body = bodyBuilder
-            .addFormDataPart("file", filename, filePart)
-            .build()
-
-        val endpoint = transcriptionEndpoint(baseUrl)
         // A malformed override URL throws IllegalArgumentException from url(); report it through the
         // same Result/callback path (query-redacted) instead of crashing (mirrors GeminiTranscriberClient).
         val request = try {
-            Request.Builder()
-                .url(endpoint)
-                .header("Authorization", "Bearer $apiKey")
-                .post(body)
-                .build()
+            buildRequest(pcmFile, apiKey, baseUrl, effectiveModel, vocabularyTerms, compressedFile, language)
         } catch (e: IllegalArgumentException) {
             callback(Result(null, "Invalid transcription endpoint: ${UrlRedaction.redact(e.message)}"))
             return

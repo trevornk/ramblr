@@ -40,6 +40,16 @@ object VocabularyTerms {
      */
     fun asTranscriptionPrompt(terms: List<String>): String = terms.joinToString(", ")
 
+    /** The leading [terms] whose [asTranscriptionPrompt] stays within [maxBytes], for hosts that
+     *  reject a longer `prompt` ([WavUploadLimits.maxPromptBytes]). */
+    fun fitting(terms: List<String>, maxBytes: Int): List<String> {
+        var used = -2 // no ", " before the first term
+        return terms.takeWhile { term ->
+            used += 2 + term.toByteArray().size
+            used <= maxBytes
+        }
+    }
+
     /**
      * Whether the vocabulary terms are actually applied anywhere in the user's current
      * configuration (#185, updated for #182 option 2). The terms reach three paths:

@@ -357,6 +357,13 @@ class BundledDefaultModelCatalogTest {
         assertEquals("openai/gpt-transcribe", recommended.modelId)
     }
 
+    @Test fun `TrustedRouter's picks are Whisper for transcription and GPT-OSS 120B for cleanup`() {
+        fun first(useCase: ModelUseCase) =
+            ModelCatalogResolver.entriesFor(BUNDLED_DEFAULT_MODEL_CATALOG, ProviderKind.OPENAI, useCase, presetId = "trustedrouter").first()
+        assertEquals("openai/whisper-large-v3-turbo", first(ModelUseCase.TRANSCRIPTION).modelId)
+        assertEquals("openai/gpt-oss-120b", first(ModelUseCase.CLEANUP).modelId)
+    }
+
     @Test fun `no preset entry accidentally shares a modelId that would collide across presets in the picker`() {
         // Not a correctness requirement (different presets can legitimately offer the same
         // upstream model id, e.g. both wrapping openai/gpt-oss-120b) -- documents the actual

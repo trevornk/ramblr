@@ -207,5 +207,49 @@
     "costPer1MOutputUsd": 0.25,
     "description": "Verified live for cleanup via /chat/completions with Ramblr's exact request shape. Default cleanup pick for the OpenRouter preset -- one key routes to many chat models through OpenRouter, this is a solid inexpensive default.",
     "presetId": "openrouter"
+  },
+  {
+    "useCase": "TRANSCRIPTION",
+    "tier": "RECOMMENDED",
+    "costPer1MInputUsd": 0,
+    "provider": "OPENAI",
+    "modelId": "openai/whisper-large-v3-turbo",
+    "displayName": "TrustedRouter: Whisper Large v3 Turbo",
+    "costPer1MOutputUsd": 0,
+    "description": "Whisper Large v3 Turbo through TrustedRouter \u2014 takes the dictation language and your vocabulary. Default transcription pick for the TrustedRouter preset (not yet verified live against Ramblr's request shape).",
+    "presetId": "trustedrouter"
+  },
+  {
+    "useCase": "TRANSCRIPTION",
+    "tier": "GOOD",
+    "costPer1MInputUsd": 0,
+    "provider": "OPENAI",
+    "modelId": "openai/whisper-large-v3",
+    "displayName": "TrustedRouter: Whisper Large v3",
+    "costPer1MOutputUsd": 0,
+    "description": "The full (non-turbo) Whisper Large v3 through TrustedRouter \u2014 also takes the dictation language and your vocabulary.",
+    "presetId": "trustedrouter"
+  },
+  {
+    "useCase": "CLEANUP",
+    "tier": "RECOMMENDED",
+    "costPer1MInputUsd": 0.03165,
+    "provider": "OPENAI",
+    "modelId": "openai/gpt-oss-120b",
+    "displayName": "TrustedRouter: GPT-OSS 120B",
+    "costPer1MOutputUsd": 0.17935,
+    "description": "GPT-OSS 120B through TrustedRouter. Default cleanup pick for the TrustedRouter preset (not yet verified live against Ramblr's request shape).",
+    "presetId": "trustedrouter"
+  },
+  {
+    "useCase": "CLEANUP",
+    "tier": "GOOD",
+    "costPer1MInputUsd": 0.01,
+    "provider": "OPENAI",
+    "modelId": "openai/gpt-oss-20b",
+    "displayName": "TrustedRouter: GPT-OSS 20B",
+    "costPer1MOutputUsd": 0.047475,
+    "description": "The smaller GPT-OSS model \u2014 cheaper than the 120B default.",
+    "presetId": "trustedrouter"
   }
 ]

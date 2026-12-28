@@ -358,4 +358,53 @@ val BUNDLED_DEFAULT_MODEL_CATALOG: List<ModelCatalogEntry> = listOf(
         costPer1MOutputUsd = 0.25,
         presetId = "openrouter",
     ),
+
+    // --- TrustedRouter preset: OpenAI-compatible multi-model gateway (ProviderKind.OPENAI under the
+    // hood, see ProviderPresets.TRUSTEDROUTER). The transcription picks are Whisper ones
+    // because those take both Ramblr's `language` and its vocabulary `prompt`. Prices per
+    // api.trustedrouter.com/v1/models on 2026-12-27. ---
+    ModelCatalogEntry(
+        provider = ProviderKind.OPENAI,
+        modelId = "openai/whisper-large-v3-turbo",
+        displayName = "TrustedRouter: Whisper Large v3 Turbo",
+        description = "Whisper Large v3 Turbo through TrustedRouter — takes the dictation language and your vocabulary. Default transcription pick for the TrustedRouter preset (not yet verified live against Ramblr's request shape).",
+        tier = ModelTier.RECOMMENDED,
+        useCase = ModelUseCase.TRANSCRIPTION,
+        costPer1MInputUsd = 0.0, // billed per request
+        costPer1MOutputUsd = 0.0,
+        presetId = "trustedrouter",
+    ),
+    ModelCatalogEntry(
+        provider = ProviderKind.OPENAI,
+        modelId = "openai/whisper-large-v3",
+        displayName = "TrustedRouter: Whisper Large v3",
+        description = "The full (non-turbo) Whisper Large v3 through TrustedRouter — also takes the dictation language and your vocabulary.",
+        tier = ModelTier.GOOD,
+        useCase = ModelUseCase.TRANSCRIPTION,
+        costPer1MInputUsd = 0.0, // billed per minute of audio
+        costPer1MOutputUsd = 0.0,
+        presetId = "trustedrouter",
+    ),
+    ModelCatalogEntry(
+        provider = ProviderKind.OPENAI,
+        modelId = "openai/gpt-oss-120b",
+        displayName = "TrustedRouter: GPT-OSS 120B",
+        description = "GPT-OSS 120B through TrustedRouter. Default cleanup pick for the TrustedRouter preset (not yet verified live against Ramblr's request shape).",
+        tier = ModelTier.RECOMMENDED,
+        useCase = ModelUseCase.CLEANUP,
+        costPer1MInputUsd = 0.03165,
+        costPer1MOutputUsd = 0.17935,
+        presetId = "trustedrouter",
+    ),
+    ModelCatalogEntry(
+        provider = ProviderKind.OPENAI,
+        modelId = "openai/gpt-oss-20b",
+        displayName = "TrustedRouter: GPT-OSS 20B",
+        description = "The smaller GPT-OSS model — cheaper than the 120B default.",
+        tier = ModelTier.GOOD,
+        useCase = ModelUseCase.CLEANUP,
+        costPer1MInputUsd = 0.01,
+        costPer1MOutputUsd = 0.047475,
+        presetId = "trustedrouter",
+    ),
 )

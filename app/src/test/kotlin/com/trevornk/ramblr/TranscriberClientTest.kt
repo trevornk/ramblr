@@ -203,4 +203,41 @@ class TranscriberClientTest {
             assertFalse(parts.any { it.first == "languages[]" })
         }
     }
+
+    private fun sent(baseUrl: String, terms: List<String> = listOf("Ramblr", "nbdev")): Pair<okhttp3.Request, String> {
+        val pcm = java.io.File.createTempFile("ramblr", ".pcm").apply { writeBytes(ByteArray(320)); deleteOnExit() }
+        val m4a = java.io.File.createTempFile("ramblr", ".m4a").apply { writeBytes(ByteArray(32)); deleteOnExit() }
+        val request = TranscriberClient.buildRequest(pcm, "key", baseUrl, "openai/whisper-large-v3-turbo", terms, m4a, "de")
+        return request to okio.Buffer().also { request.body!!.writeTo(it) }.readByteString().string(Charsets.ISO_8859_1)
+    }
+
+    @Test fun `TrustedRouter gets WAV, the language, the vocabulary and the app title`() {
+        val (request, body) = sent(ProviderPresets.TRUSTEDROUTER.baseUrl)
+        assertEquals("https://api.trustedrouter.com/v1/audio/transcriptions", request.url.toString())
+        assertEquals("Bearer key", request.header("Authorization"))
+        assertEquals("Ramblr", request.header("X-Title"))
+        assertTrue(body.contains("filename=\"audio.wav\""))
+        assertTrue(body.contains("name=\"language\""))
+        assertTrue(body.contains("Ramblr, nbdev"))
+    }
+
+    @Test fun `other hosts still get the compressed upload and no app title`() {
+        val (request, body) = sent(ProviderPresets.OPENROUTER.baseUrl)
+        assertNull(request.header("X-Title"))
+        assertTrue(body.contains("filename=\"audio.m4a\""))
+    }
+
+    @Test fun `only a host with a prompt limit gets a shortened vocabulary`() {
+        val terms = (1..500).map { "Begriff$it" }
+        assertFalse(sent(ProviderPresets.TRUSTEDROUTER.baseUrl, terms).second.contains("Begriff500"))
+        assertTrue(sent(ProviderPresets.OPENROUTER.baseUrl, terms).second.contains("Begriff500"))
+    }
+
+    @Test fun `a recording over a preset's limit fails before anything is uploaded`() {
+        val pcm = java.io.File.createTempFile("ramblr", ".pcm").apply { deleteOnExit() }
+        java.io.RandomAccessFile(pcm, "rw").use { it.setLength(ProviderPresets.TRUSTEDROUTER.wavLimits!!.maxBytes) }
+        var result: TranscriberClient.Result? = null
+        TranscriberClient.transcribe(pcm, "key", InFlightCall(), baseUrl = ProviderPresets.TRUSTEDROUTER.baseUrl) { result = it }
+        assertEquals("Recording too large for TrustedRouter transcription", result?.error)
+    }
 }

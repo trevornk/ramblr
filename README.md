@@ -17,8 +17,8 @@ already typing in. No keyboard swap, no separate transcript window, no copy-past
 - **Tap, ramble, tap.** One button, everywhere. No mode switching, no transcript to copy-paste.
 - **Fully offline if you want it.** On-device transcription *and* on-device cleanup — nothing ever
   has to touch the network.
-- **Or route it through the best cloud models.** OpenAI, Gemini, Groq, OpenRouter, or any
-  OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained in
+- **Or route it through the best cloud models.** OpenAI, Gemini, Groq, OpenRouter,
+  TrustedRouter, or any OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained in
   whatever fallback order you configure, with your own API keys and no relay server in between.
 - **Fastest of both worlds.** Instant on-device transcription plus cloud-grade cleanup, so
   dictation feels immediate and still reads like you meant to write it.
@@ -201,6 +201,7 @@ a perfectly normal setup.
 | **Anthropic** | — | ✅ | Cleanup only; the API has no audio-input capability. |
 | **Groq** | ✅ | ✅ | Preset: Whisper Large v3 Turbo for transcription, GPT-OSS for cleanup. |
 | **OpenRouter** | ✅ | ✅ | Preset: `openai/gpt-transcribe` for transcription, GPT-OSS 120B for cleanup. Ramblr warns on a saved `openai/whisper-1` selection, which OpenRouter retires on 2027-02-26. |
+| **[TrustedRouter](https://trustedrouter.com/?utm_source=ramblr)** | ✅ | ✅ | Preset: Whisper Large v3 Turbo for transcription, GPT-OSS 120B for cleanup. Takes uncompressed audio up to 7 MiB (about 3 min 45 s) per request; longer audio files are split to fit. |
 | **Any OpenAI-compatible endpoint** | ✅ | ✅ | Add an OpenAI provider with a base URL override (Open WebUI, a local Whisper server, …) and your own model ids. |
 | **Self-hosted OpenAI-compatible gateway** | — | ✅ | Opt-in, off by default ([see below](#optional-your-own-self-hosted-gateway)). |
 

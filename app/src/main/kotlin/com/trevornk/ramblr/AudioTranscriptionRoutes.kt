@@ -85,7 +85,10 @@ object AudioTranscriptionRoutes {
         require(plan.routes.isNotEmpty())
         return plan.routes.minOf {
             when (it) {
-                is AudioRoute.Cloud -> CLOUD_CHUNK_SAMPLES
+                is AudioRoute.Cloud -> minOf(
+                    CLOUD_CHUNK_SAMPLES,
+                    ProviderPresets.forBaseUrl(it.entry.baseUrlOverride)?.wavLimits?.maxSamples ?: CLOUD_CHUNK_SAMPLES,
+                )
                 AudioRoute.Local -> if (vadAvailable) LOCAL_VAD_CHUNK_SAMPLES else LOCAL_UNSEGMENTED_CHUNK_SAMPLES
             }
         }

@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Covers [ProviderPresets] (#275): the curated Groq/OpenRouter presets and their lookup helpers. */
+/** Covers [ProviderPresets] (#275): the curated Groq/OpenRouter/TrustedRouter presets and their lookup helpers. */
 class ProviderPresetsTest {
 
     @Test fun `Groq preset is OPENAI-kind with the correct base URL`() {
@@ -20,13 +20,36 @@ class ProviderPresetsTest {
         assertEquals("openrouter", ProviderPresets.OPENROUTER.id)
     }
 
-    @Test fun `ALL contains exactly Groq and OpenRouter`() {
-        assertEquals(setOf("groq", "openrouter"), ProviderPresets.ALL.map { it.id }.toSet())
+    @Test fun `TrustedRouter preset is OPENAI-kind with the correct base URL`() {
+        assertEquals(ProviderKind.OPENAI, ProviderPresets.TRUSTEDROUTER.kind)
+        assertEquals("https://api.trustedrouter.com/v1", ProviderPresets.TRUSTEDROUTER.baseUrl)
+        assertEquals("trustedrouter", ProviderPresets.TRUSTEDROUTER.id)
+    }
+
+    @Test fun `a preset is found by the host of a base URL`() {
+        assertEquals(ProviderPresets.TRUSTEDROUTER, ProviderPresets.forBaseUrl("https://API.trustedrouter.com/v1/"))
+        assertEquals(ProviderPresets.GROQ, ProviderPresets.forBaseUrl(ProviderPresets.GROQ.baseUrl))
+        listOf(null, "", "not a url", "https://api.trustedrouter.com.example.com/v1").forEach {
+            assertNull("$it", ProviderPresets.forBaseUrl(it))
+        }
+    }
+
+    @Test fun `only TrustedRouter gets the app title and the WAV limits`() {
+        assertEquals(mapOf("X-Title" to "Ramblr"), ProviderPresets.TRUSTEDROUTER.headers)
+        listOf(ProviderPresets.GROQ, ProviderPresets.OPENROUTER).forEach {
+            assertTrue(it.id, it.headers.isEmpty())
+            assertNull(it.id, it.wavLimits)
+        }
+    }
+
+    @Test fun `ALL contains exactly Groq, OpenRouter and TrustedRouter`() {
+        assertEquals(setOf("groq", "openrouter", "trustedrouter"), ProviderPresets.ALL.map { it.id }.toSet())
     }
 
     @Test fun `forId resolves a known preset id`() {
         assertEquals(ProviderPresets.GROQ, ProviderPresets.forId("groq"))
         assertEquals(ProviderPresets.OPENROUTER, ProviderPresets.forId("openrouter"))
+        assertEquals(ProviderPresets.TRUSTEDROUTER, ProviderPresets.forId("trustedrouter"))
     }
 
     @Test fun `forId returns null for an unknown or null id`() {

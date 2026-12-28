@@ -1289,7 +1289,7 @@ object CleanupWaterfallExecutor {
         if (omitKnownUnsupported) initialBody.remove("temperature")
         executeTemperatureAwareRequest(
             url = PostProcessor.endpointUrl(baseUrl),
-            headers = mapOf("Authorization" to "Bearer $apiKey"),
+            headers = mapOf("Authorization" to "Bearer $apiKey") + ProviderPresets.forBaseUrl(baseUrl)?.headers.orEmpty(),
             body = initialBody,
             transport = transport,
             cancelHolder = cancelHolder,

@@ -2497,7 +2497,8 @@ class DictationRuntime internal constructor(
                                 model = entry.transcriptionModel?.ifBlank { null } ?: TranscriberClient.DEFAULT_MODEL,
                                 latencyMs = roundTripMs,
                                 success = success,
-                                compressedUpload = uploadCompressedFile != null,
+                                compressedUpload = uploadCompressedFile != null &&
+                                    ProviderPresets.forBaseUrl(entry.baseUrlOverride)?.wavLimits == null,
                                 // #138: a provider error envelope yields blank text, so this
                                 // records success=false; without the reason a bad key, a rate
                                 // limit and a timeout are indistinguishable after logcat rotates.
