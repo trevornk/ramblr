@@ -51,8 +51,9 @@ object NetworkWarmup {
      *   [CloudLiveWiring.isLiveAllowed]), warms [GeminiCloudLiveTranscriptionClient.GEMINI_HOST]
      *   even if no chain entry is opted in for batch transcription.
      * - Cleanup hosts: only when [postProcessingEnabled] is true, [styleIntent] is not
-     *   [CleanupStyleIntent.VERBATIM], and [cloudCleanupEnabled] is on (via
-     *   [ProviderChainRuntime.effectiveChainForCleanup] and [ProviderChain.capableEntriesFor]).
+     *   [CleanupStyleIntent.VERBATIM], [cloudCleanupEnabled] is on, and (when
+     *   [useLocalTranscription] is true) [cleanupConsentMissing] is false (via
+     *   [KeyboardTranslationReadiness.effectiveCleanupChain] and [ProviderChain.capableEntriesFor]).
      *   Uses [hasCleanupCredential] to match [CleanupWaterfallExecutor]'s legacy-key fallback,
      *   except for non-translation single-OpenAI chains which pre-flight with [hasCredential].
      * - Translation hosts: when [translationTarget] is non-null, [styleIntent] is not
@@ -75,6 +76,7 @@ object NetworkWarmup {
         hasCredential: (ProviderChainEntry) -> Boolean,
         hasCleanupCredential: (ProviderChainEntry) -> Boolean = hasCredential,
         cloudLiveAllowed: Boolean = false,
+        cleanupConsentMissing: Boolean = translationConsentMissing,
     ): Set<String> {
         val transcriptionCandidates = if (!useLocalTranscription || allowCloudFallback) {
             ProviderChainRuntime.transcriptionCandidates(chain, allowLocalFallback)
@@ -98,8 +100,17 @@ object NetworkWarmup {
         val usingTranslation = translationChain.entries.isNotEmpty()
         val cleanupChain = when {
             usingTranslation -> translationChain
-            postProcessingEnabled && styleIntent != CleanupStyleIntent.VERBATIM ->
-                ProviderChain(effectiveCleanupChain.capableEntriesFor(needsTranscription = false))
+            postProcessingEnabled && styleIntent != CleanupStyleIntent.VERBATIM -> {
+                val resolved = KeyboardTranslationReadiness.effectiveCleanupChain(
+                    chain = chain,
+                    useLocal = useLocalTranscription,
+                    cloudCleanupEnabled = cloudCleanupEnabled,
+                    allowLocalFallback = allowLocalFallback,
+                    hasConsented = !cleanupConsentMissing,
+                    hasCredential = hasCleanupCredential,
+                )
+                ProviderChain(resolved.chain.capableEntriesFor(needsTranscription = false))
+            }
             else -> ProviderChain(emptyList())
         }
         // Single-OpenAI non-translation cleanup pre-flights with getOrLegacy before calling the executor.

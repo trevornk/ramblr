@@ -189,6 +189,7 @@ class NetworkWarmupTest {
         styleIntent: CleanupStyleIntent = CleanupStyleIntent.NATURAL,
         translationTarget: String? = null,
         translationConsentMissing: Boolean = false,
+        cleanupConsentMissing: Boolean = translationConsentMissing,
         hasCredential: (ProviderChainEntry) -> Boolean = allKeysPresent,
         hasCleanupCredential: (ProviderChainEntry) -> Boolean = hasCredential,
         cloudLiveAllowed: Boolean = false,
@@ -205,6 +206,7 @@ class NetworkWarmupTest {
         hasCredential = hasCredential,
         hasCleanupCredential = hasCleanupCredential,
         cloudLiveAllowed = cloudLiveAllowed,
+        cleanupConsentMissing = cleanupConsentMissing,
     )
 
     @Test fun `local mode with cleanup off and cloud fallback off warms nothing even with saved keys`() {
@@ -325,14 +327,54 @@ class NetworkWarmupTest {
         )
     }
 
-    @Test fun `when translation consent is missing but cleanup is on, cleanup hosts still warm`() {
+    @Test fun `when on-device consent is missing and cleanup is on, cleanup hosts do not warm`() {
         assertEquals(
-            setOf("api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com"),
+            emptySet<String>(),
             hostsFor(
+                useLocalTranscription = true,
                 postProcessingEnabled = true,
                 cloudCleanupEnabled = true,
                 translationTarget = "German",
                 translationConsentMissing = true,
+                cleanupConsentMissing = true,
+            ),
+        )
+    }
+
+    @Test fun `local mode with cloud cleanup on and consent missing warms no cleanup hosts`() {
+        assertEquals(
+            emptySet<String>(),
+            hostsFor(
+                useLocalTranscription = true,
+                allowCloudFallback = false,
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                cleanupConsentMissing = true,
+            ),
+        )
+    }
+
+    @Test fun `local mode with cloud fallback on and consent missing warms only transcription hosts`() {
+        assertEquals(
+            setOf("api.openai.com", "generativelanguage.googleapis.com"),
+            hostsFor(
+                useLocalTranscription = true,
+                allowCloudFallback = true,
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                cleanupConsentMissing = true,
+            ),
+        )
+    }
+
+    @Test fun `cloud mode with cloud cleanup on still warms cleanup hosts even when consent flag is unset`() {
+        assertEquals(
+            setOf("api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com"),
+            hostsFor(
+                useLocalTranscription = false,
+                postProcessingEnabled = true,
+                cloudCleanupEnabled = true,
+                cleanupConsentMissing = true,
             ),
         )
     }

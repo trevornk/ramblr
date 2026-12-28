@@ -24,9 +24,18 @@ fully on-device, in which case cleanup does not send text off the device — tho
 go to the cloud if cloud fallback is on and the local recognizer is unavailable (translation always
 needs a cloud provider). The Speech recognition, AI cleanup, and Cloud providers (Mix and match)
 settings show a one-time confirmation naming all configured cloud host(s) before combining on-device
-transcription with cloud cleanup (when AI cleanup is on). With local
-transcription and cloud cleanup enabled, transcript text may be sent to the configured cloud
-providers. **Settings → AI cleanup** shows the active provider label and model, and
+transcription with cloud cleanup (when AI cleanup is on). Ramblr also enforces that confirmation at send time and during connection pre-warming (including
+for older setups configured before the prompt existed): while local mode is selected, a cloud
+cleanup step has a saved key, and consent is not recorded, cloud cleanup never receives the
+transcript (even if local speech fell back to cloud transcription). Any on-device cleanup step in
+the chain still runs; if there is none or it cannot handle the selected style, the transcript is
+kept without cloud cleanup (for live dictation, on-device delivery formatting and replacements —
+such as short-utterance trailing-period trimming, snippets, and confirmed phrase corrections — can
+still apply), with a notice pointing to **Settings → AI cleanup**. (In file jobs with History off,
+the notification and status report only that the text was copied.) Opening **Settings → AI
+cleanup** while consent is pending shows the confirmation dialog again: allowing records consent,
+while declining or dismissing turns off cloud cleanup and leaves on-device cleanup and the AI
+cleanup switch unchanged. **Settings → AI cleanup** shows the active provider label and model, and
 **Settings → Advanced → Cloud provider chain** shows every configured provider and custom base URL.
 
 ### Cloud mode
@@ -78,7 +87,15 @@ Cloud transcription requests also include:
 If optional cleanup is enabled with cloud cleanup on (or translation is requested), the transcribed
 text is also sent from the device to the cleanup provider(s) you configure (see "Cleanup providers"
 below). With cloud cleanup off, cleanup can run entirely on-device, including after cloud
-transcription.
+transcription. If you select cloud transcription and speech ends up recognized on-device (for
+example, because cloud transcription failed with **Fall back to on-device if cloud fails** on, the
+cloud entry's transcription switch is off, or only a cleanup-capable cloud entry is configured), the
+resulting transcript still goes to cloud cleanup without the one-time on-device-speech confirmation
+when AI cleanup and cloud cleanup are on, the style is not Verbatim, and a keyed cloud provider
+exists (or when a non-Verbatim translation is requested with cloud cleanup on and a keyed cloud
+provider). To prevent that, turn off **Fall back to on-device if cloud fails** (**Settings → Cloud
+providers**) or turn off cloud cleanup (**Settings → Cloud providers → Mix and match → Cleanup**, or
+switch to **Local** under **Settings → AI cleanup**).
 
 ## Cleanup providers
 
@@ -121,9 +138,24 @@ Translation (for dictation or selected text) uses the same configured cloud clea
 
 The Speech recognition, AI cleanup, and Cloud providers (Mix and match) settings show a one-time
 confirmation naming all configured cloud host(s) in your chain before combining on-device
-transcription with cloud cleanup (when AI cleanup is on). **Settings
-→ AI cleanup** shows the active provider label and model, and **Settings → Cloud providers** /
-**Settings → Advanced → Cloud provider chain** shows every configured provider and custom base URL.
+transcription with cloud cleanup (when AI cleanup is on), and Ramblr enforces that confirmation at
+send time and pre-warm time (including for older setups without recorded consent) whenever a cloud
+cleanup step has a saved key. While on-device transcription is selected without consent, cloud
+cleanup is skipped: any on-device cleanup step in the chain still runs, and otherwise the
+transcript is kept without cloud cleanup (live-dictation delivery formatting and local replacements
+such as short-utterance trailing-period trimming, snippets, and confirmed phrase corrections can
+still apply), with a notice pointing to **Settings → AI cleanup** (where opening the screen offers
+the confirmation again; declining or dismissing turns off cloud cleanup without turning off AI
+cleanup or on-device cleanup; file jobs with History off report only that the text was copied).
+With cloud transcription selected instead, if speech is recognized on-device (failed, disabled, or
+absent cloud speech with on-device fallback on), the transcript still goes to cloud cleanup without
+that one-time confirmation when AI cleanup and cloud cleanup are on, the style is not Verbatim, and a
+keyed cloud provider exists (or a non-Verbatim translation is requested with cloud cleanup on and a
+keyed cloud provider); turn off **Fall back to on-device if cloud fails** or cloud cleanup to
+prevent it.
+**Settings → AI cleanup** shows the active provider label and model, and **Settings → Cloud
+providers** / **Settings → Advanced → Cloud provider chain** shows every configured provider and
+custom base URL.
 If **Fall back to on-device if cloud fails** (on by default) is enabled, the chain includes an
 on-device entry, and a local cleanup model is installed, that on-device step is tried after cloud
 steps fail. If every configured step fails,
@@ -163,7 +195,8 @@ requests:
   actually call: batch transcription hosts when cloud transcription is on (or when on-device
   transcription has cloud fallback enabled), `generativelanguage.googleapis.com` when Gemini Cloud
   Live is allowed (enabled, cloud transcription on, and a Gemini key present), cleanup hosts when AI
-  cleanup and cloud cleanup are on with a non-Verbatim style, and eligible cloud translation hosts
+  cleanup and cloud cleanup are on with a non-Verbatim style (and, when speech is on-device, only
+  after one-time consent is granted), and eligible cloud translation hosts
   when a translation target is set with a non-Verbatim style (even if AI cleanup is off; when speech
   is on-device, only after one-time consent is granted). Fully on-device dictation with cloud
   fallback off and cloud cleanup off does not pre-warm cloud hosts, even if cloud keys are saved.
@@ -203,7 +236,7 @@ backups and manual backup ZIPs). Audio follows the same routing as live dictatio
 on-device transcription it never leaves the device (unless you have turned on the cloud fallback),
 and with cloud transcription it is sent, in pieces of at most five minutes, to the provider(s) you
 configured (with your dictation language and personal vocabulary, and optional cloud cleanup on the
-resulting text). The finished text goes to the same local History as dictation. Notifications for
+resulting text, using the same on-device-speech cleanup consent gate as live dictation). The finished text goes to the same local History as dictation. Notifications for
 these jobs never contain transcript text. These features use the system file picker and share sheet,
 so Ramblr needs no storage or media permission for them; recording uses the microphone permission
 you already grant for dictation.
@@ -368,11 +401,11 @@ changes.
 The selected text is then treated like a dictated transcript: cleanup runs through the same
 cleanup providers you have configured (including personal vocabulary for built-in prompts, or
 custom prompts containing `{{vocabulary}}`), so if that configuration includes a cloud provider, the
-selected text is sent to that provider (turn **Settings → Cloud providers → Mix and match → Cleanup**
-off to keep cleanup on-device). **Translate → `<language>`** uses your configured cloud cleanup
-providers only (with personal vocabulary). With local transcription selected, it asks for one-time
-consent before sending text off-device; with cloud transcription selected, it proceeds without that
-prompt. **Edit by voice** (editable fields, up to 1,000 characters) transcribes your spoken
+selected text is sent to that provider without the on-device-speech confirmation (turn **Settings →
+Cloud providers → Mix and match → Cleanup** off to keep cleanup on-device). **Translate →
+`<language>`** uses your configured cloud cleanup providers only (with personal vocabulary). With
+local transcription selected, it asks for one-time consent before sending text off-device; with
+cloud transcription selected, it proceeds without that prompt. **Edit by voice** (editable fields, up to 1,000 characters) transcribes your spoken
 instruction on-device, then sends the selected text and recognized instruction (without personal
 vocabulary) to your configured cloud cleanup providers only; it requires a separate revocable
 toggle under **Settings → Cloud providers → Mix and match** (off by default). Selection actions do

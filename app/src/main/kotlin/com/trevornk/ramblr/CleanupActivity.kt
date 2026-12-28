@@ -50,6 +50,7 @@ class CleanupActivity : BaseSettingsActivity() {
 
     // internal (not private) only so CleanupLocalSwitchTest can drive the download-completion path.
     internal var pendingLocalCleanupSelection = false
+    private var legacyConsentDialog: android.app.AlertDialog? = null
     private val cleanupModelRows = mutableMapOf<String, ModelRowViews>()
     private val cleanupModelDownloadState = mutableMapOf<String, WorkInfo.State>()
     private val cleanupModelDownloadGate = DownloadCompletionGate()
@@ -235,6 +236,36 @@ class CleanupActivity : BaseSettingsActivity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        maybePromptLegacyCloudCleanupConsent()
+    }
+
+    override fun onDestroy() {
+        val dialog = legacyConsentDialog
+        legacyConsentDialog = null
+        dialog?.dismiss()
+        super.onDestroy()
+    }
+
+    private fun maybePromptLegacyCloudCleanupConsent() {
+        if (legacyConsentDialog?.isShowing == true || isFinishing || isDestroyed) return
+        if (!needsCloudCleanupConsent() || !KeyboardTranslationReadiness.cloudReady(this)) return
+        legacyConsentDialog = showLocalCleanupConsentDialog(
+            context = this,
+            chain = ProviderChainStore.load(this),
+            actionQuestion = "Allow cloud cleanup?",
+            positiveLabel = "Allow",
+            negativeLabel = "Turn off cloud cleanup",
+            onConfirm = {
+                legacyConsentDialog = null
+                prefs().edit().putBoolean(KEY_LOCAL_CLEANUP_CONSENT, true).apply()
+                refresh()
+            },
+            onDecline = {
+                legacyConsentDialog = null
+                CloudFeatureToggle.setCleanupEnabled(this, false)
+                refresh()
+            },
+        )
     }
 
     private fun refresh() {

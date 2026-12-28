@@ -151,16 +151,16 @@ class SpokenFormattingDeliveryTest {
         assertEquals("After lunch, we send $authored." to raw, dictate(raw, "After lunch, comma we send my signature."))
     }
 
-    @Test fun `a requested but unavailable translation bypasses even legacy formatting`() {
+    @Test fun `a requested but unavailable translation skips unconsented cloud cleanup and formatting`() {
         listener.target = "French"
         app.getSharedPreferences("ramblr", Context.MODE_PRIVATE).edit()
             .putBoolean("use_local", true)
             .putBoolean(KeyboardTranslationReadiness.KEY_CONSENT, false)
             .apply()
         val raw = "The draft is ready. New paragraph. We can ship it."
-        assertEquals(raw to raw, dictate(raw, raw))
+        assertEquals(raw to null, dictate(raw, raw))
         assertTrue(listener.translationUnavailable)
-        assertEquals(1, server.requestCount)
+        assertEquals(0, server.requestCount)
     }
 
     @Test fun `cleanup off stays on the raw delivery route`() {

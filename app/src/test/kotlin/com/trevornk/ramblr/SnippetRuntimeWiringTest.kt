@@ -260,6 +260,7 @@ class SnippetRuntimeWiringTest {
         ProviderCredentialStore.set(app, entry, "test-key")
         app.getSharedPreferences("ramblr", android.content.Context.MODE_PRIVATE).edit()
             .putBoolean("use_post_processing", true)
+            .putBoolean(KeyboardTranslationReadiness.KEY_CONSENT, true)
             .apply()
 
         SnippetsStore.save(app, listOf(SnippetEntry("k", "my home address", "123 Main St, Springfield")))
@@ -293,6 +294,7 @@ class SnippetRuntimeWiringTest {
         ProviderCredentialStore.set(app, entry, "test-key")
         app.getSharedPreferences("ramblr", android.content.Context.MODE_PRIVATE).edit()
             .putBoolean("use_post_processing", true)
+            .putBoolean(KeyboardTranslationReadiness.KEY_CONSENT, true)
             .apply()
         SnippetsStore.save(app, listOf(SnippetEntry("signature", "my signature", authored)))
         SnippetsToggle.setEnabled(app, true)
@@ -320,7 +322,8 @@ class SnippetRuntimeWiringTest {
         ProviderChainStore.save(app, ProviderChain(listOf(entry)))
         ProviderCredentialStore.set(app, entry, "entry-secret")
         app.getSharedPreferences("ramblr", android.content.Context.MODE_PRIVATE).edit()
-            .putBoolean("use_post_processing", true).apply()
+            .putBoolean("use_post_processing", true)
+            .putBoolean(KeyboardTranslationReadiness.KEY_CONSENT, true).apply()
         cleanupServer.enqueue(MockResponse.Builder().code(400).body(
             """{"error":{"type":"unsupported_value","code":"unsupported_value","param":"temperature","message":"temperature is unsupported"}}""",
         ).build())
