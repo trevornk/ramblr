@@ -15,8 +15,11 @@ already typing in. No keyboard swap, no separate transcript window, no copy-past
 </p>
 
 - **Tap, ramble, tap.** One button, everywhere. No mode switching, no transcript to copy-paste.
-- **Fully offline if you want it.** On-device transcription *and* on-device cleanup — once models
-  are installed, with cloud fallback off and no saved cloud keys, nothing touches the network.
+- **On-device dictation if you want it.** On-device transcription *and* on-device cleanup — once
+  models are installed, with cloud fallback off and no saved cloud keys, dictation stays on-device.
+  Opening the cloud model list still fetches `gist.githubusercontent.com`, the GitHub build still
+  checks `api.github.com` for updates by default, and Android cloud backup can still send plain
+  settings such as vocabulary and snippets (`ramblr.xml`).
 - **Or route it through the best cloud models.** OpenAI, Gemini, Groq, OpenRouter, or any
   OpenAI-compatible endpoint for transcription; those plus Anthropic for cleanup — chained in
   whatever fallback order you configure, with your own API keys and no relay server in between.
@@ -137,7 +140,8 @@ provider).
 
 In editable fields there's also **Edit by voice**: tap **Start mic**, say what to change ("make this
 friendlier", "shorten this but keep both dates"), and review an Original / Proposed preview.
-**Apply** replaces the selection in place; Cancel changes nothing. Your instruction is transcribed
+**Apply** attempts to copy the proposal to your clipboard and returns it to the host app to replace
+the selection; Cancel changes nothing. Your instruction is transcribed
 on-device, but the selected text and the recognized instruction are sent to your cloud cleanup
 providers to write the edit, so it is off until you allow it under Settings → Cloud providers →
 Mix and match, and it needs a configured cloud cleanup provider. Nothing is saved to History. Details:
@@ -183,8 +187,11 @@ Ramblr never reads your screen to make it work.
 2. Audio is transcribed — on-device or in the cloud, your choice.
 3. Optional cleanup fixes grammar, punctuation, filler words, and self-corrections.
 4. The text is inserted into the focused field.
-5. If insertion fails, it's copied to your clipboard and the feedback bubble stays up longer and
-   stays tappable, so a failed insert is hard to miss.
+5. If insertion fails with the floating icon, it's copied to your clipboard and the feedback
+   bubble stays up longer and stays tappable, so a failed insert is hard to miss. On the voice
+   keyboard, if the original editor is still bound and rejects the commit, Ramblr reports the
+   failure instead of copying it, and the result is recoverable only if the history write
+   succeeded.
 
 ---
 
@@ -209,7 +216,10 @@ switches, so one chain can send audio to one provider and text to another (Setti
 Cloud provider chain). You can also type a custom model id there; those are untested.
 
 Once models are installed, pair local transcription with local cleanup (with cloud fallback off and
-no saved cloud keys) and nothing leaves the device. In every cloud
+no saved cloud keys) and dictation audio and text stay on the device. Opening the cloud model list
+still fetches `gist.githubusercontent.com`, the GitHub build still checks `api.github.com` for
+updates by default, and Android cloud backup can still send plain settings such as vocabulary and
+snippets (`ramblr.xml`). In every cloud
 mode, requests go straight from your phone to the provider with your own key — there is no relay
 server in the middle. I don't run a backend for this app.
 
@@ -222,7 +232,8 @@ chain (starting with an OpenAI entry by default) — "try Gemini Flash, fall bac
 to Anthropic, fall back to on-device" — and Ramblr can resume at a recently successful step before
 falling through on timeout, non-2xx, or network error. If every step fails, you get the raw
 transcript; your words are never silently dropped. **Fallback behavior** (same place) controls
-whether a failed cloud step may fall back to on-device and vice versa.
+whether a failed cloud step may fall back to on-device (and, for transcription only, whether an
+unavailable on-device recognizer may fall back to the cloud).
 
 - Consecutive steps on the **same host fail together** as one unit, instead of retrying a dead host.
 - The whole chain is capped at **8 seconds**, tuned from 34 days of field data (p99 3828 ms) so it
@@ -322,8 +333,9 @@ jargon, and you can export or import vocabulary and confirmed correction rules a
 expand short phrases into canned text. On the local cleanup path a
 deterministic post-pass fixes near-misses ("clawed code" → "Claude Code") — done *after* the model
 rather than by prompting it, because interpolating a long term list into a small local model made it
-echo the list back as output. Cloud cleanup interpolates the list into the prompt, where that works
-fine. Cloud transcription also receives the list as spelling hints.
+echo the list back as output. Cloud cleanup inserts the list into built-in prompts, and into
+custom prompts only when they contain `{{vocabulary}}`. Cloud transcription also receives the list
+as spelling hints.
 
 **Smart vocabulary suggestions** (on by default) notice words cleanup keeps correcting, or unusual
 names that recur, and offer them as one-tap additions. A term must appear in at least 3 dictations

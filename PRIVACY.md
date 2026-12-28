@@ -11,15 +11,18 @@ Ramblr supports two transcription modes.
 In local mode, audio is processed on-device using local speech recognition models. Audio does not
 leave the device unless you turn on **Fall back to cloud if on-device fails** (Settings → Cloud
 providers, off by default), in which case audio is sent to your configured cloud transcription
-provider(s) if the on-device model is unavailable or fails. Selecting or using local transcription
+provider(s) if the on-device model is unavailable (if an already-loaded recognizer throws during
+direct local dictation, Ramblr keeps the recording for explicit retry). Selecting or using local
+transcription
 also automatically downloads the small Silero VAD model (~644 KB) from `github.com` if it is not
 installed yet, so long recordings can be decoded in segments.
 
 If optional cleanup (or translation) is also enabled while local mode is selected, the transcribed
 *text* (not audio) is sent from the device to the cleanup provider(s) you configure (see "Cleanup
 providers" below) to fix grammar, punctuation, and clarity — unless cleanup is configured as
-fully on-device, in which case neither audio nor text leaves the device (translation always needs a
-cloud provider). The Speech recognition and AI cleanup settings can show a one-time confirmation
+fully on-device, in which case cleanup does not send text off the device — though audio can still
+go to the cloud if cloud fallback is on and the local recognizer is unavailable (translation always
+needs a cloud provider). The Speech recognition and AI cleanup settings can show a one-time confirmation
 naming the cloud host. The Mix and match switches apply routing changes immediately. With local
 transcription and cloud cleanup enabled, transcript text may be sent to the configured cloud
 providers. **Settings → AI cleanup** shows the active provider label and model, and
@@ -62,7 +65,7 @@ stops that fallback.
 
 Cloud transcription requests also include:
 
-- **Personal vocabulary** (if you added terms): sent as `keywords[]` on `gpt-transcribe*` models
+- **Personal vocabulary** (including Ramblr's bundled default terms unless you clear them): sent as `keywords[]` on `gpt-transcribe*` models
   or as a comma-joined `prompt` on other OpenAI-compatible models; as `custom_vocabulary` (up to
   1,000 terms) on Gemini Interactions; inside the prompt text on Gemini `generateContent`; and as
   `customVocabulary` (up to 1,000 terms) on Gemini Cloud Live.
@@ -71,8 +74,10 @@ Cloud transcription requests also include:
   endpoints, or older OpenAI models; as `language_codes` on Gemini Interactions; inside the prompt
   text on Gemini `generateContent`; and as `languageCodes` on Gemini Cloud Live.
 
-If optional cleanup (or translation) is enabled, the transcribed text is also sent from the device
-to the cleanup provider(s) you configure (see "Cleanup providers" below).
+If optional cleanup is enabled with cloud cleanup on (or translation is requested), the transcribed
+text is also sent from the device to the cleanup provider(s) you configure (see "Cleanup providers"
+below). With cloud cleanup off, cleanup can run entirely on-device, including after cloud
+transcription.
 
 ## Cleanup providers
 
@@ -343,9 +348,10 @@ policy affects only the IME session and does not change the existing accessibili
 
 ## Text-selection menu ("Clean up with Ramblr")
 
-Ramblr registers an entry in Android's text-selection menu (the Copy/Paste/Share popup). It is
-invoked only when you select text yourself and then tap Ramblr in that menu; Android hands the
-selected text to Ramblr at that moment and at no other time. This entry point does not use the
+Ramblr registers an entry in Android's text-selection menu (the Copy/Paste/Share popup) as an
+exported activity handling `ACTION_PROCESS_TEXT`. In normal use you select text yourself and tap
+Ramblr in that menu, though another app could also send that intent directly; Ramblr reads the
+text extra before showing its picker. This entry point does not use the
 Accessibility Service at all and works whether or not the service is enabled — nothing above
 changes.
 
@@ -354,8 +360,9 @@ cleanup providers you have configured (including personal vocabulary for built-i
 custom prompts containing `{{vocabulary}}`), so if that configuration includes a cloud provider, the
 selected text is sent to that provider (turn **Settings → Cloud providers → Mix and match → Cleanup**
 off to keep cleanup on-device). **Translate → `<language>`** uses your configured cloud cleanup
-providers only (with personal vocabulary) and asks for one-time consent before sending text
-off-device. **Edit by voice** (editable fields, up to 1,000 characters) transcribes your spoken
+providers only (with personal vocabulary). With local transcription selected, it asks for one-time
+consent before sending text off-device; with cloud transcription selected, it proceeds without that
+prompt. **Edit by voice** (editable fields, up to 1,000 characters) transcribes your spoken
 instruction on-device, then sends the selected text and recognized instruction (without personal
 vocabulary) to your configured cloud cleanup providers only; it requires a separate revocable
 toggle under **Settings → Cloud providers → Mix and match** (off by default). Selection actions do
