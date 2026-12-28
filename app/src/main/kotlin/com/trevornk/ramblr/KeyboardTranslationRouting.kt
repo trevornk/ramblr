@@ -116,8 +116,9 @@ internal object KeyboardTranslationReadiness {
     /**
      * Applies [LocalCleanupConsent.shouldPrompt] at send/pre-warm time for non-translation cleanup:
      * when on-device speech is selected (`useLocal = true`), cloud cleanup is on with at least one
-     * cleanup-capable cloud entry, and one-time consent is missing, strips cloud steps so only
-     * on-device (LOCAL) steps remain — the exact same shape as cloud cleanup switched off.
+     * cleanup-capable cloud entry that has a credential, and one-time consent is missing, strips
+     * cloud steps so only on-device (LOCAL) steps remain — the exact same shape as cloud cleanup
+     * switched off. When no cloud entry has a credential, the chain is left unchanged.
      */
     fun effectiveCleanupChain(
         chain: ProviderChain,
@@ -125,9 +126,11 @@ internal object KeyboardTranslationReadiness {
         cloudCleanupEnabled: Boolean,
         allowLocalFallback: Boolean,
         hasConsented: Boolean,
+        hasCredential: (ProviderChainEntry) -> Boolean = { true },
     ): CleanupChainResolution {
         val effective = ProviderChainRuntime.effectiveChainForCleanup(chain, cloudCleanupEnabled, allowLocalFallback)
-        val hasCloudStep = effective.capableEntriesFor(needsTranscription = false).any { it.kind != ProviderKind.LOCAL }
+        val hasCloudStep = effective.capableEntriesFor(needsTranscription = false)
+            .any { it.kind != ProviderKind.LOCAL && hasCredential(it) }
         val consentMissing = LocalCleanupConsent.shouldPrompt(
             useLocal = useLocal,
             usePostProcessing = true,
@@ -153,6 +156,7 @@ internal object KeyboardTranslationReadiness {
             cloudCleanupEnabled = CloudFeatureToggle.cleanupEnabled(context),
             allowLocalFallback = DictationModeToggle.allowLocalFallback(context),
             hasConsented = p.getBoolean(KEY_CONSENT, false),
+            hasCredential = { hasCredential(context, it) },
         )
     }
 

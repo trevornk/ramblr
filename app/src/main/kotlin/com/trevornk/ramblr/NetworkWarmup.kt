@@ -107,6 +107,7 @@ object NetworkWarmup {
                     cloudCleanupEnabled = cloudCleanupEnabled,
                     allowLocalFallback = allowLocalFallback,
                     hasConsented = !cleanupConsentMissing,
+                    hasCredential = hasCleanupCredential,
                 )
                 ProviderChain(resolved.chain.capableEntriesFor(needsTranscription = false))
             }

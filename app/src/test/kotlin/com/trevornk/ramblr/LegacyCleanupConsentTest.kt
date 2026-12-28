@@ -197,6 +197,46 @@ class LegacyCleanupConsentTest {
         )
         assertFalse(disabledCloud.cloudSkippedForConsent)
         assertEquals(listOf(local), disabledCloud.chain.capableEntriesFor(needsTranscription = false))
+
+        val keylessCloud = KeyboardTranslationReadiness.effectiveCleanupChain(
+            chain = mixed,
+            useLocal = true,
+            cloudCleanupEnabled = true,
+            allowLocalFallback = true,
+            hasConsented = false,
+            hasCredential = { false },
+        )
+        assertFalse(keylessCloud.cloudSkippedForConsent)
+        assertEquals(mixed, keylessCloud.chain)
+    }
+
+    @Test fun `live dictation legacy state with keyless cloud and LOCAL step emits no consent notice`() {
+        setPrefs(useLocal = true, consented = false)
+        val keyless = ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base(), id = "keyless-local")
+        val local = ProviderChainEntry(ProviderKind.LOCAL, "on-device")
+        ProviderChainStore.save(app, ProviderChain(listOf(keyless, local)))
+        listener.handleNoticeInline = true
+
+        dictate("raw local transcript")
+
+        assertEquals(0, requests.size)
+        assertEquals("raw local transcript", listener.delivered.single().first)
+        assertTrue(listener.messages.isEmpty())
+        assertTrue(listener.notices.isEmpty())
+    }
+
+    @Test fun `live dictation legacy state with keyless cloud only makes no request and emits no consent notice`() {
+        setPrefs(useLocal = true, consented = false)
+        val keyless = ProviderChainEntry(ProviderKind.OPENAI, "gpt-4o-mini", baseUrlOverride = base(), id = "keyless-only")
+        ProviderChainStore.save(app, ProviderChain(listOf(keyless)))
+        listener.handleNoticeInline = true
+
+        dictate("raw local transcript")
+
+        assertEquals(0, requests.size)
+        assertEquals("raw local transcript", listener.delivered.single().first)
+        assertFalse(listener.messages.contains(app.getString(R.string.cleanup_skipped_consent_notice)))
+        assertFalse(listener.notices.contains(app.getString(R.string.cleanup_skipped_consent_notice)))
     }
 
     @Test fun `effectiveCleanupChain allows cloud when consented or when cloud transcription is selected`() {
