@@ -1175,6 +1175,7 @@ class DictationRuntime internal constructor(
             useLocalTranscription = false,
             geminiKey = ProviderCredentialStore.getForKind(context, chain, ProviderKind.GEMINI),
         )
+        val cleanupConsentMissing = KeyboardTranslationReadiness.consentMissing(context)
         val hosts = NetworkWarmup.hostsToWarmForDictation(
             chain = chain,
             useLocalTranscription = useLocal,
@@ -1184,10 +1185,11 @@ class DictationRuntime internal constructor(
             cloudCleanupEnabled = CloudFeatureToggle.cleanupEnabled(context),
             styleIntent = styleIntent,
             translationTarget = requestedTranslation,
-            translationConsentMissing = requestedTranslation != null && KeyboardTranslationReadiness.consentMissing(context),
+            translationConsentMissing = requestedTranslation != null && cleanupConsentMissing,
             hasCredential = { ProviderCredentialStore.isConfiguredOrLegacy(context, it) },
             hasCleanupCredential = { KeyboardTranslationReadiness.hasCredential(context, it) },
             cloudLiveAllowed = cloudLiveAllowed,
+            cleanupConsentMissing = cleanupConsentMissing,
         )
         NetworkWarmup.warmUpAsync(hosts)
     }
@@ -2755,6 +2757,8 @@ class DictationRuntime internal constructor(
             consentMissing = requestedTranslation != null && KeyboardTranslationReadiness.consentMissing(context),
             hasCredential = { KeyboardTranslationReadiness.hasCredential(context, it) },
         )
+        val translationConsentNoticeShown = translationRoute is KeyboardTranslationRouting.Route.Unavailable &&
+            translationRoute.reason == KeyboardTranslationRouting.Reason.CONSENT_MISSING
         if (translationRoute is KeyboardTranslationRouting.Route.Unavailable) {
             if (!listener.onTranslationUnavailable(translationRoute.reason == KeyboardTranslationRouting.Reason.CONSENT_MISSING)) {
                 toast(context.getString(KeyboardTranslationRouting.messageRes(translationRoute.reason)))
@@ -2771,9 +2775,22 @@ class DictationRuntime internal constructor(
             // ProviderChain exactly as Phase 2 verified.
             // A translation runs on its own cloud-only chain (and its own cursor, since the shared
             // cursor's step index belongs to the full waterfall).
-            val providerChain = translation?.chain ?: ProviderChainRuntime.effectiveChainForCleanup(
-                ProviderChainStore.load(context), CloudFeatureToggle.cleanupEnabled(context), DictationModeToggle.allowLocalFallback(context)
-            )
+            // Non-translation cleanup also enforces the #23 on-device-speech consent gate at send
+            // time via the shared helper so legacy installs without consent never hit cloud cleanup.
+            val cleanupResolution = if (translation == null) {
+                KeyboardTranslationReadiness.effectiveCleanupChain(context)
+            } else {
+                null
+            }
+            val providerChain = translation?.chain ?: cleanupResolution!!.chain
+            val cloudSkippedForConsent = cleanupResolution?.cloudSkippedForConsent == true
+            val showConsentSkippedNotice = {
+                if (cloudSkippedForConsent && !translationConsentNoticeShown) {
+                    val msg = context.getString(R.string.cleanup_skipped_consent_notice)
+                    listener.onUserMessage(msg)
+                    if (!listener.showNoticeMessage(msg)) showToast(msg)
+                }
+            }
             val cleanupWaterfall = translation?.waterfall ?: ProviderChainRuntime.cleanupWaterfallFor(providerChain)
             val activeCursor = if (translation != null) translationCursor else cleanupCursor
 
@@ -2799,6 +2816,7 @@ class DictationRuntime internal constructor(
                     if (!guard.isCurrent(token)) return@post
                     deliverFinalText(text, rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2000, token = token)
                     resetToIdle(lease)
+                    showConsentSkippedNotice()
                 }
                 return
             }
@@ -2935,6 +2953,7 @@ class DictationRuntime internal constructor(
                             }
                         }
                         resetToIdle(lease)
+                        showConsentSkippedNotice()
                     }
                 }
             }

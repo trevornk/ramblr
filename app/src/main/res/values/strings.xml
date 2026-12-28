@@ -80,6 +80,7 @@
     <string name="ime_translate_cloud_notice">Translation needs a cloud AI provider with a key. Until one is set up, dictation is inserted untranslated.</string>
     <string name="ime_translate_unavailable_consent">Not translated: allow sending text to the cloud first (open the style picker and choose the language again)</string>
     <string name="ime_translate_unavailable_cloud">Not translated: translation needs a cloud AI provider with a key (Ramblr settings, Cleanup)</string>
+    <string name="cleanup_skipped_consent_notice">Cloud cleanup skipped — allow it in Settings → AI cleanup</string>
     <!-- Floating icon (ring) wording: the ring has no panel, so these point at where to fix it -->
     <string name="ring_translate_unavailable_consent">Not translated: allow sending text to the cloud first. Pick the language once on the Ramblr keyboard, or turn on AI cleanup in Settings</string>
     <string name="ring_translate_unavailable_cloud">Not translated: translation needs a cloud AI provider with a key (Settings > AI cleanup)</string>
@@ -181,6 +182,7 @@
     <string name="audio_status_done">Done · in History</string>
     <string name="audio_status_done_cleanup_failed">Done · cleanup failed, raw text in History</string>
     <string name="audio_status_done_cleanup_partial">Done · partly cleaned (%1$d of %2$d sections), in History</string>
+    <string name="audio_status_done_cleanup_consent">Done · cloud cleanup skipped (allow in Settings → AI cleanup)</string>
     <string name="audio_status_done_copied">Done · copied to clipboard (History is off)</string>
     <string name="audio_status_failed">Failed · %1$s</string>
     <string name="audio_status_cancelled">Cancelled</string>
@@ -218,6 +220,7 @@
     <string name="audio_notif_done_text_copied">Your audio was transcribed and the text was copied to your clipboard.</string>
     <string name="audio_notif_done_text_cleanup_failed">Your audio was transcribed, but cleanup failed, so this is the raw text.</string>
     <string name="audio_notif_done_text_cleanup_partial">Your audio was transcribed. Cleanup worked on %1$d of %2$d sections; the rest is raw text.</string>
+    <string name="audio_notif_done_text_cleanup_consent">Your audio was transcribed. Cloud cleanup was skipped — allow it in Settings → AI cleanup.</string>
     <string name="audio_notif_failed_title">Audio transcription failed</string>
     <string name="audio_notif_failed_text">%1$s. Tap to see it in Ramblr.</string>
     <string name="audio_notif_saved_title">Transcription failed, recording saved</string>

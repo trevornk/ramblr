@@ -19,7 +19,7 @@ The accessibility service handles the floating control and enabled Android short
 <li><b>Model downloads.</b> Start at github.com or huggingface.co and may redirect to asset/CDN hosts; verified by pinned SHA-256 before install. Models download only when picked; local transcription also fetches Silero VAD (~644 KB) if missing.</li>
 <li><b>Optional cloud transcription and cleanup.</b> Only if enabled with your own API key. Requests go directly from your phone to OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, or a custom OpenAI-compatible endpoint — no Ramblr server in between.</li>
 <li><b>Cloud model list.</b> Opening the catalog refreshes gist.githubusercontent.com if uncached or a day old (failed attempts retry after 5 min); uses cache when available, else bundled. No API key or user data sent.</li>
-<li><b>Connection pre-warming.</b> Based on settings at recording start, sends HTTPS HEAD / only to enabled, keyed cloud hosts this dictation can call (cloud/fallback or Live transcription; cloud cleanup when AI cleanup is on and not Verbatim; cloud translation when set, not Verbatim, and consented if on-device). No audio, transcript, API key, or redirects; hosts see your IP.</li>
+<li><b>Connection pre-warming.</b> Based on settings at recording start, sends HTTPS HEAD / only to enabled, keyed cloud hosts this dictation can call (cloud/fallback or Live transcription; cloud cleanup with AI cleanup on and cloud translation when set, if not Verbatim and consented when on-device). No audio, transcript, API key, or redirects; hosts see your IP.</li>
 </ul>
 
 There is no analytics, telemetry, crash reporting, or advertising. This F-Droid build contains no update checker; updates come from F-Droid.

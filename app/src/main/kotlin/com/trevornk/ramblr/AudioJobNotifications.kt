@@ -14,7 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
 /** What the user is told when a job reaches a terminal state. No transcript text, ever. */
-internal enum class AudioNoticeKind { DONE, DONE_COPIED, DONE_CLEANUP_FAILED, DONE_CLEANUP_PARTIAL, FAILED,
+internal enum class AudioNoticeKind { DONE, DONE_COPIED, DONE_CLEANUP_FAILED, DONE_CLEANUP_PARTIAL, DONE_CLEANUP_CONSENT, FAILED,
     /** #408: a live dictation failed and its recording was kept in Audio files. */
     RECORDING_SAVED }
 
@@ -22,6 +22,7 @@ internal enum class AudioNoticeKind { DONE, DONE_COPIED, DONE_CLEANUP_FAILED, DO
 internal fun audioNoticeFor(job: AudioJob): AudioNoticeKind? = when (job.status) {
     JobStatus.DONE -> when {
         job.copiedInsteadOfSaved -> AudioNoticeKind.DONE_COPIED
+        job.cleanupConsentMissing -> AudioNoticeKind.DONE_CLEANUP_CONSENT
         job.cleanupFailed -> AudioNoticeKind.DONE_CLEANUP_FAILED
         job.cleanupPartial -> AudioNoticeKind.DONE_CLEANUP_PARTIAL
         else -> AudioNoticeKind.DONE
@@ -135,6 +136,7 @@ internal object AudioJobNotifications {
             AudioNoticeKind.DONE_COPIED -> ctx.getString(R.string.audio_notif_done_text_copied)
             AudioNoticeKind.DONE_CLEANUP_FAILED -> ctx.getString(R.string.audio_notif_done_text_cleanup_failed)
             AudioNoticeKind.DONE_CLEANUP_PARTIAL -> ctx.getString(R.string.audio_notif_done_text_cleanup_partial, job.cleanupSectionsCleaned, job.cleanupSectionsTotal)
+            AudioNoticeKind.DONE_CLEANUP_CONSENT -> ctx.getString(R.string.audio_notif_done_text_cleanup_consent)
             AudioNoticeKind.RECORDING_SAVED -> ctx.getString(R.string.audio_notif_saved_text, failureLabel(ctx, job.failure, job.failureReason).replaceFirstChar { it.uppercase() })
             AudioNoticeKind.FAILED -> ctx.getString(R.string.audio_notif_failed_text, failureLabel(ctx, job.failure, job.failureReason).replaceFirstChar { it.uppercase() })
         }

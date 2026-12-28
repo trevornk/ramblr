@@ -349,4 +349,109 @@ class CleanupLocalSwitchTest {
         assertFalse(CloudFeatureToggle.cleanupEnabled(app))
         assertFalse(prefs.getBoolean("local_cleanup_consent_seen", false))
     }
+
+    @Test fun `legacy state prompts on open and allow records consent without turning off cloud cleanup`() {
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "legacy-o1")
+        val anthropic = ProviderChainEntry(ProviderKind.ANTHROPIC, "claude-haiku-4-5", id = "legacy-a1")
+        ProviderChainStore.save(app, ProviderChain(listOf(openai, anthropic, ProviderChainEntry(ProviderKind.LOCAL, model.archive))))
+        ProviderCredentialStore.set(app, openai, "sk-test")
+        CloudFeatureToggle.setCleanupEnabled(app, true)
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .apply()
+
+        launch()
+
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull("legacy consent dialog must be shown on open", dialog)
+        val message = dialog.findViewById<TextView>(android.R.id.message).text.toString()
+        assertTrue("must name all cloud hosts: $message", message.contains("api.openai.com, api.anthropic.com"))
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        ShadowLooper.idleMainLooper()
+
+        assertTrue(prefs.getBoolean("local_cleanup_consent_seen", false))
+        assertTrue(CloudFeatureToggle.cleanupEnabled(app))
+        assertTrue(prefs.getBoolean("use_post_processing", false))
+    }
+
+    @Test fun `legacy state decline turns off cloud cleanup, keeps local and AI cleanup on, and does not nag again`() {
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "legacy-o2")
+        val localEntry = ProviderChainEntry(ProviderKind.LOCAL, model.archive)
+        ProviderChainStore.save(app, ProviderChain(listOf(openai, localEntry)))
+        ProviderCredentialStore.set(app, openai, "sk-test")
+        CloudFeatureToggle.setCleanupEnabled(app, true)
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .apply()
+
+        launch()
+
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull(dialog)
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+        assertTrue("AI cleanup switch stays on", prefs.getBoolean("use_post_processing", false))
+        assertFalse(prefs.getBoolean("local_cleanup_consent_seen", false))
+        assertTrue("LOCAL entry stays in chain", ProviderChainStore.load(app).entries.contains(localEntry))
+
+        ShadowAlertDialog.reset()
+        launch()
+        assertEquals(null, ShadowAlertDialog.getLatestAlertDialog())
+    }
+
+    @Test fun `legacy state cancel turns off cloud cleanup and does not show dialog twice at once`() {
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "legacy-o3")
+        ProviderChainStore.save(app, ProviderChain(listOf(openai, ProviderChainEntry(ProviderKind.LOCAL, model.archive))))
+        ProviderCredentialStore.set(app, openai, "sk-test")
+        CloudFeatureToggle.setCleanupEnabled(app, true)
+        val prefs = app.getSharedPreferences("ramblr", 0)
+        prefs.edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .apply()
+
+        val controller = Robolectric.buildActivity(CleanupActivity::class.java, Intent(app, CleanupActivity::class.java))
+            .setup()
+        val first = ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull(first)
+        assertTrue(first.isShowing)
+
+        // Triggering onResume again while showing must not replace/duplicate the dialog.
+        controller.pause().resume()
+        assertEquals(first, ShadowAlertDialog.getLatestAlertDialog())
+        assertEquals(1, ShadowAlertDialog.getShownDialogs().count { it.isShowing })
+
+        first.cancel()
+        ShadowLooper.idleMainLooper()
+
+        assertFalse(CloudFeatureToggle.cleanupEnabled(app))
+        assertTrue(prefs.getBoolean("use_post_processing", false))
+        assertFalse(prefs.getBoolean("local_cleanup_consent_seen", false))
+    }
+
+    @Test fun `legacy state without a configured cloud cleanup key does not prompt on open`() {
+        val openai = ProviderChainEntry(ProviderKind.OPENAI, "gpt-5.4-mini", id = "legacy-nokey")
+        ProviderChainStore.save(app, ProviderChain(listOf(openai)))
+        CloudFeatureToggle.setCleanupEnabled(app, true)
+        app.getSharedPreferences("ramblr", 0).edit()
+            .putBoolean("use_local", true)
+            .putBoolean("use_post_processing", true)
+            .putBoolean("local_cleanup_consent_seen", false)
+            .apply()
+
+        ShadowAlertDialog.reset()
+        launch()
+
+        assertEquals(null, ShadowAlertDialog.getLatestAlertDialog())
+    }
 }

@@ -71,6 +71,8 @@ data class AudioJob(
     /** Cleanup ran and produced nothing: the saved text is the raw transcript. A job where only
      *  some sections were cleaned is NOT this -- see [cleanupSectionsTotal]. */
     val cleanupFailed: Boolean = false,
+    /** Cloud cleanup was skipped because on-device speech lacked off-device cleanup consent. */
+    val cleanupConsentMissing: Boolean = false,
     /** Sections cleaned / total, recorded only when cleanup ran and cleaned some but not all of
      *  them (#325). Both 0 otherwise. */
     val cleanupSectionsCleaned: Int = 0,
@@ -99,6 +101,7 @@ sealed class JobEvent {
         val copied: Boolean,
         val sectionsCleaned: Int = 0,
         val sectionsTotal: Int = 0,
+        val cleanupConsentMissing: Boolean = false,
     ) : JobEvent()
     data class Failed(val failure: JobFailure, val reason: FailureReason? = null) : JobEvent()
 
@@ -142,6 +145,7 @@ object AudioJobMachine {
                     status = JobStatus.DONE,
                     historyTimestamp = event.historyTimestamp,
                     cleanupFailed = event.cleanupFailed,
+                    cleanupConsentMissing = event.cleanupConsentMissing,
                     cleanupSectionsCleaned = event.sectionsCleaned,
                     cleanupSectionsTotal = event.sectionsTotal,
                     copiedInsteadOfSaved = event.copied,
@@ -303,6 +307,7 @@ class AudioJobStore(private val file: File) {
         put("failure", j.failure?.name ?: JSONObject.NULL)
         put("failureReason", j.failureReason?.name ?: JSONObject.NULL)
         put("cleanupFailed", j.cleanupFailed)
+        put("cleanupConsentMissing", j.cleanupConsentMissing)
         put("cleanupSectionsCleaned", j.cleanupSectionsCleaned)
         put("cleanupSectionsTotal", j.cleanupSectionsTotal)
         put("historyTimestamp", j.historyTimestamp ?: JSONObject.NULL)
@@ -326,6 +331,7 @@ class AudioJobStore(private val file: File) {
             failure = if (o.isNull("failure")) null else runCatching { JobFailure.valueOf(o.getString("failure")) }.getOrNull(),
             failureReason = if (o.isNull("failureReason")) null else runCatching { FailureReason.valueOf(o.getString("failureReason")) }.getOrNull(),
             cleanupFailed = o.optBoolean("cleanupFailed", false),
+            cleanupConsentMissing = o.optBoolean("cleanupConsentMissing", false),
             cleanupSectionsCleaned = o.optInt("cleanupSectionsCleaned", 0),
             cleanupSectionsTotal = o.optInt("cleanupSectionsTotal", 0),
             historyTimestamp = if (o.isNull("historyTimestamp")) null else o.getLong("historyTimestamp"),

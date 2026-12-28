@@ -107,6 +107,55 @@ internal object KeyboardTranslationReadiness {
         ProviderChainStore.load(context), CloudFeatureToggle.cleanupEnabled(context), DictationModeToggle.allowLocalFallback(context),
     )
 
+    /** Result of applying the one-time on-device-speech consent gate to a non-translation cleanup chain. */
+    data class CleanupChainResolution(
+        val chain: ProviderChain,
+        val cloudSkippedForConsent: Boolean,
+    )
+
+    /**
+     * Applies [LocalCleanupConsent.shouldPrompt] at send/pre-warm time for non-translation cleanup:
+     * when on-device speech is selected (`useLocal = true`), cloud cleanup is on with at least one
+     * cleanup-capable cloud entry, and one-time consent is missing, strips cloud steps so only
+     * on-device (LOCAL) steps remain — the exact same shape as cloud cleanup switched off.
+     */
+    fun effectiveCleanupChain(
+        chain: ProviderChain,
+        useLocal: Boolean,
+        cloudCleanupEnabled: Boolean,
+        allowLocalFallback: Boolean,
+        hasConsented: Boolean,
+    ): CleanupChainResolution {
+        val effective = ProviderChainRuntime.effectiveChainForCleanup(chain, cloudCleanupEnabled, allowLocalFallback)
+        val hasCloudStep = effective.capableEntriesFor(needsTranscription = false).any { it.kind != ProviderKind.LOCAL }
+        val consentMissing = LocalCleanupConsent.shouldPrompt(
+            useLocal = useLocal,
+            usePostProcessing = true,
+            hasConsented = hasConsented,
+            cleanupIsLocalOnly = !hasCloudStep,
+        )
+        return if (consentMissing) {
+            CleanupChainResolution(
+                chain = ProviderChainRuntime.effectiveChainForCleanup(chain, cloudEnabled = false, allowLocalFallback = allowLocalFallback),
+                cloudSkippedForConsent = true,
+            )
+        } else {
+            CleanupChainResolution(chain = effective, cloudSkippedForConsent = false)
+        }
+    }
+
+    /** Non-translation cleanup chain with the one-time on-device-speech consent gate applied. */
+    fun effectiveCleanupChain(context: Context): CleanupChainResolution {
+        val p = prefs(context)
+        return effectiveCleanupChain(
+            chain = ProviderChainStore.load(context),
+            useLocal = p.getBoolean("use_local", true),
+            cloudCleanupEnabled = CloudFeatureToggle.cleanupEnabled(context),
+            allowLocalFallback = DictationModeToggle.allowLocalFallback(context),
+            hasConsented = p.getBoolean(KEY_CONSENT, false),
+        )
+    }
+
     /** Whether a cloud step with a key exists for translation, whatever the consent state: what
      *  the picker's "needs a cloud AI provider" notice reflects. */
     fun cloudReady(context: Context): Boolean = KeyboardTranslationRouting.route(

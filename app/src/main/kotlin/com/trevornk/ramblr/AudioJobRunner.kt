@@ -151,6 +151,7 @@ internal class AudioJobRunner(
                 if (historyOn) timestamp else null, cleanup.failed, copied = !historyOn,
                 sectionsCleaned = if (cleanup.tally.partlyCleaned) cleanup.tally.cleaned else 0,
                 sectionsTotal = if (cleanup.tally.partlyCleaned) cleanup.tally.total else 0,
+                cleanupConsentMissing = cleanup.consentSkipped,
             ))
             deleteAudio(id)
             done?.let { onStatus(it) }
@@ -299,11 +300,16 @@ internal class AudioJobRunner(
 
     // ---- cleanup --------------------------------------------------------------------------------
 
-    private class CleanupOutcome(val cleaned: String?, val failed: Boolean, val tally: CleanupSectionTally = CleanupSectionTally())
+    internal class CleanupOutcome(
+        val cleaned: String?,
+        val failed: Boolean,
+        val tally: CleanupSectionTally = CleanupSectionTally(),
+        val consentSkipped: Boolean = false,
+    )
 
     /** Same toggle, chain, prompt and vocabulary as live dictation; applied piece by piece because
      *  a long transcript is far beyond a cleanup model's context window. */
-    private fun cleanUp(id: String, raw: String, spokenLanguage: String?): CleanupOutcome {
+    internal fun cleanUp(id: String, raw: String, spokenLanguage: String?): CleanupOutcome {
         if (!PostProcessingToggle.shouldRunCleanup(PostProcessingToggle.isEnabled(context))) return CleanupOutcome(null, false)
         val prefs = context.getSharedPreferences("ramblr", Context.MODE_PRIVATE)
         val savedStyleKey = prefs.getString("cleanup_style", null)
@@ -314,11 +320,10 @@ internal class AudioJobRunner(
             return CleanupOutcome(null, false)
         }
 
-        val chain = ProviderChainRuntime.effectiveChainForCleanup(
-            ProviderChainStore.load(context), CloudFeatureToggle.cleanupEnabled(context), DictationModeToggle.allowLocalFallback(context),
-        )
+        val cleanupResolution = KeyboardTranslationReadiness.effectiveCleanupChain(context)
+        val chain = cleanupResolution.chain
         val waterfall = ProviderChainRuntime.cleanupWaterfallFor(chain)
-        if (waterfall.steps.isEmpty()) return CleanupOutcome(null, false)
+        if (waterfall.steps.isEmpty()) return CleanupOutcome(null, false, consentSkipped = cleanupResolution.cloudSkippedForConsent)
 
         event(id, JobEvent.CleaningStarted)
         val vocabulary = VocabularyTerms.parse(prefs.getString("custom_vocabulary_terms", VocabularyTerms.DEFAULT_SERIALIZED))
@@ -362,7 +367,7 @@ internal class AudioJobRunner(
             val processing = result?.processing
             if (result?.isStyleUnavailable == true) {
                 Log.w(TAG, "Audio cleanup unavailable: ${CleanupFailureNotice.summarize(result.error)}")
-                return CleanupOutcome(null, failed = true)
+                return CleanupOutcome(null, failed = true, consentSkipped = cleanupResolution.cloudSkippedForConsent)
             }
             if (processing != null) {
                 Log.i(TAG, "Audio cleanup profile=${processing.profile} group=${processing.stepGroup} partial=${processing.partial}")
@@ -381,7 +386,11 @@ internal class AudioJobRunner(
             }
         }
         // Nothing improved: report the raw transcript honestly rather than a "cleaned" copy of it.
-        return if (tally.cleaned > 0) CleanupOutcome(out.joinToString("\n\n"), failed = false, tally = tally) else CleanupOutcome(null, true, tally)
+        return if (tally.cleaned > 0) {
+            CleanupOutcome(out.joinToString("\n\n"), failed = false, tally = tally, consentSkipped = cleanupResolution.cloudSkippedForConsent)
+        } else {
+            CleanupOutcome(null, true, tally, consentSkipped = cleanupResolution.cloudSkippedForConsent)
+        }
     }
 
     companion object {

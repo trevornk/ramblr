@@ -234,6 +234,7 @@ class AudioFilesActivity : BaseSettingsActivity() {
             JobStatus.CLEANING -> ctx.getString(R.string.audio_status_cleaning)
             JobStatus.DONE -> when {
                 j.copiedInsteadOfSaved -> ctx.getString(R.string.audio_status_done_copied)
+                j.cleanupConsentMissing -> ctx.getString(R.string.audio_status_done_cleanup_consent)
                 j.cleanupFailed -> ctx.getString(R.string.audio_status_done_cleanup_failed)
                 j.cleanupPartial -> ctx.getString(R.string.audio_status_done_cleanup_partial, j.cleanupSectionsCleaned, j.cleanupSectionsTotal)
                 else -> ctx.getString(R.string.audio_status_done)
