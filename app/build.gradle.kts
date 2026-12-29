@@ -113,8 +113,8 @@ android {
         applicationId = "com.trevornk.ramblr"
         minSdk = 30
         targetSdk = 36
-        versionCode = 70
-        versionName = "1.2.2"
+        versionCode = 71
+        versionName = "1.3.0"
 
         buildConfigField("String", "OMNIROUTE_BASE_URL", "\"$omniRouteBaseUrl\"")
         buildConfigField("boolean", "LOCAL_BENCH_440", localBench440.toString())
