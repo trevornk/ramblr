@@ -605,6 +605,71 @@ class DictationTextWriterTest {
         assertEquals("Final.", destination.writtenText)
     }
 
+    // --- #489: cleared editor (Send / manual clear) ---
+
+    @Test
+    fun `commitClosingStreamingSpan reports streamingFieldCleared and writes nothing when a landed field is empty`() {
+        val destination = FakeTextDestination(text = "")
+        val span = StreamingSpan(
+            insertionStart = 0,
+            previousLength = 5,
+            trace = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0, observedLanded = true),
+        )
+
+        val result = DictationTextWriter.commitClosingStreamingSpan(destination, span, "Hello world.", NO_PAUSE)
+
+        assertEquals(InjectMethod.NONE, result.method)
+        assertTrue(result.streamingFieldCleared)
+        assertFalse(shouldTryNextCandidate(result))
+        assertEquals(null, destination.writtenText)
+    }
+
+    @Test
+    fun `commitClosingStreamingSpan does not false-positive when the first write never stuck`() {
+        val destination = FakeTextDestination(text = "")
+        val span = StreamingSpan(
+            insertionStart = 0,
+            previousLength = 5,
+            trace = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0, observedLanded = false),
+        )
+
+        val result = DictationTextWriter.commitClosingStreamingSpan(destination, span, "Hello world.", NO_PAUSE)
+
+        assertEquals(InjectMethod.DIRECT, result.method)
+        assertFalse(result.streamingFieldCleared)
+        assertEquals("Hello world.", destination.writtenText)
+    }
+
+    @Test
+    fun `clearStreamingSpan does not restore replaced text into a cleared field`() {
+        val destination = FakeTextDestination(text = "")
+        val span = StreamingSpan(
+            insertionStart = 0,
+            previousLength = 3,
+            replacedText = "old",
+            trace = StreamingWriteTrace(writtenText = "new", priorText = "old", priorLength = 3, observedLanded = true),
+        )
+
+        DictationTextWriter.clearStreamingSpan(destination, span, NO_PAUSE)
+
+        assertEquals(null, destination.writtenText)
+    }
+
+    @Test
+    fun `clearStreamingSpan still reverts a field that holds preview text after focus moved`() {
+        val destination = FakeTextDestination(text = "new")
+        val span = StreamingSpan(
+            insertionStart = 0,
+            previousLength = 3,
+            replacedText = "old",
+            trace = StreamingWriteTrace(writtenText = "new", priorText = "old", priorLength = 3, observedLanded = true),
+        )
+
+        DictationTextWriter.clearStreamingSpan(destination, span, NO_PAUSE)
+
+        assertEquals("old", destination.writtenText)
+    }
+
     // --- replaceConfirmed (#343) ---
 
     @Test fun `replaceConfirmed writes the full text and puts the caret at the requested spot`() {
