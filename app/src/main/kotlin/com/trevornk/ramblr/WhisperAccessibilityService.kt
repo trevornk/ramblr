@@ -454,16 +454,10 @@ open class WhisperAccessibilityService : AccessibilityService() {
         }
 
         // #414: a toast sits under the keyboard; the overlay bubble draws above it.
-        override fun showFailureMessage(message: String): Boolean {
-            if (streamingFieldConsumed) return true
-            return showFailureBubble(message)
-        }
+        override fun showFailureMessage(message: String): Boolean = showFailureBubble(message)
 
         // A neutral notice (no "!"): the same bubble above the keyboard, never a failure state.
-        override fun showNoticeMessage(message: String): Boolean {
-            if (streamingFieldConsumed) return true
-            return showNoticeBubble(message)
-        }
+        override fun showNoticeMessage(message: String): Boolean = showNoticeBubble(message)
 
         override fun onStreamingTeardown() {
             // The host half of the pre-extraction teardownStreamingPreview(): the node reference
