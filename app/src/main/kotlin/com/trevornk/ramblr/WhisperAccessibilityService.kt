@@ -279,6 +279,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
          *  (see [shouldInjectPartial]) so live preview doesn't feel laggy at speech onset. */
         private const val STREAMING_PARTIAL_MIN_INTERVAL_MS = 400L
         private const val STREAMING_CLEAR_POLL_INTERVAL_MS = 500L
+        private const val MAX_LOST_NODE_POLL_ATTEMPTS = 6
         private const val PARTIAL_CARET_NUDGE_DELAY_MS = 150L
         /** Clipboard-fallback feedback stays up much longer than a normal success bubble (#5): it's
          *  the only record the user gets that injection didn't happen, so it shouldn't be easy to miss. */
@@ -363,10 +364,12 @@ open class WhisperAccessibilityService : AccessibilityService() {
             lastBubblePartialText = null
             lastBubblePartialAtMs = 0L
             lossyStreamingField = false
+            dictationEpoch++
             streamingFieldConsumed = false
             consumedNoticeShown = false
             streamingSessionClosedForRecording = false
             lostStreamingSession = null
+            lostNodePollAttempts = 0
             // The previous dictation's translation bookkeeping (and any unshown skip notice) ends
             // with it; a new dictation asks again when its cleanup starts.
             translationRequested = false
@@ -1040,6 +1043,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
     // nothing more into any field or the clipboard. Reset on the next recording start.
     private var streamingFieldConsumed = false
     private var consumedNoticeShown = false
+    private var dictationEpoch = 0L
     // #489: prevents a later partial in the same recording from opening a brand-new streaming
     // session (and re-inserting everything) after refreshNode/setNodeText ended the original one.
     private var streamingSessionClosedForRecording = false
@@ -1047,6 +1051,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
     // finalization/later ticks can still recognise a recreated empty editor in the same app.
     private data class LostStreamingSession(val packageName: String?, val trace: StreamingWriteTrace?)
     private var lostStreamingSession: LostStreamingSession? = null
+    private var lostNodePollAttempts = 0
     private var streamingClearPoll: Runnable? = null
 
     // Captured once a recording concludes (#45): the streaming session's tracked span, preserved
@@ -1333,6 +1338,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         consumedNoticeShown = false
         streamingSessionClosedForRecording = false
         lostStreamingSession = null
+        lostNodePollAttempts = 0
         OwnedDelivery.cancel(DeliveryRoute.OVERLAY)
         instance = null
         ringModePrefsListener?.let {
@@ -3772,14 +3778,16 @@ open class WhisperAccessibilityService : AccessibilityService() {
             is StreamingPartialOutcome.Write -> decision.write
         }
         if (!setNodeText(session.node, write.updatedText)) {
-            // Re-check once in case Send cleared the editor between refreshNode and setNodeText.
-            if (refreshNode(session.node)) {
-                val afterFailure = readNodeRealText(session.node)
-                session.trace = observeStreamingWriteTrace(session.trace, afterFailure)
-                if (isStreamingFieldCleared(afterFailure, session.trace)) {
-                    consumeClearedStreamingDictation(session, stopRecording = requireRecording)
-                    return
-                }
+            // Re-check once in case Send cleared or destroyed the editor between refreshNode and setNodeText.
+            if (!refreshNode(session.node)) {
+                handleStaleStreamingSession(session, stopRecording = requireRecording)
+                return
+            }
+            val afterFailure = readNodeRealText(session.node)
+            session.trace = observeStreamingWriteTrace(session.trace, afterFailure)
+            if (isStreamingFieldCleared(afterFailure, session.trace)) {
+                consumeClearedStreamingDictation(session, stopRecording = requireRecording)
+                return
             }
             endStreamingSession(closedForRecording = true)
             return
@@ -3847,39 +3855,55 @@ open class WhisperAccessibilityService : AccessibilityService() {
         node.viewIdResourceName,
     )
 
-    private fun isRecreatedDestinationCleared(
+    private fun classifyLostDestination(
         trace: StreamingWriteTrace?,
         trackedPackage: String?,
         candidate: AccessibilityNodeInfo? = null,
         hasExplicitCandidate: Boolean = false,
-    ): Boolean {
-        if (!hasStreamingContent(trace)) return false
+    ): LostStreamingDestinationState {
+        if (!hasStreamingContent(trace)) return LostStreamingDestinationState.NOT_CLEARED
         val ownedCandidate = if (hasExplicitCandidate) null else findDirectInjectionCandidate()
         val dest = if (hasExplicitCandidate) candidate else ownedCandidate
         try {
-            if (dest == null || dest.isPasswordField()) return false
-            return isRecreatedStreamingFieldCleared(
+            if (dest != null && dest.isPasswordField()) return LostStreamingDestinationState.NOT_CLEARED
+            return classifyLostStreamingDestination(
                 trace = trace,
                 trackedPackage = trackedPackage,
-                destinationPackage = dest.packageName?.toString(),
-                destinationText = readNodeRealText(dest),
+                hasDestination = dest != null,
+                destinationPackage = dest?.packageName?.toString(),
+                destinationText = dest?.let(::readNodeRealText),
             )
         } finally {
             ownedCandidate?.recycle()
         }
     }
 
+    private fun isRecreatedDestinationCleared(
+        trace: StreamingWriteTrace?,
+        trackedPackage: String?,
+        candidate: AccessibilityNodeInfo? = null,
+        hasExplicitCandidate: Boolean = false,
+    ): Boolean = classifyLostDestination(trace, trackedPackage, candidate, hasExplicitCandidate) ==
+        LostStreamingDestinationState.CLEARED
+
     private fun handleStaleStreamingSession(session: StreamingPreviewSession, stopRecording: Boolean) {
         val pkg = session.node.packageName?.toString()
         val trace = session.trace
-        if (isRecreatedDestinationCleared(trace, pkg)) {
-            consumeClearedStreamingDictation(session, stopRecording = stopRecording)
-            return
+        when (classifyLostDestination(trace, pkg)) {
+            LostStreamingDestinationState.CLEARED ->
+                consumeClearedStreamingDictation(session, stopRecording = stopRecording)
+            LostStreamingDestinationState.ABSENT -> {
+                lostStreamingSession = LostStreamingSession(pkg, trace)
+                endStreamingSession(closedForRecording = true)
+                if (stopRecording) scheduleStreamingClearPoll()
+            }
+            LostStreamingDestinationState.NOT_CLEARED -> {
+                if (hasStreamingContent(trace)) {
+                    lostStreamingSession = LostStreamingSession(pkg, trace)
+                }
+                endStreamingSession(closedForRecording = true)
+            }
         }
-        if (hasStreamingContent(trace)) {
-            lostStreamingSession = LostStreamingSession(pkg, trace)
-        }
-        endStreamingSession(closedForRecording = true)
     }
 
     private fun isStreamingSessionFieldCleared(
@@ -3922,6 +3946,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         streamingFieldConsumed = true
         streamingSessionClosedForRecording = true
         lostStreamingSession = null
+        lostNodePollAttempts = 0
         cancelPartialCaretNudge()
         cancelStreamingClearPoll()
         cancelPendingInjectionRetry()
@@ -3956,17 +3981,46 @@ open class WhisperAccessibilityService : AccessibilityService() {
      */
     private fun scheduleStreamingClearPoll() {
         cancelStreamingClearPoll()
-        if (!shouldPollStreamingClear(
-                hasLiveSession = streamingSession != null && !streamingFieldConsumed,
-                isRecording = runtime.isRecording(),
-                isPaused = runtime.isPaused(),
-            )
-        ) return
+        val canPollLive = shouldPollStreamingClear(
+            hasLiveSession = streamingSession != null && !streamingFieldConsumed,
+            isRecording = runtime.isRecording(),
+            isPaused = runtime.isPaused(),
+        )
+        val canPollLost = shouldContinueLostNodePoll(
+            hasLostSession = lostStreamingSession != null,
+            attemptsSoFar = lostNodePollAttempts,
+            maxAttempts = MAX_LOST_NODE_POLL_ATTEMPTS,
+            isRecording = runtime.isRecording(),
+            isPaused = runtime.isPaused(),
+            consumed = streamingFieldConsumed,
+        )
+        if (!canPollLive && !canPollLost) return
         lateinit var tick: Runnable
         tick = Runnable {
             if (streamingClearPoll !== tick) return@Runnable
             streamingClearPoll = null
-            val session = streamingSession ?: return@Runnable
+            val session = streamingSession
+            if (session == null) {
+                val lost = lostStreamingSession ?: return@Runnable
+                if (!shouldContinueLostNodePoll(
+                        hasLostSession = true,
+                        attemptsSoFar = lostNodePollAttempts,
+                        maxAttempts = MAX_LOST_NODE_POLL_ATTEMPTS,
+                        isRecording = runtime.isRecording(),
+                        isPaused = runtime.isPaused(),
+                        consumed = streamingFieldConsumed,
+                    )
+                ) return@Runnable
+                lostNodePollAttempts++
+                when (classifyLostDestination(lost.trace, lost.packageName)) {
+                    LostStreamingDestinationState.CLEARED ->
+                        consumeClearedStreamingDictation(stopRecording = true)
+                    LostStreamingDestinationState.ABSENT ->
+                        scheduleStreamingClearPoll()
+                    LostStreamingDestinationState.NOT_CLEARED -> Unit
+                }
+                return@Runnable
+            }
             if (!shouldPollStreamingClear(
                     hasLiveSession = !streamingFieldConsumed,
                     isRecording = runtime.isRecording(),
@@ -4136,6 +4190,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // injection, the common case, never writes the clipboard at all.
         val priorClipboard = currentClipboardText()
 
+        val deliveryEpoch = dictationEpoch
         val candidates = findInjectionCandidates(deliveryTarget?.packageName, focusSoleField = true)
 
         // A tap that just stole focus from the target field can leave the very next scan seeing no
@@ -4195,6 +4250,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
                         retryCandidates,
                         text, rawText, priorClipboard, feedback, feedbackDurationMs, streamingHandoff,
                         historyTimestamp, cleanupError, timing, binding, target = retryTarget,
+                        deliveryEpoch = deliveryEpoch,
                     )
                 } catch (failure: Exception) {
                     timing?.settle(DeliveryOutcome.FAILED)
@@ -4217,6 +4273,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         finishInjection(
             candidates, text, rawText, priorClipboard, feedback, feedbackDurationMs, streamingHandoff,
             historyTimestamp, cleanupError, timing, binding, target = deliveryTarget,
+            deliveryEpoch = deliveryEpoch,
         )
     }
 
@@ -4237,6 +4294,19 @@ open class WhisperAccessibilityService : AccessibilityService() {
         return true
     }
 
+    private fun finishClearedStreamingDelivery(
+        streamingHandoff: StreamingPreviewSession?,
+        deliveryEpoch: Long,
+        timing: PipelineMeasurement?,
+    ) {
+        if (deliveryEpoch == dictationEpoch) {
+            consumeClearedStreamingDictation(streamingHandoff, stopRecording = false)
+        } else {
+            streamingHandoff?.node?.recycle()
+        }
+        timing?.settle(DeliveryOutcome.CANCELLED)
+    }
+
     private fun finishInjection(
         candidates: List<AccessibilityNodeInfo>,
         text: String,
@@ -4253,6 +4323,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         binding: OwnedEditorBinding? = null,
         replay: Boolean = false,
         target: DictationTarget? = null,
+        deliveryEpoch: Long = dictationEpoch,
     ) {
         Log.i(TAG, "Injecting text into ${candidates.size} candidate node(s)")
 
@@ -4268,18 +4339,19 @@ open class WhisperAccessibilityService : AccessibilityService() {
         // #489: if the tracked field was cleared (including during an empty-scan retry delay, or
         // when the app recreated an empty editor in the same app after the old node went stale),
         // consume before touching any candidate or staging the clipboard. History was already
-        // recorded by injectText().
+        // recorded by injectText(). A retry from an earlier recording must never touch the next
+        // recording's consumed state.
+        val isCurrentRecording = deliveryEpoch == dictationEpoch
         val directCandidate = candidates.firstOrNull { it.isEditable || it.className?.toString()?.contains("EditText") == true }
         val clearedByHandoff = streamingHandoff != null && isStreamingSessionFieldCleared(
             streamingHandoff, candidate = directCandidate, hasExplicitCandidate = true,
         )
-        val clearedByLost = !clearedByHandoff && lostStreamingSession?.let {
+        val clearedByLost = isCurrentRecording && !clearedByHandoff && lostStreamingSession?.let {
             isRecreatedDestinationCleared(it.trace, it.packageName, candidate = directCandidate, hasExplicitCandidate = true)
         } == true
-        if (streamingFieldConsumed || clearedByHandoff || clearedByLost) {
+        if ((isCurrentRecording && streamingFieldConsumed) || clearedByHandoff || clearedByLost) {
             candidates.forEach { it.recycle() }
-            consumeClearedStreamingDictation(streamingHandoff, stopRecording = false)
-            timing?.settle(DeliveryOutcome.CANCELLED)
+            finishClearedStreamingDelivery(streamingHandoff, deliveryEpoch, timing)
             return
         }
         // Staged at most once, right before the first paste attempt or for the NONE fallback --
@@ -4358,8 +4430,7 @@ open class WhisperAccessibilityService : AccessibilityService() {
         }
 
         if (streamingFieldCleared) {
-            consumeClearedStreamingDictation(streamingHandoff, stopRecording = false)
-            timing?.settle(DeliveryOutcome.CANCELLED)
+            finishClearedStreamingDelivery(streamingHandoff, deliveryEpoch, timing)
             return
         }
 

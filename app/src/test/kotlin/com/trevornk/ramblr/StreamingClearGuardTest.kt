@@ -64,6 +64,8 @@ class StreamingClearGuardTest {
     private val caretMoves = mutableListOf<Int>()
     private var refreshSucceeds = true
     private var stickWrites = true
+    private var acceptWrites = true
+    private var failNextWriteAndRefresh = false
     private var syncReadsFromField = true
 
     @Before fun setUp() {
@@ -437,6 +439,140 @@ class StreamingClearGuardTest {
         sm.reset()
     }
 
+    @Test fun `poll keeps checking boundedly when stale node precedes replacement composer`() {
+        val field = editor("")
+        showFocus(field)
+        listener.onRecordingStartRequested()
+        val sm = runtimeStateMachine()
+        assertTrue(sm.tryStartRecording())
+
+        service.maybeInjectPartial("hello", requireRecording = true)
+        main.idleFor(Duration.ofMillis(160)) // observedLanded = true
+
+        // Composer destroyed with no focused replacement yet; poll must stay scheduled.
+        refreshSucceeds = false
+        showNoFocus()
+        main.idleFor(Duration.ofMillis(500))
+        assertFalse(serviceField("streamingFieldConsumed") as Boolean)
+        assertTrue(serviceField("lostStreamingSession") != null)
+        assertTrue(serviceField("streamingClearPoll") != null)
+
+        // Still absent for one more tick -> still polling.
+        main.idleFor(Duration.ofMillis(500))
+        assertFalse(serviceField("streamingFieldConsumed") as Boolean)
+        assertTrue(serviceField("streamingClearPoll") != null)
+
+        // Replacement empty composer appears in same app -> next tick consumes and stops polling.
+        refreshSucceeds = true
+        val recreated = editor("")
+        showFocus(recreated)
+        writes.clear()
+        main.idleFor(Duration.ofMillis(500))
+        main.idle()
+
+        assertTrue(serviceField("streamingFieldConsumed") as Boolean)
+        assertNull(serviceField("streamingClearPoll"))
+        assertTrue(writes.isEmpty())
+        assertEquals(service.getString(R.string.dictation_stopped_text_cleared), noticeText())
+        sm.reset()
+    }
+
+    @Test fun `lost node poll stops after bounded attempts when focus stays absent`() {
+        val field = editor("")
+        showFocus(field)
+        listener.onRecordingStartRequested()
+        val sm = runtimeStateMachine()
+        assertTrue(sm.tryStartRecording())
+
+        service.maybeInjectPartial("hello", requireRecording = true)
+        main.idleFor(Duration.ofMillis(160))
+
+        refreshSucceeds = false
+        showNoFocus()
+        // 1 tick detects stale node, 6 more exhaust MAX_LOST_NODE_POLL_ATTEMPTS.
+        repeat(8) { main.idleFor(Duration.ofMillis(500)) }
+
+        assertFalse(serviceField("streamingFieldConsumed") as Boolean)
+        assertNull(serviceField("streamingClearPoll"))
+        assertEquals(6, serviceField("lostNodePollAttempts"))
+        sm.reset()
+    }
+
+    @Test fun `write failure followed by failed recovery refresh retains trace so finalization does not replay`() {
+        val field = editor("")
+        showFocus(field)
+        listener.onRecordingStartRequested()
+
+        service.maybeInjectPartial("hello", requireRecording = false)
+        main.idleFor(Duration.ofMillis(160)) // observedLanded = true
+
+        // Next partial hits ACTION_SET_TEXT failure and recovery refresh also fails (node destroyed mid-write).
+        advancePartialThrottle()
+        failNextWriteAndRefresh = true
+        showNoFocus()
+        writes.clear()
+        service.maybeInjectPartial("hello world", requireRecording = false)
+
+        assertNull(serviceField("streamingSession"))
+        assertTrue(serviceField("lostStreamingSession") != null)
+
+        // By finalization, the recreated empty editor in the same app is focused.
+        refreshSucceeds = true
+        val recreated = editor("")
+        showFocus(recreated)
+        listener.onEnterTranscribingUi()
+        listener.deliverText("Hello world.", rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2_000)
+        main.idle()
+
+        assertTrue(serviceField("streamingFieldConsumed") as Boolean)
+        assertTrue(writes.isEmpty())
+        assertEquals("", recreated.text.toString())
+        assertEquals(PRIOR_CLIP, clipboardText())
+        assertEquals(service.getString(R.string.dictation_stopped_text_cleared), noticeText())
+        assertTrue(awaitHistoryContains("Hello world."))
+    }
+
+    @Test fun `stale 200ms empty-scan retry from previous recording cannot consume a new recording`() {
+        val firstField = editor("")
+        showFocus(firstField)
+        listener.onRecordingStartRequested()
+
+        service.maybeInjectPartial("hello", requireRecording = false)
+        main.idleFor(Duration.ofMillis(160)) // observedLanded = true
+
+        // Send empties firstField, then focus disappears briefly so deliverText schedules the 200ms retry.
+        firstField.setText("")
+        showNoFocus()
+        listener.onEnterTranscribingUi()
+        // Move directly into injectText with an empty scan (simulating cleared field detected on retry).
+        val session = serviceField("streamingSession")
+        WhisperAccessibilityService::class.java.declaredMethods
+            .single { it.name == "injectText" }
+            .apply { isAccessible = true }
+            .invoke(service, "Old sent text.", null, "Copied to clipboard", 2000L, null, null, null, null, null, null)
+        assertTrue("Expected empty-scan retry to be scheduled", serviceField("pendingInjectionRetry") != null)
+
+        // Before the 200ms retry fires, recording #2 starts in a new editor.
+        val secondField = editor("")
+        showFocus(secondField)
+        listener.onRecordingStartRequested()
+        val sm = runtimeStateMachine()
+        assertTrue(sm.tryStartRecording())
+        service.maybeInjectPartial("new dictation", requireRecording = true)
+        assertEquals("New dictation", secondField.text.toString())
+        assertTrue(session != null)
+
+        // Re-focus nothing? No, let retry find secondField while handoff's firstField is empty!
+        main.idleFor(Duration.ofMillis(210))
+        main.idle()
+
+        assertFalse("Old retry must not mark new recording consumed", serviceField("streamingFieldConsumed") as Boolean)
+        assertFalse("Old retry must not close new recording streaming session", serviceField("streamingSessionClosedForRecording") as Boolean)
+        assertTrue("New recording session must stay alive", serviceField("streamingSession") != null)
+        assertTrue("New recording poll must stay alive", serviceField("streamingClearPoll") != null)
+        sm.reset()
+    }
+
     private fun runtimeStateMachine(): RecordingStateMachine {
         val runtime = service.runtime
         val f = DictationRuntime::class.java.getDeclaredField("stateMachine").apply { isAccessible = true }
@@ -505,6 +641,12 @@ class StreamingClearGuardTest {
             shadow.setOnPerformActionListener { action, args ->
                 when (action) {
                     AccessibilityNodeInfo.ACTION_SET_TEXT -> {
+                        if (failNextWriteAndRefresh) {
+                            failNextWriteAndRefresh = false
+                            refreshSucceeds = false
+                            return@setOnPerformActionListener false
+                        }
+                        if (!acceptWrites) return@setOnPerformActionListener false
                         val value = args?.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE)?.toString().orEmpty()
                         writes += value
                         if (stickWrites) {

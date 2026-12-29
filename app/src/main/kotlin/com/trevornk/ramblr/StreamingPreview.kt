@@ -375,12 +375,53 @@ fun isRecreatedStreamingFieldCleared(
     return destinationText != null && destinationText.isEmpty()
 }
 
+/** Result of probing the current focused editable destination after the tracked node went stale (#489). */
+enum class LostStreamingDestinationState {
+    /** Same app and empty editor (per [resolveRealText]) -> consume as sent/cleared. */
+    CLEARED,
+    /** No focused editable destination yet (e.g. composer recreation in progress) -> keep bounded polling. */
+    ABSENT,
+    /** Different app, non-empty editor, or unobserved first write -> do not consume. */
+    NOT_CLEARED,
+}
+
+fun classifyLostStreamingDestination(
+    trace: StreamingWriteTrace?,
+    trackedPackage: String?,
+    hasDestination: Boolean,
+    destinationPackage: String?,
+    destinationText: String?,
+): LostStreamingDestinationState {
+    if (!hasStreamingContent(trace) || trackedPackage.isNullOrEmpty()) {
+        return LostStreamingDestinationState.NOT_CLEARED
+    }
+    if (!hasDestination) return LostStreamingDestinationState.ABSENT
+    return if (isRecreatedStreamingFieldCleared(trace, trackedPackage, destinationPackage, destinationText)) {
+        LostStreamingDestinationState.CLEARED
+    } else {
+        LostStreamingDestinationState.NOT_CLEARED
+    }
+}
+
 /**
  * Whether the ~500 ms cleared-field poll should run (#489): only while a live streaming session
  * exists and the recording is actively recording (never when paused, transcribing, or idle).
  */
 fun shouldPollStreamingClear(hasLiveSession: Boolean, isRecording: Boolean, isPaused: Boolean): Boolean =
     hasLiveSession && isRecording && !isPaused
+
+/**
+ * Whether the ~500 ms cleared-field poll should keep waiting for a replacement composer after the
+ * tracked node went stale (#489). Bounded by [maxAttempts] so absent focus cannot poll forever.
+ */
+fun shouldContinueLostNodePoll(
+    hasLostSession: Boolean,
+    attemptsSoFar: Int,
+    maxAttempts: Int,
+    isRecording: Boolean,
+    isPaused: Boolean,
+    consumed: Boolean,
+): Boolean = hasLostSession && !consumed && isRecording && !isPaused && attemptsSoFar < maxAttempts
 
 /**
  * The span length to replace in [current]. Trusts [trackedLength] when the field holds what the

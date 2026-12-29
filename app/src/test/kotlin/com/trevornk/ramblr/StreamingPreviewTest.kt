@@ -1043,4 +1043,42 @@ class StreamingPreviewTest {
         assertFalse(shouldPollStreamingClear(hasLiveSession = true, isRecording = false, isPaused = false))
         assertFalse(shouldPollStreamingClear(hasLiveSession = true, isRecording = true, isPaused = true))
     }
+
+    @Test
+    fun `classifyLostStreamingDestination distinguishes cleared, absent, and non-cleared destinations`() {
+        val landed = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0, observedLanded = true)
+        val unverified = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0, observedLanded = false)
+
+        assertEquals(
+            LostStreamingDestinationState.CLEARED,
+            classifyLostStreamingDestination(landed, "com.chat", hasDestination = true, "com.chat", ""),
+        )
+        assertEquals(
+            LostStreamingDestinationState.ABSENT,
+            classifyLostStreamingDestination(landed, "com.chat", hasDestination = false, null, null),
+        )
+        assertEquals(
+            LostStreamingDestinationState.NOT_CLEARED,
+            classifyLostStreamingDestination(landed, "com.chat", hasDestination = true, "com.other", ""),
+        )
+        assertEquals(
+            LostStreamingDestinationState.NOT_CLEARED,
+            classifyLostStreamingDestination(landed, "com.chat", hasDestination = true, "com.chat", "still here"),
+        )
+        assertEquals(
+            LostStreamingDestinationState.NOT_CLEARED,
+            classifyLostStreamingDestination(unverified, "com.chat", hasDestination = false, null, null),
+        )
+    }
+
+    @Test
+    fun `shouldContinueLostNodePoll is bounded by maxAttempts and active unpaused recording`() {
+        assertTrue(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 0, maxAttempts = 6, isRecording = true, isPaused = false, consumed = false))
+        assertTrue(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 5, maxAttempts = 6, isRecording = true, isPaused = false, consumed = false))
+        assertFalse(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 6, maxAttempts = 6, isRecording = true, isPaused = false, consumed = false))
+        assertFalse(shouldContinueLostNodePoll(hasLostSession = false, attemptsSoFar = 0, maxAttempts = 6, isRecording = true, isPaused = false, consumed = false))
+        assertFalse(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 0, maxAttempts = 6, isRecording = false, isPaused = false, consumed = false))
+        assertFalse(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 0, maxAttempts = 6, isRecording = true, isPaused = true, consumed = false))
+        assertFalse(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 0, maxAttempts = 6, isRecording = true, isPaused = false, consumed = true))
+    }
 }
