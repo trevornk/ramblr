@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
@@ -68,6 +69,7 @@ class StreamingClearGuardTest {
     @Before fun setUp() {
         ShadowToast.reset()
         RobolectricNativeSqliteWarmup.ensureLoaded()
+        Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         editorHost = Robolectric.buildActivity(Activity::class.java).setup()
         editors = LinearLayout(editorHost.get()).apply { orientation = LinearLayout.VERTICAL }
         editorHost.get().setContentView(editors)
@@ -276,6 +278,171 @@ class StreamingClearGuardTest {
         assertTrue(store.all().none { it.rawText == "Secret sent text." })
     }
 
+    @Test fun `recreated empty editor in same app after preview landed consumes dictation and keeps history`() {
+        val field = editor("")
+        showFocus(field)
+        listener.onRecordingStartRequested()
+
+        service.maybeInjectPartial("hello", requireRecording = false)
+        main.idleFor(Duration.ofMillis(160)) // observedLanded = true
+
+        // App recreates composer on Send: old node fails refresh, new focused editor in same app is empty.
+        refreshSucceeds = false
+        val recreated = editor("")
+        showFocus(recreated)
+        writes.clear()
+
+        service.maybeInjectPartial("hello again", requireRecording = false)
+        main.idle()
+
+        assertTrue(serviceField("streamingFieldConsumed") as Boolean)
+        assertEquals(service.getString(R.string.dictation_stopped_text_cleared), noticeText())
+
+        // Finalization also writes nothing and leaves clipboard alone, while keeping History.
+        refreshSucceeds = true
+        listener.onEnterTranscribingUi()
+        listener.deliverText("Hello again.", rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2_000)
+        assertTrue(writes.isEmpty())
+        assertEquals("", recreated.text.toString())
+        assertEquals(PRIOR_CLIP, clipboardText())
+        assertTrue(awaitHistoryContains("Hello again."))
+    }
+
+    @Test fun `recreated empty editor appearing only at finalization is consumed via lostStreamingSession`() {
+        val field = editor("")
+        showFocus(field)
+        listener.onRecordingStartRequested()
+
+        service.maybeInjectPartial("hello", requireRecording = false)
+        main.idleFor(Duration.ofMillis(160)) // observedLanded = true
+
+        // Old node goes stale with no focused editor yet (transition animation during Send).
+        refreshSucceeds = false
+        showNoFocus()
+        writes.clear()
+        service.maybeInjectPartial("hello again", requireRecording = false)
+        assertFalse(serviceField("streamingFieldConsumed") as Boolean)
+
+        // By finalization, the recreated empty editor in the same app is focused.
+        refreshSucceeds = true
+        val recreated = editor("")
+        showFocus(recreated)
+        listener.onEnterTranscribingUi()
+        listener.deliverText("Hello after recreate.", rawText = null, paidFallbackGroup = null, cleanupError = null, feedbackDurationMs = 2_000)
+        main.idle()
+
+        assertTrue(serviceField("streamingFieldConsumed") as Boolean)
+        assertTrue(writes.isEmpty())
+        assertEquals("", recreated.text.toString())
+        assertEquals(PRIOR_CLIP, clipboardText())
+        assertEquals(service.getString(R.string.dictation_stopped_text_cleared), noticeText())
+        assertTrue(awaitHistoryContains("Hello after recreate."))
+    }
+
+    @Test fun `stale node followed by empty editor in a different app is not consumed`() {
+        val field = editor("")
+        showFocus(field)
+        listener.onRecordingStartRequested()
+
+        service.maybeInjectPartial("hello", requireRecording = false)
+        main.idleFor(Duration.ofMillis(160)) // observedLanded = true
+
+        refreshSucceeds = false
+        val otherAppField = editor("")
+        showFocus(otherAppField, pkg = "com.example.other")
+        writes.clear()
+
+        service.maybeInjectPartial("hello again", requireRecording = false)
+
+        assertFalse(serviceField("streamingFieldConsumed") as Boolean)
+        assertTrue(serviceField("streamingSessionClosedForRecording") as Boolean)
+    }
+
+    @Test fun `stale node followed by non-empty editor in same app is not consumed`() {
+        val field = editor("")
+        showFocus(field)
+        listener.onRecordingStartRequested()
+
+        service.maybeInjectPartial("hello", requireRecording = false)
+        main.idleFor(Duration.ofMillis(160)) // observedLanded = true
+
+        refreshSucceeds = false
+        val sameAppFilled = editor("existing draft")
+        showFocus(sameAppFilled)
+        writes.clear()
+
+        service.maybeInjectPartial("hello again", requireRecording = false)
+
+        assertFalse(serviceField("streamingFieldConsumed") as Boolean)
+        assertTrue(serviceField("streamingSessionClosedForRecording") as Boolean)
+    }
+
+    @Test fun `500ms poll stops and consumes after Send followed by silence`() {
+        val field = editor("")
+        showFocus(field)
+        listener.onRecordingStartRequested()
+        val sm = runtimeStateMachine()
+        assertTrue(sm.tryStartRecording())
+
+        service.maybeInjectPartial("hello", requireRecording = true)
+        assertEquals("Hello", field.text.toString())
+        assertTrue(serviceField("streamingClearPoll") != null)
+
+        // Caret nudge observes landing at 150ms; poll still alive at 500ms with text present.
+        main.idleFor(Duration.ofMillis(500))
+        assertFalse(serviceField("streamingFieldConsumed") as Boolean)
+        assertTrue(serviceField("streamingClearPoll") != null)
+
+        // User hits Send and stays completely silent (no new partial).
+        field.setText("")
+        writes.clear()
+        main.idleFor(Duration.ofMillis(500))
+        main.idle()
+
+        assertTrue(serviceField("streamingFieldConsumed") as Boolean)
+        assertNull(serviceField("streamingClearPoll"))
+        assertTrue(writes.isEmpty())
+        assertEquals(service.getString(R.string.dictation_stopped_text_cleared), noticeText())
+        sm.reset()
+    }
+
+    @Test fun `poll is cancelled on pause, stop, teardown and does not consume ordinary recording`() {
+        val field = editor("")
+        showFocus(field)
+        listener.onRecordingStartRequested()
+        val sm = runtimeStateMachine()
+        assertTrue(sm.tryStartRecording())
+
+        service.maybeInjectPartial("hello", requireRecording = true)
+        main.idleFor(Duration.ofMillis(160))
+        assertTrue(serviceField("streamingClearPoll") != null)
+
+        // Pause cancels the poll; clearing while paused does not stop/consume on the tick.
+        listener.onRecordingPaused()
+        assertNull(serviceField("streamingClearPoll"))
+
+        // Resume restores the poll without consuming while text is present.
+        listener.onRecordingResumed()
+        assertTrue(serviceField("streamingClearPoll") != null)
+        main.idleFor(Duration.ofMillis(500))
+        assertFalse(serviceField("streamingFieldConsumed") as Boolean)
+
+        // Stop cancels the poll.
+        listener.onEnterTranscribingUi()
+        assertNull(serviceField("streamingClearPoll"))
+
+        // Teardown also leaves no poll scheduled.
+        listener.onStreamingTeardown()
+        assertNull(serviceField("streamingClearPoll"))
+        sm.reset()
+    }
+
+    private fun runtimeStateMachine(): RecordingStateMachine {
+        val runtime = service.runtime
+        val f = DictationRuntime::class.java.getDeclaredField("stateMachine").apply { isAccessible = true }
+        return f.get(runtime) as RecordingStateMachine
+    }
+
     private fun advancePartialThrottle() {
         val session = serviceField("streamingSession") ?: return
         val field = session.javaClass.getDeclaredField("lastInjectedAtMs").apply { isAccessible = true }
@@ -290,19 +457,28 @@ class StreamingClearGuardTest {
         setSelection(initial.length)
     }
 
-    private fun showFocus(field: EditText) {
-        if (!field.isFocused) field.requestFocus()
+    private fun showNoFocus() {
         val root = AccessibilityNodeInfo.obtain().apply {
             packageName = app.packageName
             className = "android.widget.LinearLayout"
         }
-        Shadow.extract<LiveNodeShadow>(root).inputFocus = { snapshot(field) }
+        Shadow.extract<LiveNodeShadow>(root).inputFocus = null
         Shadow.extract<ShadowAccessibilityService>(service).setRootInActiveWindow(root)
     }
 
-    private fun snapshot(field: EditText): AccessibilityNodeInfo =
+    private fun showFocus(field: EditText, pkg: String = app.packageName) {
+        if (!field.isFocused) field.requestFocus()
+        val root = AccessibilityNodeInfo.obtain().apply {
+            packageName = pkg
+            className = "android.widget.LinearLayout"
+        }
+        Shadow.extract<LiveNodeShadow>(root).inputFocus = { snapshot(field, pkg) }
+        Shadow.extract<ShadowAccessibilityService>(service).setRootInActiveWindow(root)
+    }
+
+    private fun snapshot(field: EditText, pkg: String = app.packageName): AccessibilityNodeInfo =
         AccessibilityNodeInfo.obtain(field).apply {
-            packageName = app.packageName
+            packageName = pkg
             className = "android.widget.EditText"
             viewIdResourceName = "android:id/edit"
             inputType = field.inputType

@@ -339,6 +339,13 @@ fun observeStreamingWriteTrace(trace: StreamingWriteTrace?, current: String): St
 }
 
 /**
+ * True once the streaming session is known to have held real text (either [StreamingWriteTrace.priorText]
+ * was non-empty before the first partial, or a subsequent read observed non-empty text in the field).
+ */
+fun hasStreamingContent(trace: StreamingWriteTrace?): Boolean =
+    trace != null && (trace.observedLanded || trace.priorText.isNotEmpty())
+
+/**
  * True when a field that previously held streamed preview text (or pre-existing text before the
  * first partial) is now empty per [resolveRealText] -- e.g. the user pressed Send or manually
  * cleared the composer mid-dictation (#489).
@@ -347,10 +354,33 @@ fun observeStreamingWriteTrace(trace: StreamingWriteTrace?, current: String): St
  * `ACTION_SET_TEXT` was not kept): requires either [StreamingWriteTrace.observedLanded] or a
  * non-empty [StreamingWriteTrace.priorText].
  */
-fun isStreamingFieldCleared(current: String, trace: StreamingWriteTrace?): Boolean {
-    if (current.isNotEmpty() || trace == null) return false
-    return trace.observedLanded || trace.priorText.isNotEmpty()
+fun isStreamingFieldCleared(current: String, trace: StreamingWriteTrace?): Boolean =
+    current.isEmpty() && hasStreamingContent(trace)
+
+/**
+ * Decision when the original tracked node can no longer be refreshed (#489): if preview/prior text
+ * had been observed in that node and the current focused editable destination in the same app is
+ * empty (per [resolveRealText]), the app recreated the composer on Send/clear -- consume it.
+ * A different app, an unreadable package, a non-empty destination, or a first write that never
+ * stuck keeps today's behaviour.
+ */
+fun isRecreatedStreamingFieldCleared(
+    trace: StreamingWriteTrace?,
+    trackedPackage: String?,
+    destinationPackage: String?,
+    destinationText: String?,
+): Boolean {
+    if (!hasStreamingContent(trace)) return false
+    if (trackedPackage.isNullOrEmpty() || destinationPackage != trackedPackage) return false
+    return destinationText != null && destinationText.isEmpty()
 }
+
+/**
+ * Whether the ~500 ms cleared-field poll should run (#489): only while a live streaming session
+ * exists and the recording is actively recording (never when paused, transcribing, or idle).
+ */
+fun shouldPollStreamingClear(hasLiveSession: Boolean, isRecording: Boolean, isPaused: Boolean): Boolean =
+    hasLiveSession && isRecording && !isPaused
 
 /**
  * The span length to replace in [current]. Trusts [trackedLength] when the field holds what the

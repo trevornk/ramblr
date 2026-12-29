@@ -1020,4 +1020,27 @@ class StreamingPreviewTest {
         val revertOnFocusMove = reconcileStreamingSpanOutcome("Hello", observedSpan, "", isFinalInjectionTarget = false)
         assertEquals(StreamingReconciliation.Apply(InjectionWrite("", 0)), revertOnFocusMove)
     }
+
+    @Test
+    fun `recreated editor in same app after content was observed is cleared only for empty destination`() {
+        val landed = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0, observedLanded = true)
+        val nonEmptyPrior = StreamingWriteTrace(writtenText = "draft Hello", priorText = "draft", priorLength = 0)
+        val unverifiedEmpty = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0, observedLanded = false)
+
+        assertTrue(isRecreatedStreamingFieldCleared(landed, "com.chat", "com.chat", ""))
+        assertTrue(isRecreatedStreamingFieldCleared(nonEmptyPrior, "com.chat", "com.chat", ""))
+        assertFalse(isRecreatedStreamingFieldCleared(unverifiedEmpty, "com.chat", "com.chat", ""))
+        assertFalse(isRecreatedStreamingFieldCleared(landed, "com.chat", "com.other", ""))
+        assertFalse(isRecreatedStreamingFieldCleared(landed, "com.chat", "com.chat", "still here"))
+        assertFalse(isRecreatedStreamingFieldCleared(landed, "com.chat", "com.chat", null))
+        assertFalse(isRecreatedStreamingFieldCleared(landed, null, null, ""))
+    }
+
+    @Test
+    fun `shouldPollStreamingClear only runs for active unpaused recording with live session`() {
+        assertTrue(shouldPollStreamingClear(hasLiveSession = true, isRecording = true, isPaused = false))
+        assertFalse(shouldPollStreamingClear(hasLiveSession = false, isRecording = true, isPaused = false))
+        assertFalse(shouldPollStreamingClear(hasLiveSession = true, isRecording = false, isPaused = false))
+        assertFalse(shouldPollStreamingClear(hasLiveSession = true, isRecording = true, isPaused = true))
+    }
 }
