@@ -56,10 +56,14 @@ where you choose between them.
 A draggable mic ring floats above other apps. Tap to record, tap to stop; the cleaned text is
 inserted into whatever field had focus. Long-press does something useful depending on state — cancel
 while transcribing, undo a just-inserted result, or open the style quick-menu when idle. Holding
-while recording opens a Discard / Continue / Stop and transcribe menu (**Long-press opens recording
-menu**, on by default). If you'd rather an accidental hold never throw away a dictation, turn off
-**Long-press cancels and undoes** in Settings → Floating icon: holding then only opens the style
-menu (and does nothing while transcribing).
+while recording opens a **Continue recording** / **Pause recording** / **Stop and transcribe** /
+**Discard recording** menu (**Long-press opens recording menu**, on by default). **Pause recording**
+turns the microphone off and turns the icon yellow with a pause symbol; tap the icon to resume, or
+hold it for **Resume recording**, **Stop and transcribe**, or **Discard recording**. **Pause
+recording** isn't offered with live preview or cloud live transcription. If you'd rather an
+accidental hold never throw away a dictation, turn off **Long-press cancels and undoes** in
+Settings → Floating icon: holding then only opens the style menu (and does nothing while
+transcribing).
 
 It auto-hides ("peeks") to the screen edge when idle so it isn't in your way, and both the delay and
 the look — size, border, fill, glyph color, or a fully custom icon image — are configurable.
@@ -354,7 +358,8 @@ you talk, using a small on-device streaming model. It works with the **floating 
 mode** as well as the keyboard. The final inserted text still comes from the regular transcription
 pipeline — streaming only changes what you *see* while speaking. It's always local, never cloud. If
 "Preview before inserting" (Settings → AI cleanup) is on, partials render in the floating bubble
-instead of your real field.
+instead of your real field. Sending or clearing the text box while recording stops the dictation
+instead of typing it again, with the words kept in History when History is on.
 
 **Live cloud transcription**, a.k.a. Gemini Cloud Live (Settings → Speech recognition, off by
 default) is an **experimental** cloud streaming path. It needs cloud transcription and a Gemini key,

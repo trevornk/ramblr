@@ -1,0 +1,4 @@
+New: pause and resume a recording from the floating icon's long-press menu (not in live modes).
+Live preview: sending or clearing the text while recording now stops the dictation instead of typing it again.
+Failure reasons now show beside the floating icon, above the keyboard, and stay longer.
+Safer cloud use: asks before cleanup sends text to a cloud service, blocks redirects, and never sends your OpenAI key to another provider.
