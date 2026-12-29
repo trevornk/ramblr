@@ -156,11 +156,15 @@ class ClipboardStaging(private val copy: (String) -> Unit) {
 }
 
 /**
- * A failed lossy write (#376) or unavailable merge snapshot ends the candidate loop. A sibling
- * field could accept the write and receive dictation intended for the original destination.
+ * A failed lossy write (#376), unavailable merge snapshot, or cleared streaming field (#489) ends
+ * the candidate loop. A sibling field could accept the write and receive dictation intended for
+ * the original destination.
  */
 fun shouldTryNextCandidate(attempt: TextCommitResult): Boolean =
-    attempt.method == InjectMethod.NONE && !attempt.lossyPathTaken && !attempt.mergeSnapshotUnavailable
+    attempt.method == InjectMethod.NONE &&
+        !attempt.lossyPathTaken &&
+        !attempt.mergeSnapshotUnavailable &&
+        !attempt.streamingFieldCleared
 
 /**
  * The once-per-recording decision behind the lossy streaming flag (#376): the first lossy partial

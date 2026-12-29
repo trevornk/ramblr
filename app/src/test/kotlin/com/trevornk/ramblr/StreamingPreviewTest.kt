@@ -927,4 +927,158 @@ class StreamingPreviewTest {
             write.span.trace,
         )
     }
+
+    // --- #489: cleared editor (Send / manual clear) ---
+
+    @Test
+    fun `observeStreamingWriteTrace latches true once non-empty text is read`() {
+        val emptyTrace = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0)
+        assertEquals(emptyTrace, observeStreamingWriteTrace(emptyTrace, ""))
+        val observed = observeStreamingWriteTrace(emptyTrace, "Hello")
+        assertTrue(observed!!.observedLanded)
+        assertTrue(observeStreamingWriteTrace(observed, "")!!.observedLanded)
+        assertEquals(null, observeStreamingWriteTrace(null, "Hello"))
+    }
+
+    @Test
+    fun `first write into empty field that never stuck is not treated as cleared`() {
+        val first = composeFirstStreamingPartial("", 0, 0, "Hello")
+        assertFalse(first.span.trace!!.observedLanded)
+        assertFalse(isStreamingFieldCleared("", first.span.trace))
+        assertTrue(decideTracedStreamingPartial("", 0, first.span.previousLength, first.span.trace, "Hello world") is StreamingPartialOutcome.Write)
+        assertTrue(reconcileStreamingSpanOutcome("", first.span, "Hello world.", isFinalInjectionTarget = true) is StreamingReconciliation.Apply)
+    }
+
+    @Test
+    fun `later partial detects cleared field after write was observed to land`() {
+        val first = composeFirstStreamingPartial("", 0, 0, "Hello")
+        val observed = observeStreamingWriteTrace(first.span.trace, "Hello")
+        val decision = decideTracedStreamingPartial("", 0, first.span.previousLength, observed, "Hello world")
+        assertEquals(StreamingPartialOutcome.FieldCleared, decision)
+    }
+
+    @Test
+    fun `later partial preserves observedLanded across subsequent writes`() {
+        val first = composeFirstStreamingPartial("", 0, 0, "Hello")
+        val second = decideTracedStreamingPartial("Hello", 0, first.span.previousLength, first.span.trace, "Hello world")
+            as StreamingPartialOutcome.Write
+        assertTrue(second.write.trace.observedLanded)
+        assertEquals(
+            StreamingPartialOutcome.FieldCleared,
+            decideTracedStreamingPartial("", 0, second.write.trackedLength, second.write.trace, "Hello world again"),
+        )
+    }
+
+    @Test
+    fun `field cleared after non-empty prior draft is detected even before a read-back`() {
+        val first = composeFirstStreamingPartial("draft", 5, 5, "hello")
+        assertEquals(
+            StreamingPartialOutcome.FieldCleared,
+            decideTracedStreamingPartial("", first.span.insertionStart, first.span.previousLength, first.span.trace, "hello world"),
+        )
+        assertEquals(
+            StreamingReconciliation.FieldCleared,
+            reconcileStreamingSpanOutcome("", first.span, "hello world.", isFinalInjectionTarget = true),
+        )
+    }
+
+    @Test
+    fun `hint, self-drawn placeholder, and newline count as empty via resolveRealText`() {
+        val first = composeFirstStreamingPartial("", 0, 0, "Hello")
+        val observedSpan = first.span.copy(trace = observeStreamingWriteTrace(first.span.trace, "Hello"))
+        val hintText = resolveRealText("Message", true, 0, 0, isEditable = true, isFocused = true, viewIdResourceName = null)
+        val selfDrawn = resolveRealText("Message", false, -1, -1, isEditable = true, isFocused = true, viewIdResourceName = null)
+        val webViewNewline = resolveRealText("\n", false, 0, 0, isEditable = true, isFocused = true, viewIdResourceName = null)
+        for (empty in listOf(hintText, selfDrawn, webViewNewline)) {
+            assertEquals(StreamingReconciliation.FieldCleared, reconcileStreamingSpanOutcome(empty, observedSpan, "Hello.", true))
+        }
+    }
+
+    @Test
+    fun `finalization and revert both detect a cleared field without restoring replaced text`() {
+        val first = composeFirstStreamingPartial("old selected", 0, 12, "new")
+        assertEquals(
+            StreamingReconciliation.FieldCleared,
+            reconcileStreamingSpanOutcome("", first.span, "final", isFinalInjectionTarget = true),
+        )
+        assertEquals(
+            StreamingReconciliation.FieldCleared,
+            reconcileStreamingSpanOutcome("", first.span, "", isFinalInjectionTarget = false),
+        )
+        assertEquals(
+            StreamingReconciliation.NoSession,
+            reconcileStreamingSpanOutcome("", null, "final", isFinalInjectionTarget = true),
+        )
+    }
+
+    @Test
+    fun `ordinary mid-dictation edit and focus change with text still in old field are unchanged`() {
+        val first = composeFirstStreamingPartial("", 0, 0, "Hello")
+        val observedSpan = first.span.copy(trace = observeStreamingWriteTrace(first.span.trace, "Hello"))
+        val edited = decideTracedStreamingPartial("Hel", 0, observedSpan.previousLength, observedSpan.trace, "Hello world")
+        assertTrue(edited is StreamingPartialOutcome.Write)
+        val revertOnFocusMove = reconcileStreamingSpanOutcome("Hello", observedSpan, "", isFinalInjectionTarget = false)
+        assertEquals(StreamingReconciliation.Apply(InjectionWrite("", 0)), revertOnFocusMove)
+    }
+
+    @Test
+    fun `recreated editor in same app after content was observed is cleared only for empty destination`() {
+        val landed = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0, observedLanded = true)
+        val nonEmptyPrior = StreamingWriteTrace(writtenText = "draft Hello", priorText = "draft", priorLength = 0)
+        val unverifiedEmpty = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0, observedLanded = false)
+
+        assertTrue(isRecreatedStreamingFieldCleared(landed, "com.chat", "com.chat", ""))
+        assertTrue(isRecreatedStreamingFieldCleared(nonEmptyPrior, "com.chat", "com.chat", ""))
+        assertFalse(isRecreatedStreamingFieldCleared(unverifiedEmpty, "com.chat", "com.chat", ""))
+        assertFalse(isRecreatedStreamingFieldCleared(landed, "com.chat", "com.other", ""))
+        assertFalse(isRecreatedStreamingFieldCleared(landed, "com.chat", "com.chat", "still here"))
+        assertFalse(isRecreatedStreamingFieldCleared(landed, "com.chat", "com.chat", null))
+        assertFalse(isRecreatedStreamingFieldCleared(landed, null, null, ""))
+    }
+
+    @Test
+    fun `shouldPollStreamingClear only runs for active unpaused recording with live session`() {
+        assertTrue(shouldPollStreamingClear(hasLiveSession = true, isRecording = true, isPaused = false))
+        assertFalse(shouldPollStreamingClear(hasLiveSession = false, isRecording = true, isPaused = false))
+        assertFalse(shouldPollStreamingClear(hasLiveSession = true, isRecording = false, isPaused = false))
+        assertFalse(shouldPollStreamingClear(hasLiveSession = true, isRecording = true, isPaused = true))
+    }
+
+    @Test
+    fun `classifyLostStreamingDestination distinguishes cleared, absent, and non-cleared destinations`() {
+        val landed = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0, observedLanded = true)
+        val unverified = StreamingWriteTrace(writtenText = "Hello", priorText = "", priorLength = 0, observedLanded = false)
+
+        assertEquals(
+            LostStreamingDestinationState.CLEARED,
+            classifyLostStreamingDestination(landed, "com.chat", hasDestination = true, "com.chat", ""),
+        )
+        assertEquals(
+            LostStreamingDestinationState.ABSENT,
+            classifyLostStreamingDestination(landed, "com.chat", hasDestination = false, null, null),
+        )
+        assertEquals(
+            LostStreamingDestinationState.NOT_CLEARED,
+            classifyLostStreamingDestination(landed, "com.chat", hasDestination = true, "com.other", ""),
+        )
+        assertEquals(
+            LostStreamingDestinationState.NOT_CLEARED,
+            classifyLostStreamingDestination(landed, "com.chat", hasDestination = true, "com.chat", "still here"),
+        )
+        assertEquals(
+            LostStreamingDestinationState.NOT_CLEARED,
+            classifyLostStreamingDestination(unverified, "com.chat", hasDestination = false, null, null),
+        )
+    }
+
+    @Test
+    fun `shouldContinueLostNodePoll is bounded by maxAttempts and active unpaused recording`() {
+        assertTrue(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 0, maxAttempts = 6, isRecording = true, isPaused = false, consumed = false))
+        assertTrue(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 5, maxAttempts = 6, isRecording = true, isPaused = false, consumed = false))
+        assertFalse(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 6, maxAttempts = 6, isRecording = true, isPaused = false, consumed = false))
+        assertFalse(shouldContinueLostNodePoll(hasLostSession = false, attemptsSoFar = 0, maxAttempts = 6, isRecording = true, isPaused = false, consumed = false))
+        assertFalse(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 0, maxAttempts = 6, isRecording = false, isPaused = false, consumed = false))
+        assertFalse(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 0, maxAttempts = 6, isRecording = true, isPaused = true, consumed = false))
+        assertFalse(shouldContinueLostNodePoll(hasLostSession = true, attemptsSoFar = 0, maxAttempts = 6, isRecording = true, isPaused = false, consumed = true))
+    }
 }

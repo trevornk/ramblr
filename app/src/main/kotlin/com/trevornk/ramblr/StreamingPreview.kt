@@ -324,7 +324,104 @@ data class StreamingWriteTrace(
     val writtenText: String,
     val priorText: String,
     val priorLength: Int,
+    /** True once a read after a write observed non-empty text in the field (#489). */
+    val observedLanded: Boolean = false,
 )
+
+/**
+ * Records that [current] was read from the tracked field after a write (#489). Monotonic: once a
+ * write is observed to land (non-empty text read back), later reads keep [StreamingWriteTrace.observedLanded]
+ * true so a subsequent Send/clear to empty is distinguishable from a first write that never stuck.
+ */
+fun observeStreamingWriteTrace(trace: StreamingWriteTrace?, current: String): StreamingWriteTrace? {
+    if (trace == null || trace.observedLanded || current.isEmpty()) return trace
+    return trace.copy(observedLanded = true)
+}
+
+/**
+ * True once the streaming session is known to have held real text (either [StreamingWriteTrace.priorText]
+ * was non-empty before the first partial, or a subsequent read observed non-empty text in the field).
+ */
+fun hasStreamingContent(trace: StreamingWriteTrace?): Boolean =
+    trace != null && (trace.observedLanded || trace.priorText.isNotEmpty())
+
+/**
+ * True when a field that previously held streamed preview text (or pre-existing text before the
+ * first partial) is now empty per [resolveRealText] -- e.g. the user pressed Send or manually
+ * cleared the composer mid-dictation (#489).
+ *
+ * Does not false-positive when the first write never stuck (field still empty because
+ * `ACTION_SET_TEXT` was not kept): requires either [StreamingWriteTrace.observedLanded] or a
+ * non-empty [StreamingWriteTrace.priorText].
+ */
+fun isStreamingFieldCleared(current: String, trace: StreamingWriteTrace?): Boolean =
+    current.isEmpty() && hasStreamingContent(trace)
+
+/**
+ * Decision when the original tracked node can no longer be refreshed (#489): if preview/prior text
+ * had been observed in that node and the current focused editable destination in the same app is
+ * empty (per [resolveRealText]), the app recreated the composer on Send/clear -- consume it.
+ * A different app, an unreadable package, a non-empty destination, or a first write that never
+ * stuck keeps today's behaviour.
+ */
+fun isRecreatedStreamingFieldCleared(
+    trace: StreamingWriteTrace?,
+    trackedPackage: String?,
+    destinationPackage: String?,
+    destinationText: String?,
+): Boolean {
+    if (!hasStreamingContent(trace)) return false
+    if (trackedPackage.isNullOrEmpty() || destinationPackage != trackedPackage) return false
+    return destinationText != null && destinationText.isEmpty()
+}
+
+/** Result of probing the current focused editable destination after the tracked node went stale (#489). */
+enum class LostStreamingDestinationState {
+    /** Same app and empty editor (per [resolveRealText]) -> consume as sent/cleared. */
+    CLEARED,
+    /** No focused editable destination yet (e.g. composer recreation in progress) -> keep bounded polling. */
+    ABSENT,
+    /** Different app, non-empty editor, or unobserved first write -> do not consume. */
+    NOT_CLEARED,
+}
+
+fun classifyLostStreamingDestination(
+    trace: StreamingWriteTrace?,
+    trackedPackage: String?,
+    hasDestination: Boolean,
+    destinationPackage: String?,
+    destinationText: String?,
+): LostStreamingDestinationState {
+    if (!hasStreamingContent(trace) || trackedPackage.isNullOrEmpty()) {
+        return LostStreamingDestinationState.NOT_CLEARED
+    }
+    if (!hasDestination) return LostStreamingDestinationState.ABSENT
+    return if (isRecreatedStreamingFieldCleared(trace, trackedPackage, destinationPackage, destinationText)) {
+        LostStreamingDestinationState.CLEARED
+    } else {
+        LostStreamingDestinationState.NOT_CLEARED
+    }
+}
+
+/**
+ * Whether the ~500 ms cleared-field poll should run (#489): only while a live streaming session
+ * exists and the recording is actively recording (never when paused, transcribing, or idle).
+ */
+fun shouldPollStreamingClear(hasLiveSession: Boolean, isRecording: Boolean, isPaused: Boolean): Boolean =
+    hasLiveSession && isRecording && !isPaused
+
+/**
+ * Whether the ~500 ms cleared-field poll should keep waiting for a replacement composer after the
+ * tracked node went stale (#489). Bounded by [maxAttempts] so absent focus cannot poll forever.
+ */
+fun shouldContinueLostNodePoll(
+    hasLostSession: Boolean,
+    attemptsSoFar: Int,
+    maxAttempts: Int,
+    isRecording: Boolean,
+    isPaused: Boolean,
+    consumed: Boolean,
+): Boolean = hasLostSession && !consumed && isRecording && !isPaused && attemptsSoFar < maxAttempts
 
 /**
  * The span length to replace in [current]. Trusts [trackedLength] when the field holds what the
@@ -342,6 +439,12 @@ fun effectivePreviousLength(current: String, trackedLength: Int, trace: Streamin
 /** One streaming partial with its drift-aware span and the trace to record for the next one. */
 data class TracedStreamingPartialWrite(val updatedText: String, val trackedLength: Int, val trace: StreamingWriteTrace)
 
+/** Outcome of evaluating a later streaming partial against the field's current real text (#489). */
+sealed class StreamingPartialOutcome {
+    data class Write(val write: TracedStreamingPartialWrite) : StreamingPartialOutcome()
+    data object FieldCleared : StreamingPartialOutcome()
+}
+
 fun composeTracedStreamingPartial(
     current: String,
     insertionStart: Int,
@@ -349,12 +452,35 @@ fun composeTracedStreamingPartial(
     trace: StreamingWriteTrace?,
     displayText: String,
 ): TracedStreamingPartialWrite {
-    val previousLength = effectivePreviousLength(current, trackedLength, trace)
+    val observed = observeStreamingWriteTrace(trace, current)
+    val previousLength = effectivePreviousLength(current, trackedLength, observed)
     val write = composeStreamingPartial(current, insertionStart, previousLength, displayText)
     return TracedStreamingPartialWrite(
         updatedText = write.updatedText,
         trackedLength = write.trackedLength,
-        trace = StreamingWriteTrace(write.updatedText, priorText = current, priorLength = previousLength),
+        trace = StreamingWriteTrace(
+            writtenText = write.updatedText,
+            priorText = current,
+            priorLength = previousLength,
+            observedLanded = observed?.observedLanded == true,
+        ),
+    )
+}
+
+/**
+ * Pure decision for a later streaming partial (#489): consume the dictation if the field was
+ * cleared after holding preview/prior text; otherwise compose the next drift-aware write.
+ */
+fun decideTracedStreamingPartial(
+    current: String,
+    insertionStart: Int,
+    trackedLength: Int,
+    trace: StreamingWriteTrace?,
+    displayText: String,
+): StreamingPartialOutcome {
+    if (isStreamingFieldCleared(current, trace)) return StreamingPartialOutcome.FieldCleared
+    return StreamingPartialOutcome.Write(
+        composeTracedStreamingPartial(current, insertionStart, trackedLength, trace, displayText),
     )
 }
 
@@ -382,6 +508,33 @@ fun reconcileStreamingSpan(
     finalText: String,
     isFinalInjectionTarget: Boolean
 ): String? = reconcileStreamingSpanWithCaret(current, session, finalText, isFinalInjectionTarget)?.updatedText
+
+/** Outcome of reconciling a streaming span on finalization or revert (#45/#489). */
+sealed class StreamingReconciliation {
+    /** No streaming session was active; run the unmodified selection-based path. */
+    data object NoSession : StreamingReconciliation()
+    /** The field was cleared after preview/prior text was in it (#489); consume without writing. */
+    data object FieldCleared : StreamingReconciliation()
+    /** Apply [write] to close out or revert the tracked span. */
+    data class Apply(val write: InjectionWrite) : StreamingReconciliation()
+}
+
+/**
+ * Like [reconcileStreamingSpanWithCaret], but distinguishes a cleared editor (#489) from both
+ * "no active session" and an ordinary mid-dictation edit.
+ */
+fun reconcileStreamingSpanOutcome(
+    current: String,
+    session: StreamingSpan?,
+    finalText: String,
+    isFinalInjectionTarget: Boolean,
+): StreamingReconciliation {
+    if (session == null) return StreamingReconciliation.NoSession
+    if (isStreamingFieldCleared(current, session.trace)) return StreamingReconciliation.FieldCleared
+    return StreamingReconciliation.Apply(
+        requireNotNull(reconcileStreamingSpanWithCaret(current, session, finalText, isFinalInjectionTarget)),
+    )
+}
 
 /** [reconcileStreamingSpan] plus the caret position at the end of whatever now occupies the span (#367). */
 fun reconcileStreamingSpanWithCaret(

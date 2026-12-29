@@ -249,6 +249,8 @@ data class TextCommitResult(
     val lossyPathTaken: Boolean = false,
     /** The bound destination could not supply a current snapshot for its direct merge. */
     val mergeSnapshotUnavailable: Boolean = false,
+    /** The tracked streaming field was cleared after holding preview/prior text (#489). */
+    val streamingFieldCleared: Boolean = false,
 )
 
 /**
@@ -543,8 +545,11 @@ object DictationTextWriter {
     ): TextCommitResult {
         if (!destination.refresh()) return TextCommitResult(InjectMethod.NONE)
         val current = destination.readText()
-        val write = reconcileStreamingSpanWithCaret(current, span, text, isFinalInjectionTarget = true)
-            ?: return TextCommitResult(InjectMethod.NONE)
+        val write = when (val outcome = reconcileStreamingSpanOutcome(current, span, text, isFinalInjectionTarget = true)) {
+            StreamingReconciliation.NoSession -> return TextCommitResult(InjectMethod.NONE)
+            StreamingReconciliation.FieldCleared -> return TextCommitResult(InjectMethod.NONE, streamingFieldCleared = true)
+            is StreamingReconciliation.Apply -> outcome.write
+        }
         return if (writeConfirmed(destination, current, write.updatedText, pause, write.caret)) {
             TextCommitResult(InjectMethod.DIRECT, priorText = current)
         } else {
@@ -561,12 +566,12 @@ object DictationTextWriter {
     fun clearStreamingSpan(destination: TextDestination, span: StreamingSpan, pause: WritePause = WritePause.REAL) {
         if (!destination.refresh()) return
         val current = destination.readText()
-        val cleared = reconcileStreamingSpanWithCaret(
-            current,
-            span,
-            finalText = "",
-            isFinalInjectionTarget = false,
-        ) ?: return
+        val cleared = when (val outcome = reconcileStreamingSpanOutcome(current, span, finalText = "", isFinalInjectionTarget = false)) {
+            StreamingReconciliation.NoSession,
+            StreamingReconciliation.FieldCleared,
+            -> return
+            is StreamingReconciliation.Apply -> outcome.write
+        }
         writeConfirmed(destination, current, cleared.updatedText, pause, cleared.caret)
     }
 }
